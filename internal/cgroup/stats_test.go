@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -73,6 +74,15 @@ func TestGroupCounters(t *testing.T) {
 	put("memory.high", "max\n")
 	put("memory.events", "low 0\nhigh 3\noom 1\noom_kill 1\n")
 	put("cpu.max", "150000 100000")
+	put("cgroup.procs", "10\n")
+	put("cgroup.stat", "nr_descendants 1\n")
+	if err := os.Mkdir(filepath.Join(dir, "child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put("child/cgroup.procs", "11\n12\n")
+	if got := a.PIDs(); !slices.Equal(got, []int{10, 11, 12}) {
+		t.Fatal(got)
+	}
 	put("../cpu.max", "50000 100000")
 	put("../cpu.stat", "nr_periods 30\nnr_throttled 4\nthrottled_usec 15")
 	if got, ok := a.CPU(); !ok || got != 87500*time.Microsecond {

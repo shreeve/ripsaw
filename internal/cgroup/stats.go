@@ -2,6 +2,7 @@ package cgroup
 
 import (
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -58,11 +59,24 @@ func (a *Attempt) Stats() *Stats {
 }
 
 func (a *Attempt) PIDs() []int {
-	raw, _ := read(a.dir, "cgroup.procs")
+	return subtreePIDs(a.dir)
+}
+
+func subtreePIDs(dir string) []int {
+	raw, _ := read(dir, "cgroup.procs")
 	var ids []int
 	for _, word := range strings.Fields(raw) {
 		if pid, err := strconv.Atoi(word); err == nil && pid > 0 {
 			ids = append(ids, pid)
+		}
+	}
+	stat, _ := read(dir, "cgroup.stat")
+	if children, _ := counter(stat, "nr_descendants"); children > 0 {
+		entries, _ := os.ReadDir(dir)
+		for _, child := range entries {
+			if child.IsDir() {
+				ids = append(ids, subtreePIDs(filepath.Join(dir, child.Name()))...)
+			}
 		}
 	}
 	return ids

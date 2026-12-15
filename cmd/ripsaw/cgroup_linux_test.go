@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The CI unit grants a non-root account its own delegated cgroup v2
@@ -95,6 +94,16 @@ func TestDelegatedPool(t *testing.T) {
 	if _, err := os.Stat(attempt); !os.IsNotExist(err) {
 		t.Fatal("leaked attempt", err)
 	}
+	// A worker may create its own nested cgroups. Even an empty child
+	// prevents rmdir of its parent after cgroup.kill has done its job.
+	check(t, 0, "run", "--", "sh", "-ec", `
+		here=/sys/fs/cgroup$(cut -c4- /proc/self/cgroup)
+		mkdir "$here/nested"
+		mkdir "$here/nested/deeper"
+		echo $$ > "$here/nested/deeper/cgroup.procs"
+		setsid sleep 30 &
+		sleep .05
+	`)
 	check(t, 0, "run", "-r", "1", "--", "sh", "-c", `cat /proc/self/cgroup >> tries; test "$RIPSAW_TRY" = 2`)
 	if rows := strings.Split(read("tries"), "\n"); len(rows) != 2 || rows[0] == rows[1] {
 		t.Fatal("retry reused group", rows)
@@ -109,7 +118,7 @@ func TestDelegatedPool(t *testing.T) {
 		t.Fatal("leaked work group", err)
 	}
 	// With explicit opt-out the same service works using process sessions.
-	fallback := command("serve", "--cgroup=off", "--idle", time.Minute.String())
+	fallback := command("serve", "--cgroup=off", "--idle", "1m")
 	if err := fallback.Start(); err != nil {
 		t.Fatal(err)
 	}

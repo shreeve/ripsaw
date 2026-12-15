@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // These options belong to the pool, never to individual submissions.
@@ -246,7 +247,7 @@ func (a *Attempt) Drain() error {
 func (m *Manager) Release(a *Attempt) error {
 	var err error
 	if a.dir != "" {
-		err = os.Remove(a.dir)
+		err = removeAttempt(a.dir)
 	}
 	p := a.project
 	p.live--
@@ -255,6 +256,28 @@ func (m *Manager) Release(a *Attempt) error {
 		err = errors.Join(err, os.Remove(p.dir))
 	}
 	return err
+}
+
+// cgroup.kill empties a subtree but leaves any directories created by
+// workers. Remove only cgroup directories within this fresh attempt.
+// The common case costs one rmdir. Never unlink kernel control files.
+func removeAttempt(dir string) error {
+	err := os.Remove(dir)
+	if !errors.Is(err, syscall.EBUSY) && !errors.Is(err, syscall.ENOTEMPTY) {
+		return err
+	}
+	children, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range children {
+		if entry.IsDir() {
+			if err := removeAttempt(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return os.Remove(dir)
 }
 
 func (m *Manager) Close() error {
