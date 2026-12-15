@@ -6,9 +6,7 @@ import "time"
 
 // Reading omits a session on a failed read, rather than manufacturing idle time.
 type Reading struct {
-	CPU             map[int]time.Duration
-	Pressure        bool
-	PressureUnknown bool
+	CPU map[int]time.Duration
 }
 
 func targets(roots []int) map[int]bool {

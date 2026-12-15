@@ -1,0 +1,75 @@
+# Keeping Ripsaw moving
+
+The ordinary request is “finish these tasks as fast as the machine safely allows.”
+An agent, developer or build system should be able to submit work without predicting
+its parallelism, peak memory or next phase.
+
+**The recurring mistake was charging for what a task might use as though it were
+using it now.** A reservation, a live worker and a past peak can all outlast the
+work they were meant to describe. [DESIGN.md](DESIGN.md) describes the current rules.
+
+## What failed before
+
+| Failure mode | What to preserve |
+| --- | --- |
+| A request waits for a block of CPUs. Later the job holds the block through serial work and I/O. | Launch against one token. Follow the entire process family as demand changes. A smaller reservation can still strand CPUs. |
+| A worker can consume many tokens but always costs at least one. | Test both directions. A task can use several CPUs, return every token, then become busy again without exiting. |
+| A peak is treated as the future growth of every running sibling. | One outlier gets multiplied across a batch. For example, assuming 5 GiB of future growth for 22 siblings removes 110 GiB from the calculation. Measure actual use, growth and pressure separately. |
+| Summing process footprints counts shared pages repeatedly. An impossible estimate at the front of a queue blocks unrelated work. | An estimate needs a path to correction. Choose among eligible jobs. Use explicit, visible `--solo` access when other work really must wait. |
+| Ripsaw yielded after eight starts, then waited for another event despite capacity. Polling status could hide this. | Check events between starts and keep dispatching while eligible work remains. [Test without polling](cmd/ripsaw/refill_test.go). |
+| A monitor grouped different memory waits under one label, or treated repeated job reports as distinct incidents. | Identify the check that prevented a start. Separate snapshots, jobs, attempts and elapsed time. A gap between snapshots can hide both a stall and its recovery. |
+
+## A reproduced memory warning stall
+
+At [89ed7cf](https://github.com/shreeve/ripsaw/blob/89ed7cf/internal/meter/meter_darwin.go#L30-L34),
+a macOS warning stopped the next command even with a whole token free and just one
+sleeper live. The old build also missed critical pressure before its first tick and
+treated a failed read after a critical one as recovery.
+
+Three isolated trials used one token, a sleeper, and 36 short commands per trial.
+The old build completed none of the 108 commands in the first 750 ms after submission
+during an injected warning. The revised code completed all 108 before recovery.
+Normal-pressure controls varied with host load. The comparison isolates this wait
+condition. It does not establish a general speedup.
+
+Ordinary work now continues on warning. Extra slots above the automatic limit
+for ordinary starts require a normal reading. Critical pressure stops additional
+starts while work is live. A failed read cannot clear a previous high reading.
+Check pressure before the first dispatch and independently of the CPU scan.
+[Memory pressure](DESIGN.md#memory-pressure) describes the platform mapping,
+status fields and release conditions.
+
+## How to recognize a regression
+
+Start with one question. **Which queued command could safely run right now,
+what is holding it, and what event will release it?**
+
+1. Separate machines with no submissions from machines with a backlog. A quiet
+   machine can have no work assigned, a deliberate concurrency limit or real
+   resource constraints. Preserve local execution.
+2. Inspect `ripsaw status --json`. Compare `held`, token balance, pending or stale
+   tasks, live limits, solo owner and pressure with host activity. Host CPU includes
+   the pool's own work. Subtracting it again would double count that work.
+3. Distinguish an explicit limit from a scheduler decision. Record the observed
+   value, threshold, age and release event for a wait. Treat predicted needs as
+   hypotheses unless the measurements establish what actually blocked admission.
+4. Compare identical workloads in several arrival orders. Measure successful
+   completions per second, total wall time, median and p95 queue delay by project,
+   idle CPU time with eligible work waiting, failures and memory pressure. Separate
+   queue delay from command runtime.
+
+## Checks worth keeping
+
+| Scenario | Expected behavior and coverage |
+| --- | --- |
+| Sleep, burst, sleep, repeat | Stop starts when fewer than one token remains. Recover while the parent lives. Remove an exit once from both windows. [Policy](internal/pool/pool_test.go) and [live tests](cmd/ripsaw/cli_test.go). |
+| CPU use moves between tasks | Compare aggregate windows. Keep launch debits separate from measured noise. Display rounding must never decide admission. [Windows](internal/pool/more_test.go), [boundaries](internal/pool/adaptive_test.go) and [formatting](cmd/ripsaw/numbers_test.go). |
+| Many sleepers or missing readings | Every finite ceiling can fill. Allow independent work on fresh evidence, with bounded growth. [Adaptive tests](internal/pool/adaptive_test.go). |
+| Pressure changes while an unrelated task waits | Inject readings at the meter boundary. Keep the sleeper alive throughout. [Mapping](internal/pressure/pressure_test.go), [sustained signals](internal/pool/pressure_test.go) and [live recovery](cmd/ripsaw/pressure_test.go). |
+| Competing agents | A project cannot erase recent CPU service by repeatedly submitting one-task jobs. Weights guide the next start. [Fairness](internal/pool/more_test.go). |
+| Solo and live settings | Drain even sleepers. Identify the owner and notify waiting clients. Recover after cancellation or disconnect. Preserve running tasks when limits change. [Solo](cmd/ripsaw/solo_test.go) and [settings](cmd/ripsaw/settings_test.go). |
+
+Run `go test -race ./...` and compare modeled rules with the [Lean project](lean/README.md).
+A proof about the model needs corresponding checks of the OS meter, real process behavior,
+elapsed waits and throughput. CPU samples measure delivered service and can miss demand on
+a saturated machine. Admission cannot revoke threads that have already started.

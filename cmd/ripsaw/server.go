@@ -16,6 +16,7 @@ import (
 
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
 type config struct {
@@ -25,14 +26,16 @@ type config struct {
 }
 
 type server struct {
-	pool    *pool.Pool
-	jobs    map[*pool.Job]*batch
-	procs   map[*pool.Task]*process
-	events  chan any
-	closed  chan struct{}
-	cfg     config
-	warning string
-	host    *meter.Host
+	pool        *pool.Pool
+	jobs        map[*pool.Job]*batch
+	procs       map[*pool.Task]*process
+	events      chan any
+	closed      chan struct{}
+	cfg         config
+	warning     string
+	host        *meter.Host
+	memory      pressure.Reading
+	memorySince time.Time
 }
 type batch struct {
 	solo   *soloView
@@ -111,6 +114,10 @@ func (s *server) handle(conn *net.UnixConn) {
 func (c *client) finish(r reply) { c.out <- r; close(c.out) }
 
 func serve(path string, cfg config) error {
+	return servePool(path, cfg, meter.ReadPressure)
+}
+
+func servePool(path string, cfg config, readPressure func() pressure.Reading) error {
 	l, lock, err := listen(path)
 	if err != nil {
 		return err
@@ -131,20 +138,23 @@ func serve(path string, cfg config) error {
 			go func() { defer wg.Done(); s.handle(conn) }()
 		}
 	}()
-	err = s.loop()
+	err = s.loop(readPressure)
 	close(s.closed)
 	l.Close()
 	wg.Wait()
 	return err
 }
 
-func (s *server) loop() error {
+func (s *server) loop(readPressure func() pressure.Reading) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	ticker := time.NewTicker(s.pool.Period)
 	defer ticker.Stop()
 	last := time.Now()
+	// Read once before the first dispatch, then independently of the CPU
+	// scan. A failed or empty process scan must not mask memory pressure.
+	s.observeMemory(readPressure())
 	counters := meter.ReadHost()
 	stopping := false
 	var failure error
@@ -160,10 +170,11 @@ func (s *server) loop() error {
 		case <-signals:
 			stopping = true
 		case <-ticker.C:
+			s.observeMemory(readPressure())
 			next := meter.ReadHost()
 			s.host = next.Since(counters)
 			counters = next
-			if len(s.procs) > 0 || s.pool.Pressure {
+			if len(s.procs) > 0 {
 				s.sample()
 			}
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle {
@@ -387,6 +398,17 @@ func (s *server) complete(j *pool.Job) {
 	b.client.finish(b.result)
 }
 
+func (s *server) observeMemory(reading pressure.Reading) {
+	s.pool.SetPressure(reading.State)
+	if s.memory.State != reading.State {
+		s.memorySince = time.Now()
+		if s.cfg.trace {
+			fmt.Fprintf(os.Stderr, "%d memory state=%s guarded=%t\n", s.memorySince.UnixMilli(), reading.State, s.pool.Guarded())
+		}
+	}
+	s.memory = reading
+}
+
 func (s *server) sample() {
 	ids := make([]int, 0, len(s.procs))
 	for _, r := range s.procs {
@@ -400,8 +422,6 @@ func (s *server) sample() {
 		s.pool.Sample(now, nil)
 		return
 	}
-	s.pool.Pressure = reading.Pressure
-	s.pool.PressureUnknown = reading.PressureUnknown
 	totals := make(map[*pool.Task]time.Duration, len(ids))
 	for t, r := range s.procs {
 		if cpu, ok := reading.CPU[r.pid]; ok && cpu >= t.CPU {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
 type jobView struct {
@@ -36,19 +37,21 @@ type taskView struct {
 	Pending bool    `json:"pending"`
 }
 type snapshot struct {
-	Solo      *soloView   `json:"solo,omitempty"`
-	PID       int         `json:"pid"`
-	Automatic bool        `json:"automatic"`
-	Idle      string      `json:"idle"`
-	Host      *meter.Host `json:"host,omitempty"`
-	Budget    int         `json:"budget"`
-	Balance   float64     `json:"balance"`
-	Limit     int         `json:"max_live"`
-	Interval  int64       `json:"sample_ms"`
-	Pressure  bool        `json:"memory_pressure"`
-	Warning   string      `json:"warning,omitempty"`
-	Jobs      []jobView   `json:"jobs"`
-	Tasks     []taskView  `json:"tasks"`
+	Solo      *soloView        `json:"solo,omitempty"`
+	PID       int              `json:"pid"`
+	Automatic bool             `json:"automatic"`
+	Idle      string           `json:"idle"`
+	Host      *meter.Host      `json:"host,omitempty"`
+	Budget    int              `json:"budget"`
+	Balance   float64          `json:"balance"`
+	Limit     int              `json:"max_live"`
+	Interval  int64            `json:"sample_ms"`
+	Pressure  bool             `json:"memory_pressure"`
+	Memory    pressure.Reading `json:"memory"`
+	MemoryAge int64            `json:"memory_state_ms"`
+	Warning   string           `json:"warning,omitempty"`
+	Jobs      []jobView        `json:"jobs"`
+	Tasks     []taskView       `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
@@ -71,8 +74,11 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
-		Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning,
+		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory, Warning: s.warning,
 		Jobs: []jobView{}, Tasks: []taskView{},
+	}
+	if !s.memorySince.IsZero() {
+		v.MemoryAge = time.Since(s.memorySince).Milliseconds()
 	}
 	for _, j := range p.Jobs {
 		row := view(j)
@@ -108,8 +114,21 @@ func (v *snapshot) write(w io.Writer) {
 	if h := v.Host; h != nil {
 		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
-	if v.Pressure {
-		fmt.Fprintln(w, "Memory pressure limits new starts.")
+	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
+		fmt.Fprintf(w, "Memory %s for %ss", v.Memory.State, decimal(float64(v.MemoryAge)/1000))
+		value := "unavailable"
+		if v.Memory.Value != nil {
+			value = decimal(*v.Memory.Value)
+		}
+		fmt.Fprintf(w, "   •   %s %s   •   guard at %d\n", v.Memory.Source, value, v.Memory.Threshold)
+		switch {
+		case v.Pressure && v.Memory.State == pressure.Unknown:
+			fmt.Fprintln(w, "Last high reading still applies. Waiting for a lower reading or an empty pool.")
+		case v.Pressure:
+			fmt.Fprintln(w, "Additional starts wait for a lower reading or an empty pool.")
+		case v.Automatic:
+			fmt.Fprintln(w, "Ordinary starts allowed. Extra slots require a normal memory reading.")
+		}
 	}
 	if v.Warning != "" {
 		fmt.Fprintln(w, v.Warning)

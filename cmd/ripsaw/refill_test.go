@@ -11,28 +11,8 @@ import (
 // task exits, then every sibling sleeps. No status polling, samples or later
 // submissions should be needed to fill the pool.
 func TestRefillBetweenSamples(t *testing.T) {
-	dir := private(t)
-	path, err := endpoint()
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- serve(path, config{budget: 16, period: time.Minute}) }()
-	t.Cleanup(func() {
-		until(t, func(v snapshot) bool { return len(v.Jobs) == 0 })
-		check(t, 0, "stop")
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("test pool did not start")
-		}
-	}
+	startPressurePool(t, config{budget: 16, period: time.Minute}, 1)
+	dir := os.Getenv("RIPSAW_HOME")
 	batch := command("run", "-n", "17", "--", "sh", "-c", `
 		if [ "$RIPSAW_INDEX" = 1 ]; then exit 0; fi
 		: > "ready.$RIPSAW_INDEX"

@@ -3,6 +3,8 @@ package pool
 import (
 	"testing"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
 func TestPacingTracksCurrentPhase(t *testing.T) {
@@ -71,16 +73,19 @@ func TestAutomaticLimitNeedsFreshEvidence(t *testing.T) {
 		t.Fatal("sleeping batch expanded past its own limit")
 	}
 	other := p.Add(Spec{Project: "batch", Count: 4})
-	p.Pressure = true
+	p.SetPressure(pressure.Critical)
 	if p.Next(at) != nil {
 		t.Fatal("expanded under pressure")
 	}
-	p.Pressure = false
-	p.PressureUnknown = true
+	p.SetPressure(pressure.Warning)
+	if p.Next(at) != nil || p.JobBlocked(other) != "memory warning" {
+		t.Fatal("expanded during a warning")
+	}
+	p.SetPressure(pressure.Unknown)
 	if p.Next(at) != nil {
 		t.Fatal("expanded without pressure data")
 	}
-	p.PressureUnknown = false
+	p.SetPressure(pressure.Normal)
 	at = at.Add(tick)
 	p.Sample(at, nil)
 	if p.Next(at) != nil {
@@ -135,6 +140,7 @@ func TestTokenBoundaryIndependentOfOrder(t *testing.T) {
 
 func TestExtraAdmissionRestartsObservationAfterMissingRead(t *testing.T) {
 	p := New(1, 0, tick)
+	p.SetPressure(pressure.Normal)
 	p.Add(Spec{Project: "io", Count: 4})
 	totals := map[*Task]time.Duration{}
 	now := start

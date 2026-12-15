@@ -34,5 +34,5 @@ jobs:
           lake-package-directory: lean
           leanchecker: true
           use-github-cache: false
-      - run: test -z "$(gofmt -l lean/compare_test.go)"
+      - run: test -z "$(gofmt -l lean/*.go)"
       - run: go test -tags=lean -count=1 -v ./lean

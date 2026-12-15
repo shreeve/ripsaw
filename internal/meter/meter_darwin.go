@@ -31,7 +31,8 @@ static int pressure(void) {
  int level = 0;
  size_t size = sizeof(level);
  if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, NULL, 0) != 0) return -1;
- return level >= 2;
+ if (size != sizeof(level)) return -1;
+ return level;
 }
 
 // User and kernel time for this process and children it has already reaped.
@@ -52,11 +53,16 @@ import (
 	"errors"
 	"time"
 	"unsafe"
+
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
+func ReadPressure() pressure.Reading {
+	return pressure.Darwin(int(C.pressure()))
+}
+
 func Read(roots []int) (Reading, error) {
-	pressure := C.pressure()
-	r := Reading{CPU: make(map[int]time.Duration), Pressure: pressure > 0, PressureUnknown: pressure < 0}
+	r := Reading{CPU: make(map[int]time.Duration)}
 	if len(roots) == 0 {
 		return r, nil
 	}

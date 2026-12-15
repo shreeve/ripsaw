@@ -37,9 +37,26 @@ Each measured rate is rounded to millionths of a CPU before summing. This keeps 
 ## What holds a start
 
 1. The CPU balance must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this.
-2. A separate ceiling bounds live commands, including sleepers. When the OS reports memory pressure the pool stops increasing concurrency. It can still start one task when none is live.
+2. A separate ceiling bounds live commands, including sleepers. Critical macOS pressure or high Linux memory stalls stop additional starts while a task is live. The pool can still start one task when empty.
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+
+## Memory pressure
+
+The pool reads memory pressure before its first dispatch and at each sampling tick. This read is independent of process enumeration. A missing CPU sample cannot hide a critical memory reading.
+
+| OS observation | Ordinary starts | Extra automatic slots |
+| --- | --- | --- |
+| macOS normal (1), or Linux memory PSI `some avg10` below 10% | Allowed | Require confirmed sleepers |
+| macOS warning (2) | Allowed | Closed |
+| macOS critical (4), or Linux memory PSI `some avg10` of at least 10% | One start from an empty pool | Closed |
+| Unavailable or invalid reading | Retain the previous guard, if any | Closed |
+
+[Apple's pressure levels](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event_private.h#L301-L303) are distinct states. The [Linux pressure metric](https://docs.kernel.org/accounting/psi.html) measures the percentage of time some work is stalled. The 10% threshold is a Ripsaw policy. Neither reading estimates what a future task will allocate.
+
+Under critical or high pressure, existing tasks continue. A lower valid reading lets ordinary starts resume on the same tick. A missing reading alone cannot reopen the queue after a high reading. If the sensor is unavailable from startup, ordinary starts remain possible under the usual CPU and live limits. The extra slots always need confirmed normal pressure.
+
+`status --json` reports the latest state, source, measured value when available and guard threshold in `memory`. `memory_state_ms` measures how long that state has persisted. The existing `memory_pressure` boolean reports whether the guard against increasing concurrency is active. It can stay true through a missing reading. A waiting job reports `memory pressure`, `memory warning` or `memory reading unavailable` when the corresponding check prevents a start. `serve --trace` reports changes of state.
 
 ## Solo admission
 
@@ -55,7 +72,7 @@ The same event loop serializes submissions, completions, readings and settings. 
 
 Two agents can run the same command in the same project. Each submission is a job, so the pool can recognize a new caller without a distinct label or a guessed CPU count.
 
-For budget N the automatic limit starts at 4N live root commands. To start the kth command beyond that point, the pool needs at least k commands **from other jobs** each below 0.01 CPUs for two consecutive valid readings. A missed reading resets that evidence. Any missing CPU reading or unknown memory pressure blocks expansion. CPU availability, job limits and pressure checks still apply. The hard stop is 5N. A positive explicit live limit disables expansion.
+For budget N the automatic limit starts at 4N live root commands. To start the kth command beyond that point, the pool needs at least k commands **from other jobs** each below 0.01 CPUs for two consecutive valid readings. A missed reading resets that evidence. Any missing CPU reading or memory state other than normal blocks expansion. CPU availability, job limits and pressure checks still apply. The hard stop is 5N. A positive explicit live limit disables expansion.
 
 With two tokens, a batch of eight sleeping tasks cannot use its own inactivity to launch a ninth. An independent job can still start a quick check. If all the sleepers wake together, the next sample can put the pool in debt. Existing work continues. Multiple sleeping jobs can still reach the hard stop. A finite cap protects the machine at the cost of that possibility.
 
@@ -73,8 +90,9 @@ An unreadable or decreasing task counter preserves the last charge through two m
 go test -race ./...
 go test -v -run 'TestFanOut|TestSleepersAndCancellation|TestAgentBehindSleepers|TestSolo' ./cmd/ripsaw
 go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
+go test -v -run 'Pressure|Memory|DarwinLevels' ./internal/... ./cmd/ripsaw
 ```
 
 The live fan-out test launches a waiting shell with two busy children. It waits until the next job is held, releases the children, and requires the queued command to finish while the shell is still alive. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.
 
-The [Lean model](lean) proves the launch debit and the effect of exits using integer CPU units. It also checks solo isolation and constructs a trace that fills any fixed live limit with sleepers. The comparison test runs the Go policy on inputs generated from the model.
+The [Lean model](lean) proves the launch debit and the effect of exits using integer CPU units. It also checks solo isolation, memory guards and recovery, and constructs a trace that fills any fixed live limit with sleepers. The comparison test runs the Go policy on inputs generated from the model.

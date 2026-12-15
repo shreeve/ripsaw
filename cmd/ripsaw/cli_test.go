@@ -220,7 +220,8 @@ func TestFanOut(t *testing.T) {
 // A batch with more work in its queue cannot occupy every spare place by
 // submitting more sleepers. An independent caller can still use the CPU.
 func TestAgentBehindSleepers(t *testing.T) {
-	startPool(t, 1)
+	// The extra slot requires a known normal memory reading.
+	startPressurePool(t, config{budget: 1, period: 50 * time.Millisecond}, 1)
 	batch := command("run", "-l", "same:wait", "-n", "12", "--", "sleep", "20")
 	if err := batch.Start(); err != nil {
 		t.Fatal(err)

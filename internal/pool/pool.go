@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
 type Spec struct {
@@ -57,11 +59,11 @@ type Task struct {
 type Pool struct {
 	Budget, MaxLive int
 	regular         int // live commands allowed without evidence of idle work
-	PressureUnknown bool
+	memory          pressure.Level
 	Period          time.Duration
 	Jobs            []*Job
 	Live            map[*Task]struct{}
-	Pressure        bool
+	guarded         bool
 	projects        map[string]*project
 	solo            *Job
 	nextID          int
@@ -165,13 +167,30 @@ func (p *Pool) Free() float64 {
 	return float64(p.Budget) - max(prev.charge(), cur.charge())
 }
 
+// SetPressure separates the latest observation from the guard. An unreadable
+// sample cannot establish recovery from critical pressure. A fresh warning
+// allows ordinary launches again. Only normal permits extra live slots.
+func (p *Pool) SetPressure(level pressure.Level) {
+	switch level {
+	case pressure.Normal, pressure.Warning:
+		p.guarded = false
+	case pressure.Critical, pressure.High:
+		p.guarded = true
+	default:
+		level = pressure.Unknown
+	}
+	p.memory = level
+}
+
+func (p *Pool) Guarded() bool { return p.guarded }
+
 func (p *Pool) Blocked() string {
 	switch {
 	case len(p.Live) >= p.MaxLive:
 		return "live limit"
 	case p.Free() < 1:
 		return "cpu"
-	case p.Pressure && len(p.Live) > 0:
+	case p.guarded && len(p.Live) > 0:
 		return "memory pressure"
 	}
 	return ""
@@ -212,9 +231,6 @@ func (p *Pool) JobBlocked(j *Job) string {
 	if len(p.Live) >= p.MaxLive {
 		return "live limit"
 	}
-	if p.PressureUnknown {
-		return "memory reading unavailable"
-	}
 	idle := 0
 	for t := range p.Live {
 		if t.Misses != 0 {
@@ -227,7 +243,17 @@ func (p *Pool) JobBlocked(j *Job) string {
 	if idle <= extra {
 		return "live limit"
 	}
-	return ""
+	// A warning explains a wait only if a normal reading could release it.
+	if p.memory == pressure.Normal {
+		return ""
+	}
+	if why := p.Blocked(); why != "" {
+		return why
+	}
+	if p.memory == pressure.Warning {
+		return "memory warning"
+	}
+	return "memory reading unavailable"
 }
 
 // Prefer the project with least recent CPU service per unit of weight.

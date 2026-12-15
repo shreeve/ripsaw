@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
 // AT_CLKTCK is the number of accounting ticks per second in /proc/PID/stat.
@@ -55,21 +57,16 @@ func stat(line string) (int, time.Duration, bool) {
 	return sid, time.Duration(total) * (time.Second / time.Duration(ticks)), true
 }
 
-func pressure() (high, unknown bool) {
-	data, _ := os.ReadFile("/proc/pressure/memory")
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "some avg10=") {
-			v, _, _ := strings.Cut(strings.TrimPrefix(line, "some avg10="), " ")
-			pct, err := strconv.ParseFloat(v, 64)
-			return err == nil && pct >= 10, err != nil
-		}
+func ReadPressure() pressure.Reading {
+	data, err := os.ReadFile("/proc/pressure/memory")
+	if err != nil {
+		return pressure.Linux(nil)
 	}
-	return false, true
+	return pressure.Linux(data)
 }
 
 func Read(roots []int) (Reading, error) {
 	r := Reading{CPU: make(map[int]time.Duration)}
-	r.Pressure, r.PressureUnknown = pressure()
 	if len(roots) == 0 {
 		return r, nil
 	}

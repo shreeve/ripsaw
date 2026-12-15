@@ -94,7 +94,8 @@ Each command gets the original working directory and environment, plus `RIPSAW_I
 ## Scope of this first version
 
 * The budget is a soft admission target in logical CPUs. The default is the smaller of the logical CPU count and Go's parallelism setting. Existing programs can start threads between samples. At full host saturation CPU time measures service delivered, so it cannot tell how many additional threads are waiting. Work outside the pool competes for the same hardware.
-* For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is clear and tokens are available. The absolute automatic limit is 5N. A positive `set --max` or `serve --max` sets a fixed ceiling instead. These bounds count root commands only.
+* For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is known to be normal and tokens are available. The absolute automatic limit is 5N. A positive `set --max` or `serve --max` sets a fixed ceiling instead. These bounds count root commands only.
+* A macOS memory warning allows ordinary work to continue. Critical pressure or high Linux memory stalls prevent additional starts until conditions improve or the pool empties. `status --json` shows the [memory reading and recovery rules](DESIGN.md#memory-pressure). The pool does not reserve predicted memory for future work.
 * Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. Programs that create a new session or process group can escape measurement or group cleanup. Avoid daemonizing commands.
 * The queue lives in memory. A pool crash loses queued work and may leave running commands. There is no automatic replay. Use a private directory with mode 0700 in `RIPSAW_HOME` for an isolated pool. The default is under your user cache directory.
 
@@ -107,4 +108,4 @@ go test -race ./...
 
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
 
-A separate [Lean 4 model](lean) checks admission, refunds, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.
+A separate [Lean 4 model](lean) checks admission, refunds, memory pressure, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.
