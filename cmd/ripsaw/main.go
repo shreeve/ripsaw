@@ -188,7 +188,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			return fail(1, fmt.Errorf("lost pool: %w", err))
 		}
 		if j := msg.Update; j != nil {
-			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %.1f tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, float64(j.Done+j.Failed)/time.Since(start).Seconds())
+			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %s tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
 			if msg.More {
 				continue
 			}

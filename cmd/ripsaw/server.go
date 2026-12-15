@@ -396,5 +396,5 @@ func (s *server) record(event string, t *pool.Task, code int) {
 	if t != nil {
 		id, index, attempt = t.Job.ID, t.Index, t.Try
 	}
-	fmt.Fprintf(os.Stderr, "%d %s job=%d index=%d try=%d code=%d balance=%.3f live=%d\n", time.Now().UnixMilli(), event, id, index, attempt, code, s.pool.Free(), len(s.procs))
+	fmt.Fprintf(os.Stderr, "%d %s job=%d index=%d try=%d code=%d balance=%s live=%d\n", time.Now().UnixMilli(), event, id, index, attempt, code, number(balanceValue(s.pool.Free())), len(s.procs))
 }

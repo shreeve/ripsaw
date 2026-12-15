@@ -69,9 +69,9 @@ func (s *server) status() *snapshot {
 }
 
 func (v *snapshot) write(w io.Writer) {
-	fmt.Fprintf(w, "CPU balance %+.2f of %d   •   %d/%d tasks live   •   %d ms sample\n", v.Balance, v.Budget, len(v.Tasks), v.Limit, v.Interval)
+	fmt.Fprintf(w, "CPU balance %s of %d   •   %d/%d tasks live   •   %d ms sample\n", balanceText(v.Balance), v.Budget, len(v.Tasks), v.Limit, v.Interval)
 	if h := v.Host; h != nil {
-		fmt.Fprintf(w, "Host  %.2f busy   •   %.2f idle   •   %d logical CPUs\n", h.Busy, h.Idle, h.CPUs)
+		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
 	if v.Pressure {
 		fmt.Fprintln(w, "Memory pressure limits new starts.")
@@ -93,7 +93,7 @@ func (v *snapshot) write(w io.Writer) {
 	}
 	fmt.Fprintln(tw, "JOB\tTASK\tTRY\tPID\tAGE\tLATEST CPU")
 	for _, t := range v.Tasks {
-		reading := fmt.Sprintf("%.2f", t.CPU)
+		reading := decimal(t.CPU)
 		if t.Pending {
 			reading = "starting (1)"
 		}
@@ -102,7 +102,7 @@ func (v *snapshot) write(w io.Writer) {
 		} else if t.Misses > 0 {
 			reading += " (stale)"
 		}
-		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%.1fs\t%s\n", t.Job, t.Index, t.Try, t.PID, t.Seconds, reading)
+		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%ss\t%s\n", t.Job, t.Index, t.Try, t.PID, decimal(t.Seconds), reading)
 	}
 	tw.Flush()
 }
