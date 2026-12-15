@@ -285,7 +285,7 @@ func (s *server) request(c *client) (stop bool) {
 			c.finish(reply{Error: "no settings supplied", Code: 2})
 			return false
 		}
-		cfg, err := s.cfg.apply(c.Changes)
+		cfg, err := s.cfg.apply(c.Changes, s.capacity.Affinity)
 		if err != nil {
 			c.finish(reply{Error: err.Error(), Code: 2})
 			return false

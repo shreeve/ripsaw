@@ -36,7 +36,7 @@ func TestRefreshCapacityWhileQueued(t *testing.T) {
 		t.Fatal("lost original task")
 	}
 	one := 1
-	next, err := cfg.apply(changes{CPUs: &one})
+	next, err := cfg.apply(changes{CPUs: &one}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

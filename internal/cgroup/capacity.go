@@ -79,7 +79,14 @@ type Capacity struct {
 }
 
 func (t Tree) Capacity() Capacity {
-	return t.capacity(runtime.NumCPU(), runtime.GOMAXPROCS(0), os.ReadFile)
+	n, parallel := runtime.NumCPU(), runtime.GOMAXPROCS(0)
+	// NumCPU is a startup snapshot. A default GOMAXPROCS derived from
+	// that same snapshot must not strand CPUs added to a Linux cpuset.
+	configured, _ := strconv.Atoi(os.Getenv("GOMAXPROCS"))
+	if runtime.GOOS == "linux" && parallel == n && configured <= 0 {
+		parallel = 0
+	}
+	return t.capacity(n, parallel, os.ReadFile)
 }
 
 func (t Tree) capacity(n, parallel int, read func(string) ([]byte, error)) Capacity {
@@ -89,21 +96,23 @@ func (t Tree) capacity(n, parallel int, read func(string) ([]byte, error)) Capac
 			c.Automatic, c.Source = x, source
 		}
 	}
-	limit(parallel, "GOMAXPROCS")
 	if runtime.GOOS != "linux" && t.dir == "" {
+		limit(parallel, "GOMAXPROCS")
 		return c
 	}
 	status, _ := read("/proc/self/status")
 	for _, line := range strings.Split(string(status), "\n") {
 		if list, ok := strings.CutPrefix(line, "Cpus_allowed_list:"); ok {
 			c.Affinity = cpuCount(strings.TrimSpace(list))
-			if c.Affinity == c.Automatic {
-				c.Source = "affinity"
-			}
-			limit(c.Affinity, "affinity")
 			break
 		}
 	}
+	if c.Affinity > 0 {
+		c.Automatic, c.Source = c.Affinity, "affinity"
+	} else {
+		c.Incomplete = true
+	}
+	limit(parallel, "GOMAXPROCS")
 	for d := t.dir; d != ""; d = filepath.Dir(d) {
 		if c.CPUSet == 0 {
 			if data, err := read(filepath.Join(d, "cpuset.cpus.effective")); err == nil {

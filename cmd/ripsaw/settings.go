@@ -42,7 +42,7 @@ func (s *server) applyCapacity(next cgroup.Capacity) {
 	}
 }
 
-func (cfg config) apply(delta changes) (config, error) {
+func (cfg config) apply(delta changes, affinity int) (config, error) {
 	if delta.AutoCPUs && delta.CPUs != nil {
 		return config{}, errors.New("conflicting CPU budgets")
 	}
@@ -62,9 +62,10 @@ func (cfg config) apply(delta changes) (config, error) {
 	if delta.Idle != nil {
 		cfg.idle = *delta.Idle
 	}
+	ceiling := max(runtime.NumCPU(), affinity)
 	switch {
-	case cfg.budget < 1 || cfg.budget > runtime.NumCPU():
-		return config{}, fmt.Errorf("--cpus must be between 1 and %d", runtime.NumCPU())
+	case delta.CPUs != nil && (cfg.budget < 1 || cfg.budget > ceiling):
+		return config{}, fmt.Errorf("--cpus must be between 1 and %d", ceiling)
 	case cfg.limit < 0:
 		return config{}, errors.New("--max must be positive or 0 for automatic")
 	case cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.period%time.Millisecond != 0:
@@ -128,7 +129,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	if r.Op == "set" && r.Changes == (changes{}) {
 		return cfg, fail(2, "set needs --cpus, --max, --sample or --idle")
 	}
-	next, err := cfg.apply(r.Changes)
+	next, err := cfg.apply(r.Changes, 0)
 	if err != nil {
 		return cfg, fail(2, err)
 	}

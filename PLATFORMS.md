@@ -29,7 +29,7 @@ These are interval estimates. Threads can start and exit between observations. T
 
 Linux checks affinity, effective CPU sets and finite `cpu.max` values up to the visible cgroup v2 mount. This works without delegation. A container can hide limits outside that mount. `capacity` reports the automatic target and its source, including the tightest visible `quota_cpus` when present. A quota of 1.5 CPUs permits a two-token soft budget, so a serial process can leave useful capacity for another. The kernel still enforces its own bandwidth limit.
 
-The pool refreshes its inputs roughly once a second. An explicit `set --cpus 2` fixes the soft budget even when the quota changes. Use `set --cpus auto` to resume automatic sizing. A lower budget can make the balance negative while existing workers continue.
+The pool refreshes its inputs roughly once a second. On Linux it follows both shrinkage and expansion of the allowed CPU set. A server started with an explicit `GOMAXPROCS` still respects that ceiling in automatic mode. An explicit `set --cpus 2` fixes the soft budget even when the quota changes. Use `set --cpus auto` to resume automatic sizing. A lower budget can make the balance negative while existing workers continue.
 
 ## Start a delegated Linux pool
 

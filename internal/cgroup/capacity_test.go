@@ -84,3 +84,27 @@ func TestInvalidLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestCPUSetExpansion(t *testing.T) {
+	tree := Tree{"/view", "/view"}
+	allowed := "0"
+	read := func(name string) ([]byte, error) {
+		switch name {
+		case "/proc/self/status":
+			return []byte("Cpus_allowed_list:\t" + allowed), nil
+		case "/view/cpuset.cpus.effective":
+			return []byte(allowed), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := tree.capacity(1, 0, read); got.Automatic != 1 {
+		t.Fatal(got)
+	}
+	allowed = "0-3"
+	if got := tree.capacity(1, 0, read); got.Automatic != 4 || got.Source != "affinity" {
+		t.Fatalf("stuck at startup CPU count: %+v", got)
+	}
+	if got := tree.capacity(1, 1, read); got.Automatic != 1 || got.Source != "GOMAXPROCS" {
+		t.Fatalf("lost explicit Go limit: %+v", got)
+	}
+}
