@@ -108,3 +108,29 @@ func Read(roots []int) (Reading, error) {
 	}
 	return r, nil
 }
+
+func ReadHost() Counters {
+	data, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return Counters{}
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 9 || fields[0] != "cpu" {
+		return Counters{}
+	}
+	var c Counters
+	for i, f := range fields[1:9] {
+		v, err := strconv.ParseUint(f, 10, 64)
+		if err != nil {
+			return Counters{}
+		}
+		if i == 3 || i == 4 {
+			c.idle += v
+		} else {
+			c.busy += v
+		}
+	}
+	c.cpus = strings.Count(string(data), "\ncpu")
+	return c
+}

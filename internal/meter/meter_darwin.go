@@ -3,9 +3,29 @@ package meter
 /*
 #include <libproc.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+static int host_ticks(uint64_t *busy, uint64_t *idle) {
+ processor_cpu_load_info_t loads;
+ mach_msg_type_number_t words;
+ natural_t count;
+ mach_port_t port = mach_host_self();
+ kern_return_t result = host_processor_info(port, PROCESSOR_CPU_LOAD_INFO, &count,
+                            (processor_info_array_t *)&loads, &words);
+ mach_port_deallocate(mach_task_self(), port);
+ if (result != KERN_SUCCESS) return 0;
+ *busy = *idle = 0;
+ for (natural_t i = 0; i < count; i++) {
+  *busy += (uint64_t)loads[i].cpu_ticks[CPU_STATE_USER] +
+           loads[i].cpu_ticks[CPU_STATE_NICE] + loads[i].cpu_ticks[CPU_STATE_SYSTEM];
+  *idle += loads[i].cpu_ticks[CPU_STATE_IDLE];
+ }
+ vm_deallocate(mach_task_self(), (vm_address_t)loads, words * sizeof(integer_t));
+ return count;
+}
 
 static int pressure(void) {
  int level = 0;
@@ -29,6 +49,7 @@ static int cpu_ns(int pid, uint64_t *out) {
 import "C"
 import (
 	"errors"
+
 	"time"
 	"unsafe"
 )
@@ -69,4 +90,13 @@ func Read(roots []int) (Reading, error) {
 		}
 	}
 	return r, nil
+}
+
+func ReadHost() Counters {
+	var busy, idle C.uint64_t
+	n := C.host_ticks(&busy, &idle)
+	if n == 0 {
+		return Counters{}
+	}
+	return Counters{uint64(busy), uint64(idle), int(n)}
 }

@@ -44,6 +44,7 @@ type Task struct {
 	CPU      time.Duration // cumulative CPU time of the family
 	Rate     float64       // most recent CPU seconds per wall second
 	Pending  bool
+	Misses   int
 	previous float64
 	wide     bool
 	lastRead time.Time
@@ -222,8 +223,20 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 	for x := range p.Live {
 		total, ok := totals[x]
 		if !ok || total < x.CPU {
+			x.Misses++
+			if x.Misses == 3 {
+				// A lost meter must neither manufacture idle time nor hold an
+				// old burst forever. Fall back to one token and pace new starts.
+				p.reconcile(x, x.CPU)
+				x.Rate, x.previous = 1, 1
+				if !x.wide {
+					x.wide = true
+					x.Job.wide++
+				}
+			}
 			continue
 		}
+		x.Misses = 0
 		elapsed := now.Sub(x.lastRead)
 		if elapsed < p.Period/2 {
 			continue

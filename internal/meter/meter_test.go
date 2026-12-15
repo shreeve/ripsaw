@@ -34,3 +34,21 @@ func TestFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestHost(t *testing.T) {
+	initial := Counters{100, 50, 8}
+	next := Counters{130, 100, 8}
+	if got := next.Since(initial); got == nil || got.Busy != 3 || got.Idle != 5 {
+		t.Fatal(got)
+	}
+	if initial.Since(next) != nil || initial.Since(initial) != nil {
+		t.Fatal("invalid interval")
+	}
+	a := ReadHost()
+	time.Sleep(100 * time.Millisecond)
+	b := ReadHost()
+	t.Log(a, b)
+	if got := b.Since(a); got == nil || got.CPUs < 1 || got.Busy < 0 || got.Idle < 0 {
+		t.Fatal(got)
+	}
+}

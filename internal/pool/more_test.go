@@ -116,3 +116,19 @@ func TestZeroReadingForSleepingTaskWithActiveSibling(t *testing.T) {
 	}
 	want(t, p, 1)
 }
+
+func TestLostMeterCannotKeepAnOldBurstForever(t *testing.T) {
+	p := New(3, 6, tick)
+	p.Add(Spec{Project: "a", Count: 3})
+	x := launch(t, p, start)
+	p.Sample(start.Add(tick), map[*Task]time.Duration{x: 5 * tick})
+	want(t, p, -2)
+	for i := 2; i <= 4; i++ {
+		p.Sample(start.Add(time.Duration(i)*tick), nil)
+	}
+	want(t, p, 2)
+	y := launch(t, p, start.Add(4*tick))
+	want(t, p, 1)
+	p.Sample(start.Add(5*tick), map[*Task]time.Duration{x: 17 * tick, y: 0})
+	want(t, p, 0)
+}

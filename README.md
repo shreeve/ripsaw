@@ -40,7 +40,7 @@ One process makes every admission decision. One batch is one request with a curs
 * **During a burst** the balance can go negative. On a ten-CPU host with a budget of eight, six CPUs of compiler work plus four busy tests leaves a balance of −2. Ripsaw holds new launches until at least one token is available. There is no historical debt to repay.
 * **On exit** remove that attempt from both readings and dispatch the next eligible task immediately. Short tasks can finish and refill multiple times between measurements.
 
-The project with the least recent CPU time per unit of weight goes first. Within that project the job with the least recent CPU time goes first. This affects the next start. The kernel still schedules work already running.
+The project with the least recent CPU time per unit of weight goes first. Within that project the job with the least recent CPU time goes first. This affects the next start. The kernel still schedules work already running. [The admission rules](DESIGN.md) walk through the arithmetic, failure handling and tests.
 
 ## Commands
 
@@ -51,7 +51,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
-| `status` or `status --json` | Show the signed balance, holds, jobs, attempts and latest CPU readings. |
+| `status` or `status --json` | Show the signed balance, measured host activity, holds, jobs, attempts and latest CPU readings. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
 | `serve` | Run the pool in the foreground. See `serve -h` for limits and timing. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |

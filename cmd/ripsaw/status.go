@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
@@ -28,17 +29,19 @@ type taskView struct {
 	PID     int     `json:"pid"`
 	Seconds float64 `json:"seconds"`
 	CPU     float64 `json:"cpus"`
+	Misses  int     `json:"missed_samples,omitempty"`
 	Pending bool    `json:"pending"`
 }
 type snapshot struct {
-	Budget   int        `json:"budget"`
-	Balance  float64    `json:"balance"`
-	Limit    int        `json:"max_live"`
-	Interval int64      `json:"sample_ms"`
-	Pressure bool       `json:"memory_pressure"`
-	Warning  string     `json:"warning,omitempty"`
-	Jobs     []jobView  `json:"jobs"`
-	Tasks    []taskView `json:"tasks"`
+	Host     *meter.Host `json:"host,omitempty"`
+	Budget   int         `json:"budget"`
+	Balance  float64     `json:"balance"`
+	Limit    int         `json:"max_live"`
+	Interval int64       `json:"sample_ms"`
+	Pressure bool        `json:"memory_pressure"`
+	Warning  string      `json:"warning,omitempty"`
+	Jobs     []jobView   `json:"jobs"`
+	Tasks    []taskView  `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
@@ -47,7 +50,7 @@ func view(j *pool.Job) jobView {
 
 func (s *server) status() *snapshot {
 	p := s.pool
-	v := &snapshot{Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive, Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning, Jobs: []jobView{}, Tasks: []taskView{}}
+	v := &snapshot{Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive, Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning, Jobs: []jobView{}, Tasks: []taskView{}}
 	for _, j := range p.Jobs {
 		row := view(j)
 		if row.Waiting > 0 && row.Held == "" {
@@ -56,7 +59,7 @@ func (s *server) status() *snapshot {
 		v.Jobs = append(v.Jobs, row)
 	}
 	for t, r := range s.procs {
-		v.Tasks = append(v.Tasks, taskView{t.Job.ID, t.Index, t.Try, r.pid, time.Since(t.Started).Seconds(), t.Rate, t.Pending})
+		v.Tasks = append(v.Tasks, taskView{t.Job.ID, t.Index, t.Try, r.pid, time.Since(t.Started).Seconds(), t.Rate, t.Misses, t.Pending})
 	}
 	sort.Slice(v.Tasks, func(i, j int) bool { return v.Tasks[i].PID < v.Tasks[j].PID })
 	return v
@@ -64,6 +67,9 @@ func (s *server) status() *snapshot {
 
 func (v *snapshot) write(w io.Writer) {
 	fmt.Fprintf(w, "CPU balance %+.2f of %d   •   %d/%d tasks live   •   %d ms sample\n", v.Balance, v.Budget, len(v.Tasks), v.Limit, v.Interval)
+	if h := v.Host; h != nil {
+		fmt.Fprintf(w, "Host  %.2f busy   •   %.2f idle   •   %d logical CPUs\n", h.Busy, h.Idle, h.CPUs)
+	}
 	if v.Pressure {
 		fmt.Fprintln(w, "Memory pressure limits new starts.")
 	}
@@ -87,6 +93,11 @@ func (v *snapshot) write(w io.Writer) {
 		reading := fmt.Sprintf("%.2f", t.CPU)
 		if t.Pending {
 			reading = "starting (1)"
+		}
+		if t.Misses >= 3 {
+			reading = "estimate (1)"
+		} else if t.Misses > 0 {
+			reading += " (stale)"
 		}
 		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%.1fs\t%s\n", t.Job, t.Index, t.Try, t.PID, t.Seconds, reading)
 	}

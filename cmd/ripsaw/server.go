@@ -32,6 +32,7 @@ type server struct {
 	closed  chan struct{}
 	trace   bool
 	warning string
+	host    *meter.Host
 }
 type batch struct {
 	client *client
@@ -143,6 +144,7 @@ func (s *server) loop(idle time.Duration) error {
 	ticker := time.NewTicker(s.pool.Period)
 	defer ticker.Stop()
 	last := time.Now()
+	counters := meter.ReadHost()
 	stopping := false
 	var failure error
 	for {
@@ -150,6 +152,9 @@ func (s *server) loop(idle time.Duration) error {
 		case <-signals:
 			stopping = true
 		case <-ticker.C:
+			next := meter.ReadHost()
+			s.host = next.Since(counters)
+			counters = next
 			if len(s.procs) > 0 || s.pool.Pressure {
 				s.sample()
 			}
@@ -360,15 +365,16 @@ func (s *server) sample() {
 	s.warning = ""
 	if err != nil {
 		s.warning = err.Error()
+		s.pool.Sample(now, nil)
 		return
 	}
 	s.pool.Pressure = reading.Pressure
 	totals := make(map[*pool.Task]time.Duration, len(ids))
 	for t, r := range s.procs {
-		if cpu, ok := reading.CPU[r.pid]; ok {
+		if cpu, ok := reading.CPU[r.pid]; ok && cpu >= t.CPU {
 			totals[t] = cpu
 		} else {
-			s.warning = "incomplete CPU reading, retaining prior charge"
+			s.warning = "incomplete CPU reading, one-token fallback after three misses"
 		}
 	}
 	s.pool.Sample(now, totals)

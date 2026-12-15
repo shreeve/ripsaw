@@ -17,3 +17,28 @@ func targets(roots []int) map[int]bool {
 	}
 	return ids
 }
+
+// Host is an independent cross-check. It includes unrelated work and never
+// grants or takes tokens. Values are logical CPU equivalents.
+type Host struct {
+	CPUs int     `json:"cpus"`
+	Busy float64 `json:"busy"`
+	Idle float64 `json:"idle"`
+}
+
+type Counters struct {
+	busy, idle uint64
+	cpus       int
+}
+
+func (c Counters) Since(old Counters) *Host {
+	if c.cpus == 0 || c.cpus != old.cpus || c.busy < old.busy || c.idle < old.idle {
+		return nil
+	}
+	work, idle := c.busy-old.busy, c.idle-old.idle
+	if work+idle == 0 {
+		return nil
+	}
+	active := float64(c.cpus) * float64(work) / float64(work+idle)
+	return &Host{CPUs: c.cpus, Busy: active, Idle: float64(c.cpus) - active}
+}

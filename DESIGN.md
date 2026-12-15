@@ -1,0 +1,59 @@
+# What a token means
+
+A token is permission to launch one more command against a soft CPU budget. A live task has a separate record for its parent, timeout, attempt number and cleanup. The record survives periods when the task costs zero CPU.
+
+## One changing job
+
+Suppose a machine has ten logical CPUs and a pool budget of eight. Four single-threaded tests keep running. A build arrives. These are illustrative values after each reading settles.
+
+| Phase | Build charge | Test charge | Balance | May another command start? |
+| --- | ---: | ---: | ---: | --- |
+| Launch | 1 | 4 | +3 | Yes |
+| Six busy compiler children | 6 | 4 | −2 | No |
+| Two children finish | 4 | 4 | 0 | No |
+| Three more finish | 1 | 4 | +3 | Yes |
+| Parent waits for I/O | 0 | 4 | +4 | Yes |
+| Parent exits | 0 | 4 | +4 | Yes |
+
+The last row is important. A sleeping parent that already returned everything has nothing left to refund. A counter incremented on every exit would create capacity out of thin air.
+
+## Two clocks
+
+**Dispatch happens on events.** A submission creates a cursor. Each start advances one index or takes a retry from the tail. The pool records the attempt before spawning it. A start failure, exit or cancellation removes the attempt once. Refill happens in the same loop. Between two readings a CPU can finish many short tasks.
+
+**Measurement happens on a timer.** The meter totals CPU time across processes in the task's session, including time from reaped children. Threads are included in process CPU time. Divide the change by elapsed monotonic time to obtain CPU equivalents. A task using 260 ms of CPU time in 100 ms of wall time costs 2.6 tokens. A hundred sleeping threads cost approximately zero.
+
+For each live task, retain two consecutive rates. A new task starts with one in both positions. Ignore a first interval shorter than half a period. Admission uses this calculation.
+
+```text
+charge   = max(sum(previous rates), sum(latest rates))
+balance  = budget - charge
+canStart = balance >= 1 and live < maxLive and eligible(job)
+```
+
+A total charge under 0.01 counts as zero to accommodate timer noise in an otherwise idle pool. The maximum applies **after summation**. If A stops using three CPUs exactly when B starts using three, taking the individual maxima would incorrectly charge six. Removing a finished task from both sums releases its charge immediately. CPU time already spent still counts toward fairness.
+
+## What holds a start
+
+1. The CPU balance must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this.
+2. A separate ceiling bounds live commands, including sleepers. When the OS reports memory pressure the pool stops increasing concurrency. It can still start one task when none is live.
+3. A job can impose a lower concurrency limit. A new batch gets one trial start. When a live task has exceeded 1.1 CPUs, its batch can have only one unmeasured launch at once. No previous peak reserves CPUs for a future task.
+4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+
+## What the numbers cannot promise
+
+The meter observes delivered CPU time. On a fully saturated eight-CPU host, twelve runnable threads may collectively get only eight CPUs. With an eight-token budget that still closes admission at zero. The exact amount of unmet demand is unknown. A child can also wake or create threads just after a reading. The next reading can close the queue, but cannot undo a launch. Hard enforcement would need cooperation from the child or OS controls.
+
+The host line in status shows activity across the whole machine. It provides a cross-check against the pool's readings. Using host load as an additional debit would risk charging the same work twice.
+
+An unreadable or decreasing task counter preserves the last charge through two misses. The third miss changes the charge to one estimated token and paces further launches from that job. A returning cumulative counter is measured from the last good reading. This compromise can undercharge parallel work during a meter failure. The independent live limit still applies.
+
+## How to check it
+
+```sh
+go test -race ./...
+go test -v -run 'TestFanOut|TestSleepersAndCancellation' ./cmd/ripsaw
+go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
+```
+
+The live fan-out test launches a waiting shell with two busy children. It waits until the next job is held, releases the children, and requires the queued command to finish while the shell is still alive. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.
