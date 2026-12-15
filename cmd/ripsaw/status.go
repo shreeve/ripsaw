@@ -28,33 +28,39 @@ type jobView struct {
 	Held    string `json:"held,omitempty"`
 }
 type taskView struct {
-	Job     int     `json:"job"`
-	Index   int     `json:"index"`
-	Try     int     `json:"try"`
-	PID     int     `json:"pid"`
-	Seconds float64 `json:"seconds"`
-	CPU     float64 `json:"cpus"`
-	Misses  int     `json:"missed_samples,omitempty"`
-	Pending bool    `json:"pending"`
+	Job       int           `json:"job"`
+	Index     int           `json:"index"`
+	Try       int           `json:"try"`
+	PID       int           `json:"pid"`
+	Seconds   float64       `json:"seconds"`
+	CPU       float64       `json:"cpus"`
+	Misses    int           `json:"missed_samples,omitempty"`
+	Pending   bool          `json:"pending"`
+	Resources *cgroup.Stats `json:"resources,omitempty"`
+	group     *cgroup.Attempt
 }
 type snapshot struct {
-	Solo       *soloView        `json:"solo,omitempty"`
-	PID        int              `json:"pid"`
-	Automatic  bool             `json:"automatic"`
-	Idle       string           `json:"idle"`
-	Host       *meter.Host      `json:"host,omitempty"`
-	Budget     int              `json:"budget"`
-	BudgetAuto bool             `json:"budget_automatic"`
-	Capacity   cgroup.Capacity  `json:"capacity"`
-	Balance    float64          `json:"balance"`
-	Limit      int              `json:"max_live"`
-	Interval   int64            `json:"sample_ms"`
-	Pressure   bool             `json:"memory_pressure"`
-	Memory     pressure.Reading `json:"memory"`
-	MemoryAge  int64            `json:"memory_state_ms"`
-	Warning    string           `json:"warning,omitempty"`
-	Jobs       []jobView        `json:"jobs"`
-	Tasks      []taskView       `json:"tasks"`
+	Solo       *soloView         `json:"solo,omitempty"`
+	PID        int               `json:"pid"`
+	Automatic  bool              `json:"automatic"`
+	Idle       string            `json:"idle"`
+	Host       *meter.Host       `json:"host,omitempty"`
+	Budget     int               `json:"budget"`
+	BudgetAuto bool              `json:"budget_automatic"`
+	Capacity   cgroup.Capacity   `json:"capacity"`
+	Accounting string            `json:"accounting"`
+	Fallback   string            `json:"cgroup_fallback,omitempty"`
+	Resources  *cgroup.Stats     `json:"resources,omitempty"`
+	Ancestors  []cgroup.Ancestor `json:"cpu_constraints,omitempty"`
+	Balance    float64           `json:"balance"`
+	Limit      int               `json:"max_live"`
+	Interval   int64             `json:"sample_ms"`
+	Pressure   bool              `json:"memory_pressure"`
+	Memory     pressure.Reading  `json:"memory"`
+	MemoryAge  int64             `json:"memory_state_ms"`
+	Warning    string            `json:"warning,omitempty"`
+	Jobs       []jobView         `json:"jobs"`
+	Tasks      []taskView        `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
@@ -81,6 +87,7 @@ func (s *server) status() *snapshot {
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{},
 	}
+	v.Accounting, v.Fallback = s.groups.Accounting()
 	if !s.memorySince.IsZero() {
 		v.MemoryAge = time.Since(s.memorySince).Milliseconds()
 	}
@@ -102,7 +109,11 @@ func (s *server) status() *snapshot {
 		if t.Misses >= 3 {
 			fallback++
 		}
-		v.Tasks = append(v.Tasks, taskView{t.Job.ID, t.Index, t.Try, r.pid, time.Since(t.Started).Seconds(), t.Rate, t.Misses, t.Pending})
+		v.Tasks = append(v.Tasks, taskView{
+			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
+			Seconds: time.Since(t.Started).Seconds(), CPU: t.Rate,
+			Misses: t.Misses, Pending: t.Pending, group: r.group,
+		})
 	}
 	if stale > 0 {
 		v.Warning = fmt.Sprintf("Incomplete CPU readings for %d live task(s)", stale)
@@ -117,6 +128,16 @@ func (s *server) status() *snapshot {
 	return v
 }
 
+// Enrich the immutable snapshot on the connection goroutine. A task can
+// finish before these optional diagnostic reads, so fields may be absent.
+func (v *snapshot) diagnostics(groups *cgroup.Manager) {
+	v.Resources, v.Ancestors = groups.Diagnostics()
+	for i := range v.Tasks {
+		t := &v.Tasks[i]
+		t.Resources = t.group.Stats()
+	}
+}
+
 func (v *snapshot) write(w io.Writer) {
 	fmt.Fprintf(w, "CPU balance %s of %d   •   %d/%d tasks live   •   %d ms sample\n", balanceText(v.Balance), v.Budget, len(v.Tasks), v.Limit, v.Interval)
 	mode := "fixed"
@@ -128,11 +149,24 @@ func (v *snapshot) write(w io.Writer) {
 		idle = "never"
 	}
 	fmt.Fprintf(w, "Pool PID %d   •   %s live limit   •   idle exit %s\n", v.PID, mode, idle)
+	if v.Accounting == "cgroup-v2" {
+		fmt.Fprintln(w, "Linux cgroup v2   •   project CPU weights active")
+	} else if v.Fallback != "" {
+		fmt.Fprintf(w, "Session accounting   •   %s\n", v.Fallback)
+	}
 	if c := v.Capacity; c.Quota > 0 {
 		fmt.Fprintf(w, "Linux quota %s CPUs   •   %s   •   automatic budget %d\n", number(c.Quota), c.QuotaSource, c.Automatic)
 	}
 	if v.Capacity.Incomplete {
 		fmt.Fprintln(w, "Some CPU limits could not be read.")
+	}
+	if r := v.Resources; r != nil {
+		if r.Throttle != nil && r.Throttle.Throttled > 0 {
+			fmt.Fprintf(w, "Pool throttled in %d of %d CPU periods\n", r.Throttle.Throttled, r.Throttle.Periods)
+		}
+		if r.MemoryHigh != nil {
+			fmt.Fprintf(w, "Pool memory.high %d bytes   •   %d high events\n", *r.MemoryHigh, r.MemoryEvents["high"])
+		}
 	}
 	if v.Solo != nil {
 		fmt.Fprintln(w, v.Solo.message())

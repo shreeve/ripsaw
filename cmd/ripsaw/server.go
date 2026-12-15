@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -25,6 +26,7 @@ type config struct {
 	period, idle  time.Duration
 	trace         bool
 	autoCPUs      bool
+	groups        cgroup.Options
 }
 
 type server struct {
@@ -34,7 +36,7 @@ type server struct {
 	events      chan any
 	closed      chan struct{}
 	cfg         config
-	tree        cgroup.Tree
+	groups      *cgroup.Manager
 	capacity    cgroup.Capacity
 	lastLimits  time.Time
 	scanErr     error
@@ -49,13 +51,15 @@ type batch struct {
 }
 type process struct {
 	pid     int
+	group   *cgroup.Attempt
 	timer   *time.Timer
 	stopped int
 }
 type exit struct {
-	task *pool.Task
-	code int
-	cpu  time.Duration
+	task    *pool.Task
+	code    int
+	cpu     time.Duration
+	cleanup error
 }
 type gone struct{ c *client }
 type deadline struct {
@@ -111,6 +115,9 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		s.post(gone{c})
 	}()
 	for msg := range c.out {
+		if msg.Status != nil {
+			msg.Status.diagnostics(s.groups)
+		}
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if err := enc.Encode(msg); err != nil {
 			conn.Close()
@@ -135,7 +142,11 @@ func servePool(path string, cfg config, readPressure func() pressure.Reading) er
 	}
 	defer lock.Close()
 	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
-	s.tree = cgroup.Discover()
+	s.groups, err = cgroup.Discover().Open(cfg.groups)
+	if err != nil {
+		l.Close()
+		return err
+	}
 	s.refreshLimits()
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -155,7 +166,7 @@ func servePool(path string, cfg config, readPressure func() pressure.Reading) er
 	close(s.closed)
 	l.Close()
 	wg.Wait()
-	return err
+	return errors.Join(err, s.groups.Close())
 }
 
 func (s *server) loop(readPressure func() pressure.Reading) error {
@@ -319,7 +330,9 @@ func (s *server) stopTask(t *pool.Task, code int, hard bool) {
 		return
 	}
 	if hard {
-		syscall.Kill(-r.pid, syscall.SIGKILL)
+		if r.group == nil || r.group.Kill() != nil {
+			syscall.Kill(-r.pid, syscall.SIGKILL)
+		}
 		return
 	}
 	if r.stopped != 0 {
@@ -350,7 +363,8 @@ func (s *server) start(t *pool.Task) {
 	if s.cfg.trace {
 		launching = time.Now()
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight)
+	if err != nil {
 		b.result = reply{Error: err.Error(), Code: 126}
 		s.pool.Cancel(t.Job)
 		s.pool.Finish(t, 126, 0)
@@ -358,7 +372,7 @@ func (s *server) start(t *pool.Task) {
 		return
 	}
 	pid := cmd.Process.Pid
-	r := &process{pid: pid}
+	r := &process{pid: pid, group: group}
 	s.procs[t] = r
 	if c.Timeout > 0 {
 		r.timer = time.AfterFunc(c.Timeout, func() { s.post(deadline{t, false}) })
@@ -368,18 +382,21 @@ func (s *server) start(t *pool.Task) {
 	}
 	go func() {
 		cmd.Wait()
-		// A background child in the same process group must not outlive the task.
-		syscall.Kill(-pid, syscall.SIGKILL)
+		e := exit{task: t, code: 125}
+		if group != nil {
+			e.cleanup = group.Drain()
+		} else {
+			syscall.Kill(-pid, syscall.SIGKILL)
+		}
 		state := cmd.ProcessState
-		if state == nil {
-			s.post(exit{t, 125, 0})
-			return
+		if state != nil {
+			e.code = state.ExitCode()
+			e.cpu = state.UserTime() + state.SystemTime()
+			if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				e.code = 128 + int(status.Signal())
+			}
 		}
-		code := state.ExitCode()
-		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			code = 128 + int(status.Signal())
-		}
-		s.post(exit{t, code, state.UserTime() + state.SystemTime()})
+		s.post(e)
 	}()
 }
 
@@ -395,11 +412,24 @@ func (s *server) finished(e exit) {
 	if r.stopped != 0 {
 		e.code = r.stopped
 	}
-	delete(s.procs, t)
-	s.pool.Finish(t, e.code, e.cpu)
-	s.record("exit", t, e.code)
 	j := t.Job
 	b := s.jobs[j]
+	if r.group != nil {
+		if total, ok := r.group.CPU(); ok {
+			// The group already includes CPU time reported by Wait.
+			e.cpu = max(e.cpu, total)
+		}
+		if err := errors.Join(e.cleanup, s.groups.Release(r.group)); err != nil {
+			s.pool.Cancel(j)
+			e.code = 125
+			b.result = reply{Error: "cgroup cleanup failed: " + err.Error(), Code: e.code}
+		}
+	}
+	delete(s.procs, t)
+	s.pool.Finish(t, e.code, e.cpu)
+	if s.cfg.trace {
+		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d", max(t.CPU, e.cpu).Microseconds()))
+	}
 	if !j.Cancelled && e.code != 0 && t.Try > j.Retries {
 		b.result.Code = 1
 		if j.Count == 1 {
@@ -442,14 +472,20 @@ func (s *server) observeMemory(reading pressure.Reading) {
 func (s *server) sample() {
 	ids := make([]int, 0, len(s.procs))
 	for _, r := range s.procs {
-		ids = append(ids, r.pid)
+		if r.group == nil {
+			ids = append(ids, r.pid)
+		}
 	}
 	now := time.Now()
 	reading, err := meter.Read(ids)
 	s.scanErr = err
-	totals := make(map[*pool.Task]time.Duration, len(ids))
+	totals := make(map[*pool.Task]time.Duration, len(s.procs))
 	for t, r := range s.procs {
-		if cpu, ok := reading.CPU[r.pid]; err == nil && ok && cpu >= t.CPU {
+		cpu, ok := reading.CPU[r.pid]
+		if r.group != nil {
+			cpu, ok = r.group.CPU()
+		}
+		if (err == nil || r.group != nil) && ok && cpu >= t.CPU {
 			totals[t] = cpu
 		} else if s.cfg.trace {
 			reason := "missing"

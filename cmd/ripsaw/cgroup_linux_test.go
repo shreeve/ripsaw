@@ -1,0 +1,131 @@
+//go:build delegated
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The CI unit grants a non-root account its own delegated cgroup v2
+// subtree with an ancestor quota. These checks require a real kernel.
+func TestDelegatedPool(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Fatal("run this test as a delegated user")
+	}
+	dir := private(t)
+	t.Chdir(dir)
+	srv := command("serve", "--cgroup=required", "--cpu-max=0.5", "--memory-high=67108864", "--sample=40ms")
+	srv.Stderr = os.Stderr
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if srv.ProcessState == nil {
+			srv.Process.Signal(os.Interrupt)
+			srv.Wait()
+		}
+	}()
+	initial := until(t, func(v snapshot) bool { return v.PID == srv.Process.Pid })
+	if initial.Accounting != "cgroup-v2" || initial.Budget != 1 || initial.Capacity.Quota != .5 || initial.Resources == nil ||
+		initial.Resources.MemoryHigh == nil || *initial.Resources.MemoryHigh != 67108864 {
+		t.Fatalf("unexpected delegated limits %+v", initial)
+	}
+	if len(initial.Ancestors) == 0 || initial.Ancestors[0].Quota != 1.5 {
+		t.Fatal("missing ancestor quota", initial.Ancestors)
+	}
+
+	job := command("run", "-l", "../untrusted:job", "--weight", "321", "--", "sh", "-c", `
+        cat /proc/self/cgroup > membership
+        setsid sh -c 'echo $$ > child; while :; do :; done' &
+        sleep 20`)
+	if err := job.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if job.ProcessState == nil {
+			job.Process.Kill()
+			job.Wait()
+		}
+	}()
+	v := until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && v.Tasks[0].CPU > .1 && v.Resources != nil && v.Resources.Throttle != nil && v.Resources.Throttle.Throttled > 0
+	})
+	if v.Tasks[0].Resources == nil || v.Tasks[0].Resources.MemoryBytes == nil || v.Tasks[0].Resources.UsageUS == nil || *v.Tasks[0].Resources.UsageUS == 0 {
+		t.Fatal("missing task counters")
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+	path := strings.TrimPrefix(read("membership"), "0::")
+	attempt := filepath.Join("/sys/fs/cgroup", path)
+	project := filepath.Dir(attempt)
+	work := filepath.Dir(project)
+	if !strings.HasPrefix(filepath.Base(work), "ripsaw-work-") || strings.Contains(path, "untrusted") || read(filepath.Join(project, "cpu.weight")) != "321" {
+		t.Fatal("bad placement", path)
+	}
+	child := read("child")
+	if read("/proc/"+child+"/cgroup") != "0::"+path || strings.Fields(read("/proc/" + child + "/stat"))[5] != child {
+		t.Fatal("new session escaped")
+	}
+	probe := command("run", "-l", "probe:next", "--", "true")
+	if err := probe.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && v.Jobs[1].Held == "cpu" })
+	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
+	if err := job.Wait(); err == nil || job.ProcessState.ExitCode() != 130 {
+		t.Fatal("cancellation", err)
+	}
+	if err := probe.Wait(); err != nil {
+		t.Fatal("queued task after cancellation", err)
+	}
+	if b, err := os.ReadFile("/proc/" + child + "/stat"); err == nil && strings.Fields(string(b))[2] != "Z" {
+		t.Fatal("escaped session still running")
+	}
+	if _, err := os.Stat(attempt); !os.IsNotExist(err) {
+		t.Fatal("leaked attempt", err)
+	}
+	check(t, 0, "run", "-r", "1", "--", "sh", "-c", `cat /proc/self/cgroup >> tries; test "$RIPSAW_TRY" = 2`)
+	if rows := strings.Split(read("tries"), "\n"); len(rows) != 2 || rows[0] == rows[1] {
+		t.Fatal("retry reused group", rows)
+	}
+	check(t, 124, "run", "-t", "100ms", "--", "sh", "-c", "trap '' TERM; exec sleep 30")
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && v.Balance == 1 })
+	check(t, 0, "stop")
+	if err := srv.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Fatal("leaked work group", err)
+	}
+	// With explicit opt-out the same service works using process sessions.
+	fallback := command("serve", "--cgroup=off", "--idle", time.Minute.String())
+	if err := fallback.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if fallback.ProcessState == nil {
+			fallback.Process.Signal(os.Interrupt)
+			fallback.Wait()
+		}
+	}()
+	v = until(t, func(v snapshot) bool { return v.PID == fallback.Process.Pid })
+	if v.Accounting != "session" || v.Fallback == "" || v.Capacity.Quota != 1.5 {
+		t.Fatal(v)
+	}
+	check(t, 0, "run", "--", "true")
+	check(t, 0, "stop")
+	if err := fallback.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}

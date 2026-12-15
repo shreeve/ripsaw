@@ -20,6 +20,15 @@ jobs:
       - run: go vet ./...
       - run: go test -race -timeout=90s ./...
       - run: go build -o bin/ripsaw ./cmd/ripsaw
+      - name: Exercise delegated cgroup v2 as an unprivileged user
+        if: runner.os == 'Linux'
+        run: |
+          go test -c -tags=delegated -o "$RUNNER_TEMP/ripsaw.test" ./cmd/ripsaw
+          sudo systemd-run --quiet --pipe --wait --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            -p Delegate=yes -p DelegateSubgroup=ripsaw-manager -p CPUQuota=150% \
+            -p RuntimeMaxSec=90s "$RUNNER_TEMP/ripsaw.test" \
+            -test.run '^TestDelegatedPool$' -test.v -test.timeout=60s
   lean:
     runs-on: ubuntu-latest
     timeout-minutes: 10

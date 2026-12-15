@@ -24,7 +24,7 @@ func defaults() config {
 
 func (s *server) refreshLimits() {
 	s.lastLimits = time.Now()
-	s.applyCapacity(s.tree.Capacity())
+	s.applyCapacity(s.groups.Capacity())
 }
 
 func (s *server) applyCapacity(next cgroup.Capacity) {
@@ -77,6 +77,9 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	if r.Op == "serve" {
 		f.IntVar(&values.limit, "max-live", 0, "alias for --max")
 		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
+		f.StringVar(&cfg.groups.Mode, "cgroup", "auto", "Linux cgroup v2 mode (auto, required, off)")
+		f.Float64Var(&cfg.groups.CPUMax, "cpu-max", 0, "Linux CPU bandwidth ceiling across all workers, e.g. 1.5 (0 for none)")
+		f.Int64Var(&cfg.groups.MemoryHigh, "memory-high", 0, "Linux memory.high in bytes across all workers (0 for none)")
 	} else {
 		f.BoolVar(asJSON, "json", false, "print machine-readable status")
 	}
@@ -85,6 +88,9 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	}
 	if f.NArg() != 0 {
 		return cfg, fail(2, "unexpected arguments")
+	}
+	if err := cfg.groups.Validate(); err != nil {
+		return cfg, fail(2, err)
 	}
 	f.Visit(func(opt *flag.Flag) {
 		switch opt.Name {
