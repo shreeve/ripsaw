@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"runtime"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/cgroup"
 )
 
 // Send only fields the caller supplied. Each request is applied to the
@@ -17,12 +19,31 @@ type changes struct {
 }
 
 func defaults() config {
-	return config{budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), period: 100 * time.Millisecond}
+	return config{budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), autoCPUs: true, period: 100 * time.Millisecond}
+}
+
+func (s *server) refreshLimits() {
+	s.lastLimits = time.Now()
+	s.applyCapacity(s.tree.Capacity())
+}
+
+func (s *server) applyCapacity(next cgroup.Capacity) {
+	// A failed read is not evidence that a quota was lifted.
+	if next.Incomplete && s.capacity.Automatic > 0 && next.Automatic > s.capacity.Automatic {
+		s.capacity.Incomplete = true
+		return
+	}
+	s.capacity = next
+	if s.cfg.autoCPUs && next.Automatic != s.cfg.budget {
+		s.cfg.budget = next.Automatic
+		s.pool.Configure(s.cfg.budget, s.cfg.limit, s.cfg.period)
+	}
 }
 
 func (cfg config) apply(delta changes) (config, error) {
 	if delta.CPUs != nil {
 		cfg.budget = *delta.CPUs
+		cfg.autoCPUs = false
 	}
 	if delta.Max != nil {
 		cfg.limit = *delta.Max

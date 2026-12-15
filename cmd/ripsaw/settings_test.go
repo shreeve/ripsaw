@@ -5,7 +5,48 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/cgroup"
+	"github.com/shreeve/ripsaw/internal/pool"
 )
+
+func TestRefreshCapacityWhileQueued(t *testing.T) {
+	cfg := defaults()
+	cfg.budget = 4
+	s := server{cfg: cfg, pool: pool.New(4, 0, cfg.period)}
+	p := s.pool
+	p.Add(pool.Spec{Project: "a", Count: 1})
+	p.Add(pool.Spec{Project: "b", Count: 1})
+	now := time.Now()
+	live := p.Next(now)
+	s.applyCapacity(cgroup.Capacity{Automatic: 1})
+	if p.Free() != 0 || p.MaxLive != 5 || p.Next(now) != nil {
+		t.Fatal("smaller capacity did not stop new work")
+	}
+	s.applyCapacity(cgroup.Capacity{Automatic: 4, Incomplete: true})
+	if p.Next(now) != nil || !s.capacity.Incomplete {
+		t.Fatal("incomplete quota scan released work")
+	}
+	s.applyCapacity(cgroup.Capacity{Automatic: 2})
+	if p.MaxLive != 10 || p.Next(now) == nil || len(p.Live) != 2 {
+		t.Fatal("larger capacity did not release the waiting project")
+	}
+	if _, ok := p.Live[live]; !ok {
+		t.Fatal("lost original task")
+	}
+	one := 1
+	next, err := cfg.apply(changes{CPUs: &one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg = next
+	p.Configure(1, 0, next.period)
+	s.applyCapacity(cgroup.Capacity{Automatic: 4})
+	if p.Budget != 1 || p.Free() != -1 || s.capacity.Automatic != 4 {
+		t.Fatal("manual budget was overwritten")
+	}
+}
 
 func readSettings(t *testing.T, args ...string) map[string]any {
 	t.Helper()

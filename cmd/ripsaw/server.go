@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/cgroup"
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 	"github.com/shreeve/ripsaw/internal/pressure"
@@ -23,6 +24,7 @@ type config struct {
 	budget, limit int
 	period, idle  time.Duration
 	trace         bool
+	autoCPUs      bool
 }
 
 type server struct {
@@ -32,6 +34,9 @@ type server struct {
 	events      chan any
 	closed      chan struct{}
 	cfg         config
+	tree        cgroup.Tree
+	capacity    cgroup.Capacity
+	lastLimits  time.Time
 	scanErr     error
 	host        *meter.Host
 	memory      pressure.Reading
@@ -130,6 +135,8 @@ func servePool(path string, cfg config, readPressure func() pressure.Reading) er
 	}
 	defer lock.Close()
 	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
+	s.tree = cgroup.Discover()
+	s.refreshLimits()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -176,6 +183,9 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		case <-signals:
 			stopping = true
 		case <-ticker.C:
+			if time.Since(s.lastLimits) >= time.Second {
+				s.refreshLimits()
+			}
 			s.observeMemory(readPressure())
 			next := meter.ReadHost()
 			s.host = next.Since(counters)

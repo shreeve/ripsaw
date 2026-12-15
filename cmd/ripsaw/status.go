@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/cgroup"
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 	"github.com/shreeve/ripsaw/internal/pressure"
@@ -37,21 +38,23 @@ type taskView struct {
 	Pending bool    `json:"pending"`
 }
 type snapshot struct {
-	Solo      *soloView        `json:"solo,omitempty"`
-	PID       int              `json:"pid"`
-	Automatic bool             `json:"automatic"`
-	Idle      string           `json:"idle"`
-	Host      *meter.Host      `json:"host,omitempty"`
-	Budget    int              `json:"budget"`
-	Balance   float64          `json:"balance"`
-	Limit     int              `json:"max_live"`
-	Interval  int64            `json:"sample_ms"`
-	Pressure  bool             `json:"memory_pressure"`
-	Memory    pressure.Reading `json:"memory"`
-	MemoryAge int64            `json:"memory_state_ms"`
-	Warning   string           `json:"warning,omitempty"`
-	Jobs      []jobView        `json:"jobs"`
-	Tasks     []taskView       `json:"tasks"`
+	Solo       *soloView        `json:"solo,omitempty"`
+	PID        int              `json:"pid"`
+	Automatic  bool             `json:"automatic"`
+	Idle       string           `json:"idle"`
+	Host       *meter.Host      `json:"host,omitempty"`
+	Budget     int              `json:"budget"`
+	BudgetAuto bool             `json:"budget_automatic"`
+	Capacity   cgroup.Capacity  `json:"capacity"`
+	Balance    float64          `json:"balance"`
+	Limit      int              `json:"max_live"`
+	Interval   int64            `json:"sample_ms"`
+	Pressure   bool             `json:"memory_pressure"`
+	Memory     pressure.Reading `json:"memory"`
+	MemoryAge  int64            `json:"memory_state_ms"`
+	Warning    string           `json:"warning,omitempty"`
+	Jobs       []jobView        `json:"jobs"`
+	Tasks      []taskView       `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
@@ -74,6 +77,7 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
+		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{},
 	}
@@ -124,6 +128,12 @@ func (v *snapshot) write(w io.Writer) {
 		idle = "never"
 	}
 	fmt.Fprintf(w, "Pool PID %d   •   %s live limit   •   idle exit %s\n", v.PID, mode, idle)
+	if c := v.Capacity; c.Quota > 0 {
+		fmt.Fprintf(w, "Linux quota %s CPUs   •   %s   •   automatic budget %d\n", number(c.Quota), c.QuotaSource, c.Automatic)
+	}
+	if v.Capacity.Incomplete {
+		fmt.Fprintln(w, "Some CPU limits could not be read.")
+	}
 	if v.Solo != nil {
 		fmt.Fprintln(w, v.Solo.message())
 	}
