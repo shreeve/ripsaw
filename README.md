@@ -106,3 +106,5 @@ go test -race ./...
 ```
 
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
+
+A separate [Lean 4 model](lean) checks admission, refunds, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.

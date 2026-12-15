@@ -76,3 +76,5 @@ go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubm
 ```
 
 The live fan-out test launches a waiting shell with two busy children. It waits until the next job is held, releases the children, and requires the queued command to finish while the shell is still alive. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.
+
+The [Lean model](lean) proves the launch debit and the effect of exits using integer CPU units. It also checks solo isolation and constructs a trace that fills any fixed live limit with sleepers. The comparison test runs the Go policy on inputs generated from the model.

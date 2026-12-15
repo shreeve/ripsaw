@@ -20,3 +20,19 @@ jobs:
       - run: go vet ./...
       - run: go test -race -timeout=90s ./...
       - run: go build -o bin/ripsaw ./cmd/ripsaw
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: lean
+          leanchecker: true
+          use-github-cache: false
+      - run: test -z "$(gofmt -l lean/compare_test.go)"
+      - run: go test -tags=lean -count=1 -v ./lean

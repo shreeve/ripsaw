@@ -1,0 +1,9 @@
+name = "ripsaw"
+defaultTargets = ["Ripsaw"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Ripsaw"
