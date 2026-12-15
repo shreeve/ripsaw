@@ -121,6 +121,20 @@ func TestSetStartsAndReuses(t *testing.T) {
 	}
 }
 
+func TestRestoreAutomaticBudget(t *testing.T) {
+	startPool(t, 1)
+	before := until(t, func(v snapshot) bool { return !v.BudgetAuto })
+	check(t, 0, "set", "--cpus", "auto", "--max", "7")
+	after := until(t, func(v snapshot) bool { return v.BudgetAuto })
+	if after.PID != before.PID || after.Budget != after.Capacity.Automatic || after.Limit != 7 {
+		t.Fatal(after)
+	}
+	check(t, 2, "set", "--cpus", "0")
+	check(t, 2, "set", "--cpus", "auto", "--sample", "1ms")
+	check(t, 0, "set", "--cpus", "1")
+	until(t, func(v snapshot) bool { return !v.BudgetAuto && v.Budget == 1 && v.Limit == 7 })
+}
+
 func TestConcurrentSettings(t *testing.T) {
 	startPool(t, 1)
 	max := command("set", "--max", "7")

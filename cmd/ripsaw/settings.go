@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cgroup"
@@ -15,6 +16,7 @@ import (
 // unrelated fields with client defaults.
 type changes struct {
 	CPUs, Max    *int
+	AutoCPUs     bool
 	Sample, Idle *time.Duration
 }
 
@@ -41,6 +43,12 @@ func (s *server) applyCapacity(next cgroup.Capacity) {
 }
 
 func (cfg config) apply(delta changes) (config, error) {
+	if delta.AutoCPUs && delta.CPUs != nil {
+		return config{}, errors.New("conflicting CPU budgets")
+	}
+	if delta.AutoCPUs {
+		cfg.autoCPUs = true
+	}
 	if delta.CPUs != nil {
 		cfg.budget = *delta.CPUs
 		cfg.autoCPUs = false
@@ -70,7 +78,18 @@ func (cfg config) apply(delta changes) (config, error) {
 func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config, int) {
 	cfg := defaults()
 	var values config
-	f.IntVar(&values.budget, "cpus", 0, "CPU budget (default automatic)")
+	f.Func("cpus", "CPU budget (whole number or auto)", func(raw string) error {
+		r.Changes.AutoCPUs = raw == "auto"
+		if r.Changes.AutoCPUs {
+			return nil
+		}
+		n, err := strconv.ParseInt(raw, 0, strconv.IntSize)
+		if err != nil {
+			return errors.New("expected a whole number or auto")
+		}
+		values.budget = int(n)
+		return nil
+	})
 	f.IntVar(&values.limit, "max", 0, "live command ceiling (0 for automatic)")
 	f.DurationVar(&values.period, "sample", 0, "CPU measurement interval (10ms to 1s)")
 	f.DurationVar(&values.idle, "idle", 0, "exit after this much idle time (0 for never)")
@@ -95,7 +114,9 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	f.Visit(func(opt *flag.Flag) {
 		switch opt.Name {
 		case "cpus":
-			r.Changes.CPUs = &values.budget
+			if !r.Changes.AutoCPUs {
+				r.Changes.CPUs = &values.budget
+			}
 		case "max", "max-live":
 			r.Changes.Max = &values.limit
 		case "sample":

@@ -290,6 +290,9 @@ func (s *server) request(c *client) (stop bool) {
 			c.finish(reply{Error: err.Error(), Code: 2})
 			return false
 		}
+		if c.Changes.AutoCPUs {
+			cfg.budget = s.capacity.Automatic
+		}
 		s.pool.Configure(cfg.budget, cfg.limit, cfg.period)
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})

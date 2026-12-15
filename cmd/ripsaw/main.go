@@ -22,8 +22,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--solo] [--progress] -- command [args...]
   ripsaw status [--json]
   ripsaw cancel ID
-  ripsaw set [--cpus n] [--max n] [--sample 100ms] [--idle 1m] [--json]
-  ripsaw serve [--cpus n] [--max n] [--sample 100ms] [--idle 0] [--trace]
+  ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--json]
+  ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--trace]
                [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
   ripsaw stop
 
