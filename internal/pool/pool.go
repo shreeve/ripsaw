@@ -69,6 +69,11 @@ func (p *Pool) Add(s Spec) *Job {
 	if pr == nil {
 		pr = &project{weight: max(1, s.Weight)}
 		p.projects[s.Project] = pr
+	} else if pr.refs == 0 {
+		// A new batch can change the weight, but cannot erase recent service.
+		w := max(1, s.Weight)
+		pr.service *= float64(w) / float64(pr.weight)
+		pr.weight = w
 	}
 	pr.refs++
 	s.Weight = pr.weight
@@ -201,8 +206,11 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		for _, j := range p.Jobs {
 			j.service *= factor
 		}
-		for _, pr := range p.projects {
+		for name, pr := range p.projects {
 			pr.service *= factor
+			if pr.refs == 0 && pr.service < 1e-6 {
+				delete(p.projects, name)
+			}
 		}
 		for t := range p.Live {
 			if t.Pending {
@@ -246,8 +254,10 @@ func (p *Pool) remove(j *Job) {
 	}
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
 	j.project.refs--
-	if j.project.refs == 0 {
-		delete(p.projects, j.Project)
+	// Retain service between submissions while competitors are queued.
+	if len(p.Jobs) == 0 {
+		clear(p.projects)
+		p.lastSample = time.Time{}
 	}
 }
 

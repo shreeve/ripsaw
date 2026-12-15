@@ -79,3 +79,40 @@ func TestAggregateWindows(t *testing.T) {
 	p.Sample(start.Add(2*tick), map[*Task]time.Duration{x: 3 * tick, y: 3 * tick})
 	want(t, p, 1)
 }
+
+// A submitting loop must not get a perpetual first turn by changing job labels.
+func TestRepeatedSubmissions(t *testing.T) {
+	p := New(1, 4, tick)
+	backlog := p.Add(Spec{Project: "backlog", Count: 100})
+	p.Finish(launch(t, p, start), 0, 10*time.Millisecond)
+	for i := 0; i < 20; i++ {
+		p.Add(Spec{Project: "loop", Count: 1})
+		p.Finish(launch(t, p, start), 0, 10*time.Millisecond)
+	}
+	if backlog.Done < 10 || backlog.Done > 11 {
+		t.Fatalf("backlog completed %d/21", backlog.Done)
+	}
+}
+
+func TestWeightedService(t *testing.T) {
+	p := New(1, 4, tick)
+	a := p.Add(Spec{Project: "a", Count: 120, Weight: 2})
+	b := p.Add(Spec{Project: "b", Count: 120, Weight: 1})
+	for i := 0; i < 120; i++ {
+		p.Finish(launch(t, p, start), 0, 10*time.Millisecond)
+	}
+	if a.Done != 80 || b.Done != 40 {
+		t.Fatal(a.Done, b.Done)
+	}
+}
+
+func TestZeroReadingForSleepingTaskWithActiveSibling(t *testing.T) {
+	p := New(2, 8, tick)
+	p.Add(Spec{Project: "a", Count: 1})
+	p.Add(Spec{Project: "b", Count: 1})
+	x, y := launch(t, p, start), launch(t, p, start)
+	for i := 1; i <= 2; i++ {
+		p.Sample(start.Add(time.Duration(i)*tick), map[*Task]time.Duration{x: time.Duration(i) * tick, y: 0})
+	}
+	want(t, p, 1)
+}

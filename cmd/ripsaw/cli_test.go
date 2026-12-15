@@ -157,3 +157,58 @@ func TestClientDeath(t *testing.T) {
 	j.Wait()
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && len(v.Tasks) == 0 && v.Balance == 1 })
 }
+
+// Hold a CPU phase open until the test has observed a blocked submission.
+// A one-CPU container can deliver at most one CPU of measured service.
+// The policy test covers exact negative balances independent of the host.
+func TestFanOut(t *testing.T) {
+	startPool(t, 1)
+	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
+	script := `
+ busy() { while [ ! -f "$1" ]; do :; done; }
+ busy "$1" &
+ busy "$1" &
+ wait
+ sleep 10
+ :`
+	root := command("run", "-l", "a:build", "-t", "15s", "--", "sh", "-c", script, "build", release)
+	if err := root.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if root.ProcessState == nil {
+			root.Process.Kill()
+			root.Wait()
+		}
+	}()
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && !v.Tasks[0].Pending && v.Tasks[0].CPU > .1 })
+	queued := command("run", "-l", "b:probe", "--", "true")
+	if err := queued.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if queued.ProcessState == nil {
+			queued.Process.Kill()
+			queued.Wait()
+		}
+	}()
+	v := until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && len(v.Jobs) == 2 && v.Jobs[1].Held == "cpu" && v.Jobs[1].Waiting == 1 && v.Balance < 1
+	})
+	t.Logf("balance during child burst %+.2f", v.Balance)
+	when := time.Now()
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 1 && v.Jobs[0].ID == 1 && len(v.Tasks) == 1 && v.Balance == 1
+	})
+	if err := queued.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("probe finished after %s with parent alive", time.Since(when))
+	check(t, 0, "cancel", "1")
+	if err := root.Wait(); err == nil || root.ProcessState.ExitCode() != 130 {
+		t.Fatal(err)
+	}
+}
