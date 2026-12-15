@@ -170,12 +170,18 @@ func TestFanOut(t *testing.T) {
 	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
 	script := `
  busy() { while [ ! -f "$1" ]; do :; done; }
- busy "$1" &
- busy "$1" &
- wait
- sleep 10
- :`
-	root := command("run", "-l", "a:build", "-t", "15s", "--", "sh", "-c", script, "build", release)
+ for phase in 1 2; do
+   busy "$1.$phase" &
+   busy "$1.$phase" &
+   wait
+   read -r next || exit 1
+ done`
+	root := command("run", "-l", "a:build", "-t", "30s", "--", "sh", "-c", script, "build", release)
+	input, err := root.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
 	if err := root.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +191,20 @@ func TestFanOut(t *testing.T) {
 			root.Wait()
 		}
 	}()
+	checkBurst(t, release+".1")
+	// Wake the same idle parent and require a fresh hold and recovery.
+	if _, err := fmt.Fprintln(input, "again"); err != nil {
+		t.Fatal(err)
+	}
+	checkBurst(t, release+".2")
+	check(t, 0, "cancel", "1")
+	if err := root.Wait(); err == nil || root.ProcessState.ExitCode() != 130 {
+		t.Fatal(err)
+	}
+}
+
+func checkBurst(t *testing.T, release string) {
+	t.Helper()
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && !v.Tasks[0].Pending && v.Tasks[0].CPU > .1 })
 	queued := command("run", "-l", "b:probe", "--", "true")
 	if err := queued.Start(); err != nil {
@@ -204,17 +224,17 @@ func TestFanOut(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A status request would itself wake the event loop. Only a new CPU
+	// reading should be needed to launch the queued command.
+	guard := time.AfterFunc(5*time.Second, func() { queued.Process.Kill() })
+	defer guard.Stop()
+	if err := queued.Wait(); err != nil {
+		t.Fatalf("probe failed to finish without polling status: %v", err)
+	}
+	t.Logf("probe finished after %s with parent alive", time.Since(when))
 	until(t, func(v snapshot) bool {
 		return len(v.Jobs) == 1 && v.Jobs[0].ID == 1 && len(v.Tasks) == 1 && v.Balance == 1
 	})
-	if err := queued.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("probe finished after %s with parent alive", time.Since(when))
-	check(t, 0, "cancel", "1")
-	if err := root.Wait(); err == nil || root.ProcessState.ExitCode() != 130 {
-		t.Fatal(err)
-	}
 }
 
 // A batch with more work in its queue cannot occupy every spare place by

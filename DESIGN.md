@@ -99,6 +99,6 @@ go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubm
 go test -v -run 'Pressure|Memory|DarwinLevels' ./internal/... ./cmd/ripsaw
 ```
 
-The live fan-out test launches a waiting shell with two busy children. It waits until the next job is held, releases the children, and requires the queued command to finish while the shell is still alive. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.
+The live fan-out test takes one shell through two bursts of busy children. During each burst it confirms that a second job is held for CPU. It then releases the children and waits for that job to finish while the shell is still alive. It sends no status requests during recovery because those requests could wake the event loop and hide a missed dispatch. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.
 
 The [Lean model](lean) proves the launch debit and the effect of exits using integer CPU units. It also checks solo isolation, memory guards and recovery, and constructs a trace that fills any fixed live limit with sleepers. The comparison test runs the Go policy on inputs generated from the model.

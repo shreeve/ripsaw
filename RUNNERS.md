@@ -122,6 +122,12 @@ A worker that reads the environment itself can run directly. The single quotes
 above defer expansion until the worker starts. Ripsaw passes an argument vector
 directly, so shell expansion requires an explicit shell.
 
+For many short, independent inputs that are ready together, prefer one `-n`
+submission. It starts the CLI and connects to the pool once. CPU accounting
+and any retries apply per task. The CLI returns a single result for the
+whole batch. Leave concurrency automatic unless there is a real limit. Submit
+unrelated jobs as they arrive, even when a batch is in progress.
+
 | Worker variable | Meaning |
 | --- | --- |
 | `RIPSAW_INDEX` | Input number from 1 through `RIPSAW_COUNT`. Stable across retries. |
