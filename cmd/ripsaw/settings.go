@@ -1,0 +1,88 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"runtime"
+	"time"
+)
+
+// Send only fields the caller supplied. Each request is applied to the
+// current settings by the scheduler, so concurrent edits cannot overwrite
+// unrelated fields with client defaults.
+type changes struct {
+	CPUs, Max    *int
+	Sample, Idle *time.Duration
+}
+
+func defaults() config {
+	return config{budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), period: 100 * time.Millisecond}
+}
+
+func (cfg config) apply(delta changes) (config, error) {
+	if delta.CPUs != nil {
+		cfg.budget = *delta.CPUs
+	}
+	if delta.Max != nil {
+		cfg.limit = *delta.Max
+	}
+	if delta.Sample != nil {
+		cfg.period = *delta.Sample
+	}
+	if delta.Idle != nil {
+		cfg.idle = *delta.Idle
+	}
+	switch {
+	case cfg.budget < 1 || cfg.budget > runtime.NumCPU():
+		return config{}, fmt.Errorf("--cpus must be between 1 and %d", runtime.NumCPU())
+	case cfg.limit < 0:
+		return config{}, errors.New("--max must be positive or 0 for automatic")
+	case cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.period%time.Millisecond != 0:
+		return config{}, errors.New("--sample must be 10 to 1000 whole milliseconds")
+	case cfg.idle < 0:
+		return config{}, errors.New("--idle cannot be negative")
+	}
+	return cfg, nil
+}
+
+func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config, int) {
+	cfg := defaults()
+	var values config
+	f.IntVar(&values.budget, "cpus", 0, "CPU budget (default automatic)")
+	f.IntVar(&values.limit, "max", 0, "live command ceiling (0 for automatic)")
+	f.DurationVar(&values.period, "sample", 0, "CPU measurement interval (10ms to 1s)")
+	f.DurationVar(&values.idle, "idle", 0, "exit after this much idle time (0 for never)")
+	if r.Op == "serve" {
+		f.IntVar(&values.limit, "max-live", 0, "alias for --max")
+		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
+	} else {
+		f.BoolVar(asJSON, "json", false, "print machine-readable status")
+	}
+	if code := parse(f, args); code >= 0 {
+		return cfg, code
+	}
+	if f.NArg() != 0 {
+		return cfg, fail(2, "unexpected arguments")
+	}
+	f.Visit(func(opt *flag.Flag) {
+		switch opt.Name {
+		case "cpus":
+			r.Changes.CPUs = &values.budget
+		case "max", "max-live":
+			r.Changes.Max = &values.limit
+		case "sample":
+			r.Changes.Sample = &values.period
+		case "idle":
+			r.Changes.Idle = &values.idle
+		}
+	})
+	if r.Op == "set" && r.Changes == (changes{}) {
+		return cfg, fail(2, "set needs --cpus, --max, --sample or --idle")
+	}
+	next, err := cfg.apply(r.Changes)
+	if err != nil {
+		return cfg, fail(2, err)
+	}
+	return next, -1
+}

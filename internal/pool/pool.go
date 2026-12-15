@@ -65,17 +65,27 @@ type Pool struct {
 	lastSample      time.Time
 }
 
-// An explicit maxLive is always a hard ceiling. In automatic mode leave
-// bounded room for other jobs when the usual places are occupied by sleepers.
 func New(budget, maxLive int, period time.Duration) *Pool {
-	regular := maxLive
-	if maxLive == 0 {
-		regular = 4 * budget
-		maxLive = regular + budget
+	p := &Pool{Live: make(map[*Task]struct{}), projects: make(map[string]*project)}
+	p.Configure(budget, maxLive, period)
+	return p
+}
+
+// Configure changes admission in place. A lower ceiling can leave the pool
+// temporarily over budget. Running tasks keep their history and queue position.
+func (p *Pool) Configure(budget, maxLive int, period time.Duration) {
+	if period != p.Period {
+		// Each unmeasured launch has exactly one period of provisional
+		// service. Reconcile will subtract the new period on the next read.
+		for _, j := range p.Jobs {
+			j.account(float64(j.pending) * (period - p.Period).Seconds())
+		}
 	}
-	return &Pool{
-		Budget: budget, MaxLive: maxLive, regular: regular, Period: period,
-		Live: make(map[*Task]struct{}), projects: make(map[string]*project),
+	p.Period, p.Budget = period, budget
+	p.regular, p.MaxLive = maxLive, maxLive
+	if maxLive == 0 {
+		p.regular = 4 * budget
+		p.MaxLive = p.regular + budget
 	}
 }
 

@@ -41,6 +41,10 @@ Each measured rate is rounded to millionths of a CPU before summing. This keeps 
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
 
+## Live changes
+
+The same event loop serializes submissions, completions, readings and settings. Each settings request carries only the supplied keys. The pool validates the whole change before applying it. A new CPU budget changes the balance immediately, using the same two readings. A new sample period updates outstanding provisional charges so that reconciling them cannot add or lose service. An explicit live limit stays fixed when the budget changes. An automatic limit follows the new budget.
+
 ## Several agents on one machine
 
 Two agents can run the same command in the same project. Each submission is a job, so the pool can recognize a new caller without a distinct label or a guessed CPU count.

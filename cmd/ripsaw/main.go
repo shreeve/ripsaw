@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,10 +22,11 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--progress] -- command [args...]
   ripsaw status [--json]
   ripsaw cancel ID
-  ripsaw serve [--cpus n] [--max-live n] [--sample 100ms] [--trace]
+  ripsaw set [--cpus n] [--max n] [--sample 100ms] [--idle 1m] [--json]
+  ripsaw serve [--cpus n] [--max n] [--sample 100ms] [--idle 0] [--trace]
   ripsaw stop
 
-The first run starts a private pool automatically. The command gets
+Bare ripsaw, run and set start a private pool if necessary. The command gets
 RIPSAW_INDEX (1-based), RIPSAW_COUNT, RIPSAW_TRY and RIPSAW_JOB.
 Run a subcommand with -h to list its options.`
 
@@ -45,7 +45,11 @@ func parse(f *flag.FlagSet, args []string) int {
 	return -1
 }
 func cli(args []string) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	bare := len(args) == 0
+	if bare {
+		args = []string{"status"}
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println(usage)
 		return 0
 	}
@@ -53,27 +57,21 @@ func cli(args []string) int {
 	f := flag.NewFlagSet(r.Op, flag.ContinueOnError)
 	var asJSON bool
 	switch r.Op {
-	case "serve":
-		var cfg config
-		f.IntVar(&cfg.budget, "cpus", min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), "CPU budget")
-		f.IntVar(&cfg.limit, "max-live", 0, "hard limit on live commands (default automatic)")
-		f.DurationVar(&cfg.period, "sample", 100*time.Millisecond, "CPU sample interval")
-		f.DurationVar(&cfg.idle, "idle", 0, "exit after this much idle time (default never)")
-		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
-		if code := parse(f, args[1:]); code >= 0 {
+	case "serve", "set":
+		cfg, code := settings(f, args[1:], &r, &asJSON)
+		if code >= 0 {
 			return code
 		}
-		if f.NArg() != 0 || cfg.budget < 1 || cfg.budget > runtime.NumCPU() || cfg.limit < 0 || cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.idle < 0 {
-			return fail(2, "invalid pool settings (sample range 10ms to 1s)")
+		if r.Op == "serve" {
+			path, err := endpoint()
+			if err != nil {
+				return fail(1, err)
+			}
+			if err := serve(path, cfg); err != nil {
+				return fail(1, err)
+			}
+			return 0
 		}
-		path, err := endpoint()
-		if err != nil {
-			return fail(1, err)
-		}
-		if err := serve(path, cfg); err != nil {
-			return fail(1, err)
-		}
-		return 0
 	case "run":
 		s := &r.Spec
 		f.StringVar(&s.Label, "l", "", "project:job")
@@ -141,7 +139,7 @@ func cli(args []string) int {
 	if err != nil {
 		return fail(1, err)
 	}
-	c, err := connect(path, r.Op == "run")
+	c, err := connect(path, bare || r.Op == "run" || r.Op == "set")
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
 			return fail(1, "no running pool")

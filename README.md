@@ -10,16 +10,12 @@ Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for 
 
 ```sh
 go build -o bin/ripsaw ./cmd/ripsaw
+bin/ripsaw run -- go build ./...
 bin/ripsaw run -l demo:batch -n 12 --progress -- sh -c 'echo "$RIPSAW_INDEX of $RIPSAW_COUNT"'
-bin/ripsaw run -l app:build -- go build ./...
 bin/ripsaw status
 ```
 
-The first run starts a pool for your user. Each agent can use `ripsaw run -- command` without estimating parallelism. Use `-n` only to submit multiple independent tasks. Other shells join it automatically. The pool exits after one idle minute. To pick a budget, start a pool explicitly in its own terminal before submitting work.
-
-```sh
-bin/ripsaw serve --cpus 8 --trace
-```
+The first run starts a pool for your user. Other shells and agents join it automatically. Use `ripsaw run -- command` without estimating parallelism. Use `-n` only to submit multiple independent tasks. Bare `ripsaw` connects or starts the pool and prints its status. The background pool exits after one idle minute.
 
 Try this from a second terminal to see idle tasks give back their tokens.
 
@@ -30,6 +26,21 @@ bin/ripsaw status
 bin/ripsaw run -- echo 'This can run while all eight are asleep.'
 wait
 ```
+
+## Adjust a running pool
+
+The defaults follow measured CPU use. If you want to change a limit while work is running, use the same binary from any terminal.
+
+```sh
+bin/ripsaw set --cpus 4       # set the pool budget to four CPU equivalents
+bin/ripsaw set --max 12       # allow at most twelve live commands across jobs
+bin/ripsaw set --max 0        # return to automatic concurrency
+bin/ripsaw status --json
+```
+
+`set` starts a pool if needed. Only supplied fields change, together in one operation. Lowering a limit pauses new starts as needed. Running tasks keep their PIDs and the queue keeps its place. Raising a limit can release queued work immediately. CPU measurement stays active even with a fixed concurrency limit.
+
+Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `bin/ripsaw serve --trace` when no pool is running.
 
 ## How it works
 
@@ -51,9 +62,10 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
-| `status` or `status --json` | Show the signed balance, measured host activity, holds, jobs, attempts and latest CPU readings. |
+| `set` | Change the pool's `--cpus`, `--max`, `--sample` or `--idle`. Add `--json` for a machine-readable snapshot. |
+| `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
-| `serve` | Run the pool in the foreground. See `serve -h` for limits and timing. |
+| `serve` | Run in the foreground. Accepts the same limits as `set` and an optional `--trace`. Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
 Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. Standard output and error go directly to the caller, so concurrent output can interleave. Only a one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
@@ -61,7 +73,7 @@ Each command gets the original working directory and environment, plus `RIPSAW_I
 ## Scope of this first version
 
 * The budget is a soft admission target in logical CPUs. The default is the smaller of the logical CPU count and Go's parallelism setting. Existing programs can start threads between samples. At full host saturation CPU time measures service delivered, so it cannot tell how many additional threads are waiting. Work outside the pool competes for the same hardware.
-* For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is clear and tokens are available. The absolute automatic limit is 5N. A positive `serve --max-live` sets a fixed ceiling instead. These bounds count root commands only.
+* For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is clear and tokens are available. The absolute automatic limit is 5N. A positive `set --max` or `serve --max` sets a fixed ceiling instead. These bounds count root commands only.
 * Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. Programs that create a new session or process group can escape measurement or group cleanup. Avoid daemonizing commands.
 * The queue lives in memory. A pool crash loses queued work and may leave running commands. There is no automatic replay. Use a private directory with mode 0700 in `RIPSAW_HOME` for an isolated pool. The default is under your user cache directory.
 

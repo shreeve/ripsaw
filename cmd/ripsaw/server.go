@@ -30,7 +30,7 @@ type server struct {
 	procs   map[*pool.Task]*process
 	events  chan any
 	closed  chan struct{}
-	trace   bool
+	cfg     config
 	warning string
 	host    *meter.Host
 }
@@ -115,7 +115,7 @@ func serve(path string, cfg config) error {
 		return err
 	}
 	defer lock.Close()
-	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), trace: cfg.trace}
+	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -130,14 +130,14 @@ func serve(path string, cfg config) error {
 			go func() { defer wg.Done(); s.handle(conn) }()
 		}
 	}()
-	err = s.loop(cfg.idle)
+	err = s.loop()
 	close(s.closed)
 	l.Close()
 	wg.Wait()
 	return err
 }
 
-func (s *server) loop(idle time.Duration) error {
+func (s *server) loop() error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -158,7 +158,7 @@ func (s *server) loop(idle time.Duration) error {
 			if len(s.procs) > 0 || s.pool.Pressure {
 				s.sample()
 			}
-			if idle > 0 && len(s.jobs) == 0 && time.Since(last) >= idle {
+			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle {
 				return nil
 			}
 		case event := <-s.events:
@@ -172,8 +172,12 @@ func (s *server) loop(idle time.Duration) error {
 					v.finish(reply{Error: "pool shutting down", Code: 1})
 					continue
 				}
+				period := s.pool.Period
 				if s.request(v) {
 					return nil
+				}
+				if period != s.pool.Period {
+					ticker.Reset(s.pool.Period)
 				}
 			case gone:
 				for j, b := range s.jobs {
@@ -214,6 +218,19 @@ func (s *server) request(c *client) (stop bool) {
 		j := s.pool.Add(c.Spec)
 		s.jobs[j] = &batch{client: c}
 	case "status":
+		c.finish(reply{Status: s.status()})
+	case "set":
+		if c.Changes == (changes{}) {
+			c.finish(reply{Error: "no settings supplied", Code: 2})
+			return false
+		}
+		cfg, err := s.cfg.apply(c.Changes)
+		if err != nil {
+			c.finish(reply{Error: err.Error(), Code: 2})
+			return false
+		}
+		s.pool.Configure(cfg.budget, cfg.limit, cfg.period)
+		s.cfg = cfg
 		c.finish(reply{Status: s.status()})
 	case "cancel":
 		for j := range s.jobs {
@@ -389,7 +406,7 @@ func (s *server) sample() {
 }
 
 func (s *server) record(event string, t *pool.Task, code int) {
-	if !s.trace {
+	if !s.cfg.trace {
 		return
 	}
 	id, index, attempt := 0, 0, 0

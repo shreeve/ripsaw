@@ -17,6 +17,7 @@ import (
 // The socket lives in a private directory. Commands, environment, cwd and stdio
 // travel once per batch. No shell command line, spool files or persisted secrets.
 type request struct {
+	Changes   changes
 	Op        string
 	ID        int
 	Spec      pool.Spec

@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -33,24 +35,43 @@ type taskView struct {
 	Pending bool    `json:"pending"`
 }
 type snapshot struct {
-	Host     *meter.Host `json:"host,omitempty"`
-	Budget   int         `json:"budget"`
-	Balance  float64     `json:"balance"`
-	Limit    int         `json:"max_live"`
-	Interval int64       `json:"sample_ms"`
-	Pressure bool        `json:"memory_pressure"`
-	Warning  string      `json:"warning,omitempty"`
-	Jobs     []jobView   `json:"jobs"`
-	Tasks    []taskView  `json:"tasks"`
+	PID       int         `json:"pid"`
+	Automatic bool        `json:"automatic"`
+	Idle      string      `json:"idle"`
+	Host      *meter.Host `json:"host,omitempty"`
+	Budget    int         `json:"budget"`
+	Balance   float64     `json:"balance"`
+	Limit     int         `json:"max_live"`
+	Interval  int64       `json:"sample_ms"`
+	Pressure  bool        `json:"memory_pressure"`
+	Warning   string      `json:"warning,omitempty"`
+	Jobs      []jobView   `json:"jobs"`
+	Tasks     []taskView  `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
 	return jobView{j.ID, j.Label, j.Weight, j.Count, j.Waiting(), j.Running, j.Done, j.Failed, j.Blocked()}
 }
 
+func durationText(d time.Duration) string {
+	label := d.String()
+	if d > 0 && d%time.Minute == 0 {
+		label = strings.TrimSuffix(label, "0s")
+		if d%time.Hour == 0 {
+			label = strings.TrimSuffix(label, "0m")
+		}
+	}
+	return label
+}
+
 func (s *server) status() *snapshot {
 	p := s.pool
-	v := &snapshot{Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive, Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning, Jobs: []jobView{}, Tasks: []taskView{}}
+	v := &snapshot{
+		PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
+		Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning,
+		Jobs: []jobView{}, Tasks: []taskView{},
+	}
 	for _, j := range p.Jobs {
 		row := view(j)
 		if row.Waiting > 0 && row.Held == "" {
@@ -70,6 +91,15 @@ func (s *server) status() *snapshot {
 
 func (v *snapshot) write(w io.Writer) {
 	fmt.Fprintf(w, "CPU balance %s of %d   •   %d/%d tasks live   •   %d ms sample\n", balanceText(v.Balance), v.Budget, len(v.Tasks), v.Limit, v.Interval)
+	mode := "fixed"
+	if v.Automatic {
+		mode = "automatic"
+	}
+	idle := v.Idle
+	if idle == "0s" {
+		idle = "never"
+	}
+	fmt.Fprintf(w, "Pool PID %d   •   %s live limit   •   idle exit %s\n", v.PID, mode, idle)
 	if h := v.Host; h != nil {
 		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
