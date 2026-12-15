@@ -148,8 +148,15 @@ func (s *server) loop() error {
 	counters := meter.ReadHost()
 	stopping := false
 	var failure error
+	// A closed channel is always ready. A nil one disables the case.
+	// After each launch give pending events a turn without forcing a wait.
+	ready := make(chan struct{})
+	close(ready)
+	var refill <-chan struct{}
 	for {
 		select {
+		case <-refill:
+			refill = nil
 		case <-signals:
 			stopping = true
 		case <-ticker.C:
@@ -202,13 +209,11 @@ func (s *server) loop() error {
 			}
 			continue
 		}
-		// Bound a dispatch burst so completions and measurement cannot starve.
-		for i := 0; i < 8; i++ {
-			t := s.pool.Next(time.Now())
-			if t == nil {
-				break
-			}
+		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
+			refill = ready
+		} else {
+			refill = nil
 		}
 	}
 }
