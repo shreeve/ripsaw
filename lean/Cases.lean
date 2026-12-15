@@ -15,4 +15,8 @@ def main : IO Unit := do
         let b : Window := ⟨0, curr⟩
         let before := free budget a b
         let after := if before ≥ 1_000_000 then free budget (launch a) (launch b) else before
-        IO.println s!"{budget} {prev} {curr} {before} {after}"
+        -- For an initial hold, compare a return to the previous rate
+        -- with a sustained change to the current rate.
+        let rebound := free budget b a
+        let sustained := free budget b b
+        IO.println s!"{budget} {prev} {curr} {before} {after} {rebound} {sustained}"

@@ -3,3 +3,4 @@ import Ripsaw.Capacity
 import Ripsaw.Counterexamples
 import Ripsaw.Solo
 import Ripsaw.Memory
+import Ripsaw.Recovery
