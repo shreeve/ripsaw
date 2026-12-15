@@ -56,17 +56,14 @@ func cli(args []string) int {
 	case "serve":
 		var cfg config
 		f.IntVar(&cfg.budget, "cpus", min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), "CPU budget")
-		f.IntVar(&cfg.limit, "max-live", 0, "live task ceiling (default 4 times budget)")
+		f.IntVar(&cfg.limit, "max-live", 0, "hard limit on live commands (default automatic)")
 		f.DurationVar(&cfg.period, "sample", 100*time.Millisecond, "CPU sample interval")
 		f.DurationVar(&cfg.idle, "idle", 0, "exit after this much idle time (default never)")
 		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
-		if cfg.limit == 0 {
-			cfg.limit = 4 * cfg.budget
-		}
-		if f.NArg() != 0 || cfg.budget < 1 || cfg.budget > runtime.NumCPU() || cfg.limit < 1 || cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.idle < 0 {
+		if f.NArg() != 0 || cfg.budget < 1 || cfg.budget > runtime.NumCPU() || cfg.limit < 0 || cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.idle < 0 {
 			return fail(2, "invalid pool settings (sample range 10ms to 1s)")
 		}
 		path, err := endpoint()

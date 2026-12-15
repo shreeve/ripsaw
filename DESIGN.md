@@ -26,19 +26,28 @@ The last row is important. A sleeping parent that already returned everything ha
 For each live task, retain two consecutive rates. A new task starts with one in both positions. Ignore a first interval shorter than half a period. Admission uses this calculation.
 
 ```text
-charge   = max(sum(previous rates), sum(latest rates))
+bill(w)  = pending(w) + filterNoise(sum(measured rates in w))
+charge   = max(bill(previous), bill(latest))
 balance  = budget - charge
 canStart = balance >= 1 and live < maxLive and eligible(job)
 ```
 
-A total charge under 0.01 counts as zero to accommodate timer noise in an otherwise idle pool. The maximum applies **after summation**. If A stops using three CPUs exactly when B starts using three, taking the individual maxima would incorrectly charge six. Removing a finished task from both sums releases its charge immediately. CPU time already spent still counts toward fairness.
+Each measured rate is rounded to millionths of a CPU before summing. This keeps dispatch independent of map iteration order. A measured sum below 0.01 counts as zero to accommodate timer noise. Unmeasured starts are added separately so issuing one permit always costs exactly one token. The maximum applies **after summation**. If A stops using three CPUs exactly when B starts using three, taking the individual maxima would incorrectly charge six. Removing a finished task from both sums releases its charge immediately. CPU time already spent still counts toward fairness.
 
 ## What holds a start
 
 1. The CPU balance must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this.
 2. A separate ceiling bounds live commands, including sleepers. When the OS reports memory pressure the pool stops increasing concurrency. It can still start one task when none is live.
-3. A job can impose a lower concurrency limit. A new batch gets one trial start. When a live task has exceeded 1.1 CPUs, its batch can have only one unmeasured launch at once. No previous peak reserves CPUs for a future task.
+3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+
+## Several agents on one machine
+
+Two agents can run the same command in the same project. Each submission is a job, so the pool can recognize a new caller without a distinct label or a guessed CPU count.
+
+For budget N the automatic limit starts at 4N live root commands. To start the kth command beyond that point, the pool needs at least k commands **from other jobs** each below 0.01 CPUs for two consecutive valid readings. A missed reading resets that evidence. Any missing CPU reading or unknown memory pressure blocks expansion. CPU availability, job limits and pressure checks still apply. The hard stop is 5N. A positive explicit live limit disables expansion.
+
+With two tokens, a batch of eight sleeping tasks cannot use its own inactivity to launch a ninth. An independent job can still start a quick check. If all the sleepers wake together, the next sample can put the pool in debt. Existing work continues. Multiple sleeping jobs can still reach the hard stop. A finite cap protects the machine at the cost of that possibility.
 
 ## What the numbers cannot promise
 
@@ -52,7 +61,7 @@ An unreadable or decreasing task counter preserves the last charge through two m
 
 ```sh
 go test -race ./...
-go test -v -run 'TestFanOut|TestSleepersAndCancellation' ./cmd/ripsaw
+go test -v -run 'TestFanOut|TestSleepersAndCancellation|TestAgentBehindSleepers' ./cmd/ripsaw
 go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
 ```
 

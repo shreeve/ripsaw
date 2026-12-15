@@ -212,3 +212,43 @@ func TestFanOut(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A batch with more work in its queue cannot occupy every spare place by
+// submitting more sleepers. An independent caller can still use the CPU.
+func TestAgentBehindSleepers(t *testing.T) {
+	startPool(t, 1)
+	batch := command("run", "-l", "same:wait", "-n", "12", "--", "sleep", "20")
+	if err := batch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if batch.ProcessState == nil {
+			batch.Process.Kill()
+			batch.Wait()
+		}
+	}()
+	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 4 && v.Balance == 1 })
+	probe := command("run", "-l", "same:check", "--", "true")
+	if err := probe.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- probe.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		probe.Process.Kill()
+		<-done
+		t.Fatal("a second agent waited behind an idle batch")
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 4 && len(v.Jobs) == 1 && v.Jobs[0].Waiting == 8 && v.Balance == 1
+	})
+	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
+	if err := batch.Wait(); err == nil || batch.ProcessState.ExitCode() != 130 {
+		t.Fatal(err)
+	}
+}

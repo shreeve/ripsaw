@@ -55,6 +55,9 @@ func (s *server) status() *snapshot {
 		row := view(j)
 		if row.Waiting > 0 && row.Held == "" {
 			row.Held = p.Blocked()
+			if row.Held == "" {
+				row.Held = p.JobBlocked(j)
+			}
 		}
 		v.Jobs = append(v.Jobs, row)
 	}

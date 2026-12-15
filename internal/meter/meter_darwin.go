@@ -30,7 +30,8 @@ static int host_ticks(uint64_t *busy, uint64_t *idle) {
 static int pressure(void) {
  int level = 0;
  size_t size = sizeof(level);
- return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, NULL, 0) == 0 && level >= 2;
+ if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, NULL, 0) != 0) return -1;
+ return level >= 2;
 }
 
 // User and kernel time for this process and children it has already reaped.
@@ -49,13 +50,13 @@ static int cpu_ns(int pid, uint64_t *out) {
 import "C"
 import (
 	"errors"
-
 	"time"
 	"unsafe"
 )
 
 func Read(roots []int) (Reading, error) {
-	r := Reading{CPU: make(map[int]time.Duration), Pressure: C.pressure() != 0}
+	pressure := C.pressure()
+	r := Reading{CPU: make(map[int]time.Duration), Pressure: pressure > 0, PressureUnknown: pressure < 0}
 	if len(roots) == 0 {
 		return r, nil
 	}

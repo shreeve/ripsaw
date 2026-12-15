@@ -369,6 +369,7 @@ func (s *server) sample() {
 		return
 	}
 	s.pool.Pressure = reading.Pressure
+	s.pool.PressureUnknown = reading.PressureUnknown
 	totals := make(map[*pool.Task]time.Duration, len(ids))
 	for t, r := range s.procs {
 		if cpu, ok := reading.CPU[r.pid]; ok && cpu >= t.CPU {

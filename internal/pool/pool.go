@@ -39,19 +39,23 @@ type attempt struct{ Index, Try int }
 
 type Task struct {
 	attempt
-	Job      *Job
-	Started  time.Time
-	CPU      time.Duration // cumulative CPU time of the family
-	Rate     float64       // most recent CPU seconds per wall second
-	Pending  bool
-	Misses   int
-	previous float64
-	wide     bool
-	lastRead time.Time
+	Job             *Job
+	Started         time.Time
+	CPU             time.Duration // cumulative CPU time of the family
+	Rate            float64       // most recent CPU seconds per wall second
+	Pending         bool
+	Misses          int
+	previous        float64
+	previousPending bool
+	quietSamples    int
+	wide            bool
+	lastRead        time.Time
 }
 
 type Pool struct {
 	Budget, MaxLive int
+	regular         int // live commands allowed without evidence of idle work
+	PressureUnknown bool
 	Period          time.Duration
 	Jobs            []*Job
 	Live            map[*Task]struct{}
@@ -61,8 +65,18 @@ type Pool struct {
 	lastSample      time.Time
 }
 
+// An explicit maxLive is always a hard ceiling. In automatic mode leave
+// bounded room for other jobs when the usual places are occupied by sleepers.
 func New(budget, maxLive int, period time.Duration) *Pool {
-	return &Pool{Budget: budget, MaxLive: maxLive, Period: period, Live: make(map[*Task]struct{}), projects: make(map[string]*project)}
+	regular := maxLive
+	if maxLive == 0 {
+		regular = 4 * budget
+		maxLive = regular + budget
+	}
+	return &Pool{
+		Budget: budget, MaxLive: maxLive, regular: regular, Period: period,
+		Live: make(map[*Task]struct{}), projects: make(map[string]*project),
+	}
 }
 
 func (p *Pool) Add(s Spec) *Job {
@@ -93,22 +107,42 @@ func (j *Job) Waiting() int {
 
 func (j *Job) Complete() bool { return j.Waiting() == 0 && j.Running == 0 }
 
-// Balance is derived. A new task debits one in both windows. A rising rate
-// registers in one read. A drop must last two. Compare the sums so work
-// moving between two live tasks is never charged twice. Exit removes a
-// task from both windows immediately.
+// Apply the noise cutoff only to measured use. Adding an unmeasured
+// launch must debit one token even if earlier readings fell below the cutoff.
+type window struct {
+	measured int64
+	pending  int
+}
+
+// Sum millionths of a CPU. Map order must never change a yes/no decision
+// at a token boundary.
+const unitsPerCPU = 1_000_000
+const quietThreshold = 0.01
+
+func (w *window) add(rate float64, pending bool) {
+	if pending {
+		w.pending++
+	} else {
+		w.measured += int64(math.Round(rate * unitsPerCPU))
+	}
+}
+
+func (w window) charge() float64 {
+	if w.measured < quietThreshold*unitsPerCPU {
+		return float64(w.pending)
+	}
+	return float64(w.pending) + float64(w.measured)/unitsPerCPU
+}
+
+// Compare aggregate windows so a transfer between tasks is never billed
+// twice. Exits remove a task from both windows immediately.
 func (p *Pool) Free() float64 {
-	var prev, cur float64
+	var prev, cur window
 	for t := range p.Live {
-		prev += t.previous
-		cur += t.Rate
+		prev.add(t.previous, t.previousPending)
+		cur.add(t.Rate, t.Pending)
 	}
-	charge := max(prev, cur)
-	// A few microseconds of housekeeping cannot tie up the last CPU.
-	if charge < 0.01 {
-		charge = 0
-	}
-	return float64(p.Budget) - charge
+	return float64(p.Budget) - max(prev.charge(), cur.charge())
 }
 
 func (p *Pool) Blocked() string {
@@ -135,13 +169,46 @@ func (j *Job) Blocked() string {
 	return ""
 }
 
+// JobBlocked applies the per-job rules, including the automatic live limit.
+// Each start beyond regular needs a different, observed idle command outside
+// the candidate job. A single sleeping batch cannot fill the extra places.
+// Re-evaluate on each start. No persistent assignments survive a wake-up.
+func (p *Pool) JobBlocked(j *Job) string {
+	if why := j.Blocked(); why != "" {
+		return why
+	}
+	extra := len(p.Live) - p.regular
+	if extra < 0 {
+		return ""
+	}
+	if len(p.Live) >= p.MaxLive {
+		return "live limit"
+	}
+	if p.PressureUnknown {
+		return "memory reading unavailable"
+	}
+	idle := 0
+	for t := range p.Live {
+		if t.Misses != 0 {
+			return "incomplete CPU reading"
+		}
+		if t.Job != j && t.quietSamples == 2 {
+			idle++
+		}
+	}
+	if idle <= extra {
+		return "live limit"
+	}
+	return ""
+}
+
 // Prefer the project with least recent CPU service per unit of weight.
 // Within that project compare jobs. Provisional launches are charged a
 // period so a fast fill cannot give all of a wave to the first submission.
 func (p *Pool) pick() *Job {
 	var best *Job
 	for _, j := range p.Jobs {
-		if j.Waiting() == 0 || j.Blocked() != "" {
+		if j.Waiting() == 0 || p.JobBlocked(j) != "" {
 			continue
 		}
 		if best == nil || j.less(best) {
@@ -180,7 +247,7 @@ func (p *Pool) Next(now time.Time) *Task {
 		a = j.retry[0]
 		j.retry = j.retry[1:]
 	}
-	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previous: 1, Rate: 1}
+	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: 1, Rate: 1}
 	p.Live[x] = struct{}{}
 	j.Running++
 	j.pending++
@@ -224,11 +291,13 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		total, ok := totals[x]
 		if !ok || total < x.CPU {
 			x.Misses++
+			x.quietSamples = 0
 			if x.Misses == 3 {
 				// A lost meter must neither manufacture idle time nor hold an
 				// old burst forever. Fall back to one token and pace new starts.
 				p.reconcile(x, x.CPU)
 				x.Rate, x.previous = 1, 1
+				x.previousPending = false
 				if !x.wide {
 					x.wide = true
 					x.Job.wide++
@@ -241,12 +310,25 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		if elapsed < p.Period/2 {
 			continue
 		}
+		x.previousPending = x.Pending
 		x.previous, x.Rate = x.Rate, (total-x.CPU).Seconds()/elapsed.Seconds()
 		x.lastRead = now
 		p.reconcile(x, total)
-		if x.Rate > 1.1 && !x.wide {
-			x.wide = true
-			x.Job.wide++
+		if x.Rate < quietThreshold {
+			x.quietSamples = min(2, x.quietSamples+1)
+		} else {
+			x.quietSamples = 0
+		}
+		// A task may change phases repeatedly. Throttle immediately on a
+		// rise, then unthrottle once both readings show serial or idle work.
+		wide := max(x.Rate, x.previous) > 1.1
+		if wide != x.wide {
+			x.wide = wide
+			if wide {
+				x.Job.wide++
+			} else {
+				x.Job.wide--
+			}
 		}
 		x.Job.warm = true
 	}
