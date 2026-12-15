@@ -56,6 +56,12 @@ type Task struct {
 	lastRead        time.Time
 }
 
+// SampledAt lets diagnostics follow the same intervals as the CPU meter.
+// The scheduler skips readings less than half a period apart.
+func (t *Task) SampledAt(at time.Time) bool {
+	return !t.Pending && t.Misses == 0 && t.lastRead.Equal(at)
+}
+
 type Pool struct {
 	Budget, MaxLive int
 	regular         int // live commands allowed without evidence of idle work

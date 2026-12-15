@@ -44,6 +44,12 @@ func (v snapshot) MarshalJSON() ([]byte, error) {
 		t := &v.Tasks[i]
 		t.Seconds = roundAt(t.Seconds, 1000)
 		t.CPU = roundAt(t.CPU, 100)
+		if t.Demand != nil {
+			d := *t.Demand
+			d.Runnable = roundAt(d.Runnable, 100)
+			d.Waiting = roundAt(d.Waiting, 100)
+			t.Demand = &d
+		}
 	}
 	return json.Marshal(plain(v))
 }

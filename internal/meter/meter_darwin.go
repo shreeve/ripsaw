@@ -35,22 +35,40 @@ static int pressure(void) {
  return level;
 }
 
-// User and kernel time for this process and children it has already reaped.
-// Live children are read separately. Task time is in Mach ticks.
-static int cpu_ns(int pid, uint64_t *out) {
- struct rusage_info_v1 info = {0};
+typedef struct {
+ uint64_t family, self, runnable, start;
+} cpu_sample;
+
+// V4 adds runnable time for live threads. Older systems can still bill CPU
+// with V1. Both versions include reaped children in separate counters.
+static int cpu_ns(int pid, cpu_sample *out) {
  mach_timebase_info_data_t scale;
- if (proc_pid_rusage(pid, RUSAGE_INFO_V1, (rusage_info_t *)&info) ||
-     mach_timebase_info(&scale) != KERN_SUCCESS) return 0;
- uint64_t ticks = info.ri_user_time + info.ri_system_time +
-                  info.ri_child_user_time + info.ri_child_system_time;
- *out = (__uint128_t)ticks * scale.numer / scale.denom;
+ if (mach_timebase_info(&scale) != KERN_SUCCESS) return 0;
+ uint64_t ticks;
+ #ifdef RUSAGE_INFO_V4
+ struct rusage_info_v4 v4 = {0};
+ if (!proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&v4)) {
+  ticks = v4.ri_user_time + v4.ri_system_time;
+  out->self = (__uint128_t)ticks * scale.numer / scale.denom;
+  out->runnable = (__uint128_t)v4.ri_runnable_time * scale.numer / scale.denom;
+  out->start = v4.ri_proc_start_abstime;
+  ticks += v4.ri_child_user_time + v4.ri_child_system_time;
+  out->family = (__uint128_t)ticks * scale.numer / scale.denom;
+  return 1;
+ }
+ #endif
+ struct rusage_info_v1 v1 = {0};
+ if (proc_pid_rusage(pid, RUSAGE_INFO_V1, (rusage_info_t *)&v1)) return 0;
+ ticks = v1.ri_user_time + v1.ri_system_time + v1.ri_child_user_time + v1.ri_child_system_time;
+ out->family = (__uint128_t)ticks * scale.numer / scale.denom;
  return 1;
 }
 */
 import "C"
 import (
 	"errors"
+	"strconv"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -61,12 +79,40 @@ func ReadPressure() pressure.Reading {
 	return pressure.Darwin(int(C.pressure()))
 }
 
+func CoreClasses() []CoreClass {
+	n, _ := syscall.SysctlUint32("hw.nperflevels")
+	var levels []CoreClass
+	for i := 0; i < int(n); i++ {
+		prefix := "hw.perflevel" + strconv.Itoa(i) + "."
+		name, _ := syscall.Sysctl(prefix + "name")
+		physical, _ := syscall.SysctlUint32(prefix + "physicalcpu")
+		logical, _ := syscall.SysctlUint32(prefix + "logicalcpu")
+		if name != "" && physical > 0 && logical > 0 {
+			levels = append(levels, CoreClass{name, int(physical), int(logical)})
+		}
+	}
+	return levels
+}
+
+func (r *Reading) add(sid, pid int) {
+	var info C.cpu_sample
+	if C.cpu_ns(C.int(pid), &info) != 0 {
+		r.CPU[sid] += time.Duration(info.family)
+	}
+	if r.live[sid] == nil {
+		r.live[sid] = make(map[int]activity)
+	}
+	// A missing V4 observation has a zero identity and cannot match.
+	r.live[sid][pid] = activity{uint64(info.start), time.Duration(info.self), time.Duration(info.runnable)}
+}
+
 func Read(roots []int) (Reading, error) {
 	r := Reading{CPU: make(map[int]time.Duration)}
 	if len(roots) == 0 {
 		return r, nil
 	}
 	ids := targets(roots)
+	r.live = make(map[int]map[int]activity, len(roots))
 	n := int(C.proc_listallpids(nil, 0))
 	if n <= 0 {
 		return r, errors.New("cannot size process list")
@@ -78,10 +124,7 @@ func Read(roots []int) (Reading, error) {
 	}
 	// Read roots first to limit double accounting during wait().
 	for _, pid := range roots {
-		var ns C.uint64_t
-		if C.cpu_ns(C.int(pid), &ns) != 0 {
-			r.CPU[pid] = time.Duration(ns)
-		}
+		r.add(pid, pid)
 	}
 	for _, pid := range pids[:n] {
 		if pid <= 1 || ids[int(pid)] {
@@ -91,10 +134,7 @@ func Read(roots []int) (Reading, error) {
 		if _, ok := r.CPU[sid]; !ok {
 			continue
 		}
-		var ns C.uint64_t
-		if C.cpu_ns(pid, &ns) != 0 {
-			r.CPU[sid] += time.Duration(ns)
-		}
+		r.add(sid, int(pid))
 	}
 	return r, nil
 }

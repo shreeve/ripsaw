@@ -68,3 +68,15 @@ func TestFormattingDoesNotModifyMeasurements(t *testing.T) {
 		t.Fatal("printing modified the measurements")
 	}
 }
+
+func TestDemandFormatting(t *testing.T) {
+	d := &meter.Demand{Runnable: 1.199999999999, Waiting: 0.200000000001, IntervalMS: 100, Partial: true}
+	v := snapshot{Tasks: []taskView{{Demand: d}}}
+	data, err := json.Marshal(v)
+	if err != nil || !bytes.Contains(data, []byte(`"runnable_threads":1.2,"waiting_threads":0.2`)) || !bytes.Contains(data, []byte(`"partial":true`)) {
+		t.Fatal(string(data), err)
+	}
+	if d.Runnable != 1.199999999999 || d.Waiting != 0.200000000001 {
+		t.Fatal("changed live measurement")
+	}
+}

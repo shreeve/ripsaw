@@ -37,30 +37,32 @@ type taskView struct {
 	Misses    int           `json:"missed_samples,omitempty"`
 	Pending   bool          `json:"pending"`
 	Resources *cgroup.Stats `json:"resources,omitempty"`
+	Demand    *meter.Demand `json:"demand,omitempty"`
 	group     *cgroup.Attempt
 }
 type snapshot struct {
-	Solo       *soloView         `json:"solo,omitempty"`
-	PID        int               `json:"pid"`
-	Automatic  bool              `json:"automatic"`
-	Idle       string            `json:"idle"`
-	Host       *meter.Host       `json:"host,omitempty"`
-	Budget     int               `json:"budget"`
-	BudgetAuto bool              `json:"budget_automatic"`
-	Capacity   cgroup.Capacity   `json:"capacity"`
-	Accounting string            `json:"accounting"`
-	Fallback   string            `json:"cgroup_fallback,omitempty"`
-	Resources  *cgroup.Stats     `json:"resources,omitempty"`
-	Ancestors  []cgroup.Ancestor `json:"cpu_constraints,omitempty"`
-	Balance    float64           `json:"balance"`
-	Limit      int               `json:"max_live"`
-	Interval   int64             `json:"sample_ms"`
-	Pressure   bool              `json:"memory_pressure"`
-	Memory     pressure.Reading  `json:"memory"`
-	MemoryAge  int64             `json:"memory_state_ms"`
-	Warning    string            `json:"warning,omitempty"`
-	Jobs       []jobView         `json:"jobs"`
-	Tasks      []taskView        `json:"tasks"`
+	Solo        *soloView         `json:"solo,omitempty"`
+	PID         int               `json:"pid"`
+	Automatic   bool              `json:"automatic"`
+	Idle        string            `json:"idle"`
+	Host        *meter.Host       `json:"host,omitempty"`
+	CoreClasses []meter.CoreClass `json:"core_classes,omitempty"`
+	Budget      int               `json:"budget"`
+	BudgetAuto  bool              `json:"budget_automatic"`
+	Capacity    cgroup.Capacity   `json:"capacity"`
+	Accounting  string            `json:"accounting"`
+	Fallback    string            `json:"cgroup_fallback,omitempty"`
+	Resources   *cgroup.Stats     `json:"resources,omitempty"`
+	Ancestors   []cgroup.Ancestor `json:"cpu_constraints,omitempty"`
+	Balance     float64           `json:"balance"`
+	Limit       int               `json:"max_live"`
+	Interval    int64             `json:"sample_ms"`
+	Pressure    bool              `json:"memory_pressure"`
+	Memory      pressure.Reading  `json:"memory"`
+	MemoryAge   int64             `json:"memory_state_ms"`
+	Warning     string            `json:"warning,omitempty"`
+	Jobs        []jobView         `json:"jobs"`
+	Tasks       []taskView        `json:"tasks"`
 }
 
 func view(j *pool.Job) jobView {
@@ -88,6 +90,7 @@ func (s *server) status() *snapshot {
 		Jobs: []jobView{}, Tasks: []taskView{},
 	}
 	v.Accounting, v.Fallback = s.groups.Accounting()
+	v.CoreClasses = s.coreClasses
 	if !s.memorySince.IsZero() {
 		v.MemoryAge = time.Since(s.memorySince).Milliseconds()
 	}
@@ -112,7 +115,7 @@ func (s *server) status() *snapshot {
 		v.Tasks = append(v.Tasks, taskView{
 			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
 			Seconds: time.Since(t.Started).Seconds(), CPU: t.Rate,
-			Misses: t.Misses, Pending: t.Pending, group: r.group,
+			Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
 		})
 	}
 	if stale > 0 {
@@ -218,6 +221,12 @@ func (v *snapshot) write(w io.Writer) {
 			reading = "estimate (1)"
 		} else if t.Misses > 0 {
 			reading += " (stale)"
+		}
+		if d := t.Demand; d != nil {
+			reading += fmt.Sprintf("   •   %s runnable, %s waiting for CPU", decimal(d.Runnable), decimal(d.Waiting))
+			if d.Partial {
+				reading += " (partial)"
+			}
 		}
 		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%ss\t%s\n", t.Job, t.Index, t.Try, t.PID, decimal(t.Seconds), reading)
 	}

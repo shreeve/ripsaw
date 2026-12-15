@@ -32,6 +32,8 @@ func ticksPerSecond() int64 {
 
 var ticks = ticksPerSecond()
 
+func CoreClasses() []CoreClass { return nil }
+
 func stat(line string) (int, time.Duration, bool) {
 	// The command name can contain spaces, newlines and closing parentheses.
 	i := strings.LastIndexByte(line, ')')

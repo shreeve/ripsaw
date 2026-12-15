@@ -41,6 +41,7 @@ type server struct {
 	lastLimits  time.Time
 	scanErr     error
 	host        *meter.Host
+	coreClasses []meter.CoreClass
 	memory      pressure.Reading
 	memorySince time.Time
 }
@@ -52,6 +53,8 @@ type batch struct {
 type process struct {
 	pid     int
 	group   *cgroup.Attempt
+	last    meter.Observation
+	demand  *meter.Demand
 	timer   *time.Timer
 	stopped int
 }
@@ -148,6 +151,7 @@ func servePool(path string, cfg config, readPressure func() pressure.Reading) er
 		return err
 	}
 	s.refreshLimits()
+	s.coreClasses = meter.CoreClasses()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -484,23 +488,34 @@ func (s *server) sample() {
 		cpu, ok := reading.CPU[r.pid]
 		if r.group != nil {
 			cpu, ok = r.group.CPU()
+		} else if err != nil {
+			ok = false
 		}
-		if (err == nil || r.group != nil) && ok && cpu >= t.CPU {
+		if ok {
 			totals[t] = cpu
-		} else if s.cfg.trace {
+		}
+	}
+	s.pool.Sample(now, totals)
+	for t, r := range s.procs {
+		if t.Misses > 0 {
+			r.demand, r.last = nil, meter.Observation{}
+		} else if r.group == nil && t.SampledAt(now) {
+			obs := reading.Observe(r.pid, now)
+			r.demand, r.last = obs.Since(r.last), obs
+		}
+		if s.cfg.trace && t.Misses > 0 {
 			reason := "missing"
-			if err != nil {
+			if err != nil && r.group == nil {
 				reason = "scan"
-			} else if ok {
+			} else if _, ok := totals[t]; ok {
 				reason = "decrease"
 			}
-			s.record("miss", t, 0, fmt.Sprintf(" misses=%d reason=%s", t.Misses+1, reason))
-			if t.Misses+1 == 3 {
+			s.record("miss", t, 0, fmt.Sprintf(" misses=%d reason=%s", t.Misses, reason))
+			if t.Misses == 3 {
 				s.record("fallback", t, 0)
 			}
 		}
 	}
-	s.pool.Sample(now, totals)
 	s.record("sample", nil, 0)
 	for j, b := range s.jobs {
 		if b.client.Progress && len(b.client.out) == 0 {
