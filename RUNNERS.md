@@ -1,0 +1,242 @@
+# Running jobs with Ripsaw
+
+**Give Ripsaw a foreground command and its working directory.** It watches the CPU
+used by the command, its threads and children in the same session. You can submit a
+build without knowing how many compilers it will start.
+
+## Quick start for agents
+
+From the project directory, wrap the command you would normally run. For example,
+
+```sh
+"$HOME/Data/Code/ripsaw/bin/ripsaw" run -l app:tests -- make test
+```
+
+- **Use the existing build flags.** Ripsaw needs no estimate of threads or memory.
+  It controls new starts. It cannot force a serial command to run in parallel.
+- **Submit once** for a complete suite or build. Use `-n N` only for N independent
+  inputs selected by `RIPSAW_INDEX` (1 through N). Each task repeats the same command.
+- **Share the pool.** Use the same user and socket. The first run starts it.
+  Keep the client connected. Run batches from outside other Ripsaw tasks.
+- **Inspect before intervening.** Check `status --json` and the waiting job's
+  `held` reason. A negative balance during a burst is expected. Avoid changing
+  shared limits or requesting `--solo` without an explicit reason.
+- **Save the outcome.** Capture stdout, stderr and the client's exit code.
+  Finished jobs disappear from status. Check results before repeating anything.
+
+### Copy this task to an AI agent
+
+Replace the brackets. For a batch, include the input list and how to select one item.
+
+```text
+Read https://github.com/shreeve/ripsaw/blob/main/RUNNERS.md
+Run [exact command and arguments] in [absolute working directory] as [project:job].
+Use the shared local pool as configured. Run the isolated check first on
+a new installation. Submit once unless I give you independent indexed inputs.
+Keep the run client alive. Do not change shared settings, use solo mode, cancel
+other work or replay uncertain results. If blocked, inspect status and explain
+the wait. Report the exit code, elapsed time, verified results, failures and logs.
+```
+
+## Find the executable
+
+Use the installed `ripsaw` or an existing checkout. These shell examples use
+`RS` for the absolute path. Set it in each terminal you use.
+
+```sh
+RS="$HOME/Data/Code/ripsaw/bin/ripsaw"
+"$RS" help
+```
+
+If installed on `PATH`, use `RS=$(command -v ripsaw)` instead. To build from
+source on Linux or macOS, use Go 1.24+ and, on macOS, the Command Line Tools.
+Lean is optional. Skip the clone if the checkout already exists.
+
+```sh
+repo="$HOME/Data/Code/ripsaw"
+[ -d "$repo" ] || git clone https://github.com/shreeve/ripsaw.git "$repo"
+(cd "$repo" && go build -o bin/ripsaw ./cmd/ripsaw)
+RS="$repo/bin/ripsaw"
+"$RS" run -h
+```
+
+For a reproducible trial, compare `go version -m "$RS"` with `git -C "$repo" rev-parse HEAD`.
+Look for the matching `vcs.revision` and `vcs.modified=false` in a clean Git build.
+Rebuilding the file leaves an already running pool on its original version.
+
+## Check a new installation in isolation
+
+From a top-level shell, run this optional Python 3 check with `RS` set. It creates
+a private pool, verifies every index exactly once, checks that all tokens returned
+and stops only the test pool. Its environment changes stay inside Python.
+
+```sh
+python3 - "$RS" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+if os.environ.get("RIPSAW_ACTIVE") == "1":
+    sys.exit("Run this check outside a Ripsaw task")
+with tempfile.TemporaryDirectory(dir="/tmp", prefix="ripsaw-") as home:
+    env = dict(os.environ, RIPSAW_HOME=home)
+    def call(*args):
+        return subprocess.check_output([sys.argv[1], *args], env=env, text=True)
+    try:
+        rows = call("run", "-l", "smoke:index", "-n", "8", "--", "sh", "-c",
+                    'echo "$RIPSAW_INDEX/$RIPSAW_COUNT"').splitlines()
+        if sorted(rows) != [f"{i}/8" for i in range(1, 9)]:
+            sys.exit(f"Unexpected task output: {rows!r}")
+        s = json.loads(call("status", "--json"))
+        if s["jobs"] or s["tasks"] or s["balance"] != s["budget"]:
+            sys.exit(f"Pool did not drain: {s!r}")
+    finally:
+        call("stop")
+print("PASS: 8 unique tasks, full balance restored")
+PY
+```
+
+For real work, agents on the same machine and user account should share the same
+socket. Leave `RIPSAW_HOME` unset for the default user cache, or use the agreed
+absolute path to a short, private directory owned by you (mode `0700`). A different
+directory creates a separate budget. Ripsaw runs locally.
+
+## Choose one submission pattern
+
+### One command, including a build that starts its own workers
+
+Use the quick start above. Put Ripsaw options before `--` and the executable
+and its arguments after it. Each invocation
+submits a separate job, even when labels match. Keep a stable project name before
+the colon so related jobs share their project's turn. Without `-l`, Ripsaw derives
+a label from the checkout or directory and command.
+
+### One command per independent input
+
+**`-n 12` runs the same command 12 times.** Use it only when each invocation
+knows which input to process. For a worker accepting a 1-based case number, use
+
+```sh
+"$RS" run -l app:cases -n 12 --progress -- sh -c 'exec ./run-one-test "$RIPSAW_INDEX"'
+```
+
+A worker that reads the environment itself can run directly. The single quotes
+above defer expansion until the worker starts. Ripsaw passes an argument vector
+directly, so shell expansion requires an explicit shell.
+
+| Worker variable | Meaning |
+| --- | --- |
+| `RIPSAW_INDEX` | Input number from 1 through `RIPSAW_COUNT`. Stable across retries. |
+| `RIPSAW_COUNT` | Total tasks requested. Defaults to 1. |
+| `RIPSAW_TRY` | Attempt number, starting at 1 for each input. |
+| `RIPSAW_JOB` | Numeric job ID within this pool's lifetime. IDs can repeat after restart. |
+| `RIPSAW_ACTIVE` | `1` inside the task. Leave it set. |
+
+For different arguments per task, freeze the input list before submission.
+A Python worker can select `items[int(os.environ["RIPSAW_INDEX"]) - 1]`.
+Pass file names as arguments. Keep output paths unique per run, index and attempt.
+For dependencies, wait for the prerequisite job to succeed before submitting
+the next stage. Tasks may finish in any order.
+
+## What a runner must do
+
+- Start `ripsaw run` in the desired directory with the intended environment.
+  Keep the client connected until it returns. A disconnect cancels that job.
+  Set any outer agent timeout long enough for queueing, execution and retries.
+- Keep the worker in the foreground and wait for its children. Daemonizing or
+  changing sessions can escape measurement. Background children in the original
+  process group may be killed when the worker exits.
+- Submit batches at the top level. Inside a task, a nested single `run` executes
+  directly in the current session. Nested batches, retries, timeouts and solo
+  requests are rejected.
+- Capture the exit status and both output streams. Only a single task inherits
+  stdin. Concurrent output can interleave. Progress and solo notices go to stderr.
+  Use per-input result files when you need a complete failure list.
+
+## Use limits only when the work needs them
+
+| Option on `run` | When to use it |
+| --- | --- |
+| `--max 3` | At most three live commands in this job, for example for three test devices. The default `0` adds no job limit. Each command can still use multiple CPUs. |
+| `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
+| `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
+| `--progress` | Print finished, live and failed counts and throughput to stderr. |
+| `--weight 2` | Give the project twice the default weight in decisions about the next start. The first active job sets it until the project drains. Coordinate before changing it. |
+| `--solo` | For an explicitly requested quiet measurement. Announce it first. It pauses new starts for every other job in the pool. |
+
+Solo requests take turns in arrival order. All other live commands, even sleepers,
+must finish before the solo job starts. It keeps the pool through its final attempt.
+Use `--solo --max 1` to serialize a solo batch. Programs outside the pool can still
+affect timings.
+
+## Inspect a wait from another terminal
+
+```sh
+"$RS" status
+"$RS" status --json
+```
+
+`status` only inspects a running pool. “No running pool” is normal before the
+first run or after idle exit. Bare `"$RS"` starts or joins a pool and shows status.
+The background pool exits after one idle minute by default.
+
+A task borrows one CPU at launch. Every 100 ms by default, Ripsaw measures CPU
+time across each live task's session. It charges the larger of the two latest
+aggregate readings. A sleeper can cost zero. A burst can drive `balance` negative.
+Running commands continue, and new starts need at least one free token. An exit
+releases the remaining charge immediately. This is a soft budget. Host activity
+also includes unrelated programs.
+
+In JSON, match `jobs[].label` and `id`. Check `waiting`, `running`, `done`,
+`failed` and the optional `held` reason. Match `tasks[].job` to that ID for the
+index, attempt (`try`), PID, elapsed seconds, `cpus` and `pending` state.
+
+| `held` | What allows progress |
+| --- | --- |
+| `cpu` | A lower measured charge or an exit restores a full token. |
+| `measuring launch` | The first or a parallel launch needs a reading or completion before more work from this batch starts. |
+| `job limit` | An attempt in this job finishes, freeing a place under `run --max`. |
+| `live limit` | A live command exits or enough sleepers in other jobs qualify for extra places under automatic limits. |
+| `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
+| `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |
+| `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |
+| `solo job N` or `draining other tasks` | Check `solo` for the owner. Other tasks must drain before it runs. Other jobs wait until the solo requests clear. |
+
+With a CPU budget of N, automatic mode allows 4N ordinary live commands and up
+to N extra behind confirmed sleepers in other jobs. `max_live` is the upper bound.
+If work appears stuck, compare two timestamped snapshots. Record the pool PID,
+balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
+`memory_pressure`. Dispatch works without status polling.
+
+## Finish, cancel and report
+
+- `0` means all tasks succeeded. A single task returns its program's exit code,
+  `124` for timeout or `128 + signal`. A batch returns `1` if any input ultimately
+  fails. Check stderr for client or connection failures too.
+- Common diagnostics include `2` for invalid usage, `126` for a launch failure
+  and `127` for a missing executable. A job cancelled via the pool returns `130`.
+- To cancel **your own** job, verify the current pool PID, job ID and label
+  in a fresh snapshot. Then use `"$RS" cancel ID` with the numeric job ID.
+  Never substitute a task PID.
+- Finished jobs disappear from status. The queue lives in memory. If the pool
+  crashes, queued work is lost and commands may survive. Check processes and
+  outputs before retrying. Only resubmit confirmed missing, safe-to-repeat work.
+
+Report the command, directory, label, exit code, elapsed wall time, successful
+and failed inputs, relevant waits, and output or log locations. Mark unknown
+results as unknown. For a throughput trial, compare the same inputs and record
+successful tasks per second and time spent waiting with capacity free.
+
+## Pool controls for the operator
+
+These affect everyone sharing the socket. Leave them alone for an ordinary run.
+
+- `"$RS" set --cpus 4 --max 12` changes the shared budget and live limit.
+  `set` starts a pool if needed and changes only supplied settings. Existing
+  tasks continue. `set --max 0` restores automatic concurrency.
+- `set --sample 100ms` sets the measurement interval (10–1000 whole milliseconds).
+  `set --idle 0` disables idle exit. Add `--json` to a change to read back the
+  result. Settings last only for this pool's lifetime.
+- `"$RS" serve --trace` starts a foreground pool for diagnostics when none is
+  running. It stays up by default. `"$RS" stop` refuses while jobs remain.
+
+See the [README](README.md) for examples and [DESIGN.md](DESIGN.md) for the
+full scheduling and recovery rules.

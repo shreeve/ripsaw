@@ -1,5 +1,7 @@
 # Working on Ripsaw
 
+To run a workload, follow [RUNNERS.md](RUNNERS.md).
+
 Before changing scheduling, resource measurement or wait reporting, read
 [LESSONS.md](LESSONS.md) for past failures and [DESIGN.md](DESIGN.md) for the current rules.
 

@@ -4,6 +4,8 @@ A machine-wide task runner that shares CPU capacity across builds, tests, and jo
 
 Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, its children and threads draw on the same budget. While it waits on disk or a lock, it can give back **every token** and still be alive.
 
+**[Running jobs with Ripsaw](RUNNERS.md)** is a self-contained guide for agents and job runners. It includes a copyable task prompt, an isolated smoke test, batch examples and a guide to wait reasons.
+
 ## Try it
 
 Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for the native CPU meter. No third-party Go modules.
