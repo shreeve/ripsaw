@@ -57,6 +57,17 @@ func (a *Attempt) Stats() *Stats {
 	return stats(a.dir)
 }
 
+func (a *Attempt) PIDs() []int {
+	raw, _ := read(a.dir, "cgroup.procs")
+	var ids []int
+	for _, word := range strings.Fields(raw) {
+		if pid, err := strconv.Atoi(word); err == nil && pid > 0 {
+			ids = append(ids, pid)
+		}
+	}
+	return ids
+}
+
 // Read diagnostics outside the admission loop. Ancestor counters include
 // unrelated siblings and must not be attributed to a particular task.
 func (m *Manager) Diagnostics() (*Stats, []Ancestor) {

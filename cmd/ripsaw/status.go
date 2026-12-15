@@ -39,6 +39,8 @@ type taskView struct {
 	Resources *cgroup.Stats `json:"resources,omitempty"`
 	Demand    *meter.Demand `json:"demand,omitempty"`
 	group     *cgroup.Attempt
+	probe     meter.Probe
+	members   []int
 }
 type snapshot struct {
 	Solo        *soloView         `json:"solo,omitempty"`
@@ -116,6 +118,7 @@ func (s *server) status() *snapshot {
 			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
 			Seconds: time.Since(t.Started).Seconds(), CPU: t.Rate,
 			Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
+			probe: r.probe, members: r.members,
 		})
 	}
 	if stale > 0 {
@@ -138,6 +141,15 @@ func (v *snapshot) diagnostics(groups *cgroup.Manager) {
 	for i := range v.Tasks {
 		t := &v.Tasks[i]
 		t.Resources = t.group.Stats()
+		if t.probe != nil && t.Misses == 0 {
+			ids := t.members
+			if t.group != nil {
+				ids = t.group.PIDs()
+			}
+			if len(ids) != 0 {
+				t.Demand = t.probe(ids)
+			}
+		}
 	}
 }
 
@@ -223,7 +235,7 @@ func (v *snapshot) write(w io.Writer) {
 			reading += " (stale)"
 		}
 		if d := t.Demand; d != nil {
-			reading += fmt.Sprintf("   •   %s runnable, %s waiting for CPU", decimal(d.Runnable), decimal(d.Waiting))
+			reading += fmt.Sprintf("   •   ~%s runnable, ~%s waiting for CPU (%d ms)", decimal(d.Runnable), decimal(d.Waiting), d.IntervalMS)
 			if d.Partial {
 				reading += " (partial)"
 			}

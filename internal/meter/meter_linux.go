@@ -80,7 +80,8 @@ func Read(roots []int) (Reading, error) {
 		return r, errors.New("empty /proc")
 	}
 	ids := targets(roots)
-	read := func(name string, root int) {
+	r.Members = make(map[int][]int, len(roots))
+	read := func(name string, pid int, root bool) {
 		b, err := os.ReadFile("/proc/" + name + "/stat")
 		if err != nil {
 			return
@@ -89,21 +90,23 @@ func Read(roots []int) (Reading, error) {
 		if !ok {
 			return
 		}
-		if root != 0 {
-			if sid == root {
-				r.CPU[sid] = cpu
+		if root {
+			if sid != pid {
+				return
 			}
-		} else if _, ok := r.CPU[sid]; ok {
-			r.CPU[sid] += cpu
+		} else if _, ok := r.CPU[sid]; !ok {
+			return
 		}
+		r.CPU[sid] += cpu
+		r.Members[sid] = append(r.Members[sid], pid)
 	}
 	for _, pid := range roots {
-		read(strconv.Itoa(pid), pid)
+		read(strconv.Itoa(pid), pid, true)
 	}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err == nil && !ids[pid] {
-			read(entry.Name(), 0)
+			read(entry.Name(), pid, false)
 		}
 	}
 	return r, nil

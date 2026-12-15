@@ -6,6 +6,7 @@ import "time"
 // Runnable includes threads running on CPU. Waiting estimates the part that
 // was ready to run but did not receive CPU time. Neither changes admission.
 type Demand struct {
+	Source     string  `json:"source"`
 	Runnable   float64 `json:"runnable_threads"`
 	Waiting    float64 `json:"waiting_threads"`
 	IntervalMS int64   `json:"interval_ms"`
@@ -49,12 +50,17 @@ func (now Observation) Since(old Observation) *Demand {
 		return nil
 	}
 	return &Demand{
+		Source:     demandSource,
 		Runnable:   float64(run) / float64(period),
 		Waiting:    float64(wait) / float64(period),
 		IntervalMS: period.Milliseconds(),
 		Partial:    matched != len(now.live) || matched != len(old.live),
 	}
 }
+
+// A Probe collects optional thread statistics on the status connection.
+// Each attempt owns one probe. Concurrent clients share its last interval.
+type Probe func([]int) *Demand
 
 // CoreClass describes one hardware performance level, where available.
 // One second of CPU time costs the same on every core.

@@ -79,6 +79,11 @@ func ReadPressure() pressure.Reading {
 	return pressure.Darwin(int(C.pressure()))
 }
 
+const demandSource = "ri_runnable_time"
+
+// Darwin provides runnable time in the same call as CPU time.
+func NewProbe() Probe { return nil }
+
 func CoreClasses() []CoreClass {
 	n, _ := syscall.SysctlUint32("hw.nperflevels")
 	var levels []CoreClass

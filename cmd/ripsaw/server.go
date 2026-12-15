@@ -55,6 +55,8 @@ type process struct {
 	group   *cgroup.Attempt
 	last    meter.Observation
 	demand  *meter.Demand
+	probe   meter.Probe
+	members []int
 	timer   *time.Timer
 	stopped int
 }
@@ -376,7 +378,7 @@ func (s *server) start(t *pool.Task) {
 		return
 	}
 	pid := cmd.Process.Pid
-	r := &process{pid: pid, group: group}
+	r := &process{pid: pid, group: group, probe: meter.NewProbe()}
 	s.procs[t] = r
 	if c.Timeout > 0 {
 		r.timer = time.AfterFunc(c.Timeout, func() { s.post(deadline{t, false}) })
@@ -497,6 +499,7 @@ func (s *server) sample() {
 	}
 	s.pool.Sample(now, totals)
 	for t, r := range s.procs {
+		r.members = reading.Members[r.pid]
 		if t.Misses > 0 {
 			r.demand, r.last = nil, meter.Observation{}
 		} else if r.group == nil && t.SampledAt(now) {
