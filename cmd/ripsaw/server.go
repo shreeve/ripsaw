@@ -1,0 +1,393 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/meter"
+	"github.com/shreeve/ripsaw/internal/pool"
+)
+
+type config struct {
+	budget, limit int
+	period, idle  time.Duration
+	trace         bool
+}
+
+type server struct {
+	pool    *pool.Pool
+	jobs    map[*pool.Job]*batch
+	procs   map[*pool.Task]*process
+	events  chan any
+	closed  chan struct{}
+	trace   bool
+	warning string
+}
+type batch struct {
+	client *client
+	result reply
+}
+type process struct {
+	pid     int
+	timer   *time.Timer
+	stopped int
+}
+type exit struct {
+	task *pool.Task
+	code int
+	cpu  time.Duration
+}
+type gone struct{ c *client }
+type deadline struct {
+	task *pool.Task
+	hard bool
+}
+
+func startBackground(path string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "serve", "--idle", "1m")
+	cmd.Dir = "/"
+	cmd.Env = []string{"RIPSAW_HOME=" + strings.TrimSuffix(path, "/pool.sock")}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+func (s *server) post(event any) bool {
+	select {
+	case s.events <- event:
+		return true
+	case <-s.closed:
+		return false
+	}
+}
+
+func (s *server) handle(conn *net.UnixConn) {
+	defer conn.Close()
+	c := &client{conn: conn, out: make(chan reply, 2)}
+	defer c.closeFiles()
+	enc := json.NewEncoder(conn)
+	if err := c.receive(); err != nil {
+		enc.Encode(reply{Error: err.Error(), Code: 2})
+		return
+	}
+	if !s.post(c) {
+		return
+	}
+	go func() {
+		var b [1]byte
+		conn.Read(b[:])
+		s.post(gone{c})
+	}()
+	for msg := range c.out {
+		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if err := enc.Encode(msg); err != nil {
+			conn.Close()
+			// The loop still owns the file descriptors until it sends a final reply.
+			for range c.out {
+			}
+			return
+		}
+	}
+}
+
+func (c *client) finish(r reply) { c.out <- r; close(c.out) }
+
+func serve(path string, cfg config) error {
+	l, lock, err := listen(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), trace: cfg.trace}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := l.AcceptUnix()
+			if err != nil {
+				s.post(err)
+				return
+			}
+			wg.Add(1)
+			go func() { defer wg.Done(); s.handle(conn) }()
+		}
+	}()
+	err = s.loop(cfg.idle)
+	close(s.closed)
+	l.Close()
+	wg.Wait()
+	return err
+}
+
+func (s *server) loop(idle time.Duration) error {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	ticker := time.NewTicker(s.pool.Period)
+	defer ticker.Stop()
+	last := time.Now()
+	stopping := false
+	var failure error
+	for {
+		select {
+		case <-signals:
+			stopping = true
+		case <-ticker.C:
+			if len(s.procs) > 0 || s.pool.Pressure {
+				s.sample()
+			}
+			if idle > 0 && len(s.jobs) == 0 && time.Since(last) >= idle {
+				return nil
+			}
+		case event := <-s.events:
+			last = time.Now()
+			switch v := event.(type) {
+			case error:
+				failure = v
+				stopping = true
+			case *client:
+				if stopping {
+					v.finish(reply{Error: "pool shutting down", Code: 1})
+					continue
+				}
+				if s.request(v) {
+					return nil
+				}
+			case gone:
+				for j, b := range s.jobs {
+					if b.client == v.c {
+						s.cancel(j)
+						break
+					}
+				}
+			case exit:
+				s.finished(v)
+			case deadline:
+				s.stopTask(v.task, 124, v.hard)
+			}
+		}
+		if stopping {
+			for j := range s.jobs {
+				s.cancel(j)
+			}
+			if len(s.jobs) == 0 {
+				return failure
+			}
+			continue
+		}
+		// Bound a dispatch burst so completions and measurement cannot starve.
+		for i := 0; i < 8; i++ {
+			t := s.pool.Next(time.Now())
+			if t == nil {
+				break
+			}
+			s.start(t)
+		}
+	}
+}
+
+func (s *server) request(c *client) (stop bool) {
+	switch c.Op {
+	case "run":
+		j := s.pool.Add(c.Spec)
+		s.jobs[j] = &batch{client: c}
+	case "status":
+		c.finish(reply{Status: s.status()})
+	case "cancel":
+		for j := range s.jobs {
+			if j.ID == c.ID {
+				s.cancel(j)
+				c.finish(reply{})
+				return false
+			}
+		}
+		c.finish(reply{Error: "unknown job", Code: 1})
+	case "stop":
+		if len(s.jobs) > 0 {
+			c.finish(reply{Error: "pool busy", Code: 1})
+			return false
+		}
+		c.finish(reply{})
+		return true
+	default:
+		c.finish(reply{Error: "unknown operation", Code: 2})
+	}
+	return false
+}
+
+func (s *server) cancel(j *pool.Job) {
+	if j.Cancelled {
+		return
+	}
+	b := s.jobs[j]
+	b.result = reply{Code: 130, Error: "cancelled"}
+	s.pool.Cancel(j)
+	for t := range s.procs {
+		if t.Job == j {
+			s.stopTask(t, 130, false)
+		}
+	}
+	s.complete(j)
+}
+
+func (s *server) stopTask(t *pool.Task, code int, hard bool) {
+	r := s.procs[t]
+	if r == nil {
+		return
+	}
+	if hard {
+		syscall.Kill(-r.pid, syscall.SIGKILL)
+		return
+	}
+	if r.stopped != 0 {
+		return
+	}
+	r.stopped = code
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	syscall.Kill(-r.pid, syscall.SIGTERM)
+	r.timer = time.AfterFunc(500*time.Millisecond, func() { s.post(deadline{t, true}) })
+}
+
+func (s *server) start(t *pool.Task) {
+	b := s.jobs[t.Job]
+	c := b.client
+	cmd := &exec.Cmd{Path: c.Path, Args: c.Args, Dir: c.Dir, Stdout: c.files[1], Stderr: c.files[2], SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	if c.Spec.Count == 1 {
+		cmd.Stdin = c.files[0]
+	}
+	cmd.Env = append(slices.Clip(c.Env),
+		"RIPSAW_INDEX="+strconv.Itoa(t.Index),
+		"RIPSAW_COUNT="+strconv.Itoa(c.Spec.Count),
+		"RIPSAW_TRY="+strconv.Itoa(t.Try),
+		"RIPSAW_JOB="+strconv.Itoa(t.Job.ID),
+		"RIPSAW_ACTIVE=1")
+	if err := cmd.Start(); err != nil {
+		b.result = reply{Error: err.Error(), Code: 126}
+		s.pool.Cancel(t.Job)
+		s.pool.Finish(t, 126, 0)
+		s.complete(t.Job)
+		return
+	}
+	pid := cmd.Process.Pid
+	r := &process{pid: pid}
+	s.procs[t] = r
+	if c.Timeout > 0 {
+		r.timer = time.AfterFunc(c.Timeout, func() { s.post(deadline{t, false}) })
+	}
+	s.record("start", t, 0)
+	go func() {
+		cmd.Wait()
+		// A background child in the same process group must not outlive the task.
+		syscall.Kill(-pid, syscall.SIGKILL)
+		state := cmd.ProcessState
+		if state == nil {
+			s.post(exit{t, 125, 0})
+			return
+		}
+		code := state.ExitCode()
+		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			code = 128 + int(status.Signal())
+		}
+		s.post(exit{t, code, state.UserTime() + state.SystemTime()})
+	}()
+}
+
+func (s *server) finished(e exit) {
+	t := e.task
+	r := s.procs[t]
+	if r == nil {
+		return
+	}
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	if r.stopped != 0 {
+		e.code = r.stopped
+	}
+	delete(s.procs, t)
+	s.pool.Finish(t, e.code, e.cpu)
+	s.record("exit", t, e.code)
+	j := t.Job
+	b := s.jobs[j]
+	if !j.Cancelled && e.code != 0 && t.Try > j.Retries {
+		b.result.Code = 1
+		if j.Count == 1 {
+			b.result.Code = e.code
+		}
+	}
+	s.complete(j)
+}
+
+func (s *server) complete(j *pool.Job) {
+	if !j.Complete() {
+		return
+	}
+	b := s.jobs[j]
+	delete(s.jobs, j)
+	if b.client.Progress {
+		v := view(j)
+		b.result.Update = &v
+	}
+	b.client.finish(b.result)
+}
+
+func (s *server) sample() {
+	ids := make([]int, 0, len(s.procs))
+	for _, r := range s.procs {
+		ids = append(ids, r.pid)
+	}
+	now := time.Now()
+	reading, err := meter.Read(ids)
+	s.warning = ""
+	if err != nil {
+		s.warning = err.Error()
+		return
+	}
+	s.pool.Pressure = reading.Pressure
+	totals := make(map[*pool.Task]time.Duration, len(ids))
+	for t, r := range s.procs {
+		if cpu, ok := reading.CPU[r.pid]; ok {
+			totals[t] = cpu
+		} else {
+			s.warning = "incomplete CPU reading, retaining prior charge"
+		}
+	}
+	s.pool.Sample(now, totals)
+	s.record("sample", nil, 0)
+	for j, b := range s.jobs {
+		if b.client.Progress && len(b.client.out) == 0 {
+			v := view(j)
+			b.client.out <- reply{Update: &v, More: true}
+		}
+	}
+}
+
+func (s *server) record(event string, t *pool.Task, code int) {
+	if !s.trace {
+		return
+	}
+	id, index, attempt := 0, 0, 0
+	if t != nil {
+		id, index, attempt = t.Job.ID, t.Index, t.Try
+	}
+	fmt.Fprintf(os.Stderr, "%d %s job=%d index=%d try=%d code=%d balance=%.3f live=%d\n", time.Now().UnixMilli(), event, id, index, attempt, code, s.pool.Free(), len(s.procs))
+}

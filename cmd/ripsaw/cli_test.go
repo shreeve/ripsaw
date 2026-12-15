@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Run the actual client and server from the test binary. This also exercises
+// both sides of the socket when these tests are built with the race detector.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		os.Exit(cli(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func command(args ...string) *exec.Cmd {
+	return exec.Command(os.Args[0], args...)
+}
+
+func private(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "ripsaw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("RIPSAW_HOME", dir)
+	t.Setenv("RIPSAW_ACTIVE", "")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	return dir
+}
+
+func startPool(t *testing.T, n int) *exec.Cmd {
+	t.Helper()
+	private(t)
+	cmd := command("serve", "--sample", "50ms", "--cpus", strconv.Itoa(n))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Signal(os.Interrupt)
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	until(t, func(v snapshot) bool { return v.Budget == n })
+	return cmd
+}
+
+func until(t *testing.T, condition func(snapshot) bool) snapshot {
+	t.Helper()
+	var last snapshot
+	var msg string
+	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); {
+		data, err := command("status", "--json").CombinedOutput()
+		msg = string(data)
+		if err == nil && json.Unmarshal(data, &last) == nil && condition(last) {
+			return last
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("condition never reached, last status %s", msg)
+	return last
+}
+
+func check(t *testing.T, code int, args ...string) string {
+	t.Helper()
+	c := command(args...)
+	out, err := c.CombinedOutput()
+	if c.ProcessState == nil || c.ProcessState.ExitCode() != code {
+		t.Fatalf("%q: want exit %d, got %v: %s", args, code, err, out)
+	}
+	return string(out)
+}
+
+func TestForwardAndStop(t *testing.T) {
+	p := startPool(t, 1)
+	t.Setenv("MY_VAR", "test value")
+	c := command("run", "--", "sh", "-c", `read x; echo "$MY_VAR $x $RIPSAW_COUNT" >&2; pwd`)
+	c.Dir = os.Getenv("RIPSAW_HOME")
+	c.Stdin = strings.NewReader("in\n")
+	var out, errout bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errout
+	if err := c.Run(); err != nil {
+		t.Fatal(err, errout.String())
+	}
+	dir, _ := filepath.EvalSymlinks(c.Dir)
+	got, _ := filepath.EvalSymlinks(strings.TrimSpace(out.String()))
+	if got != dir || errout.String() != "test value in 1\n" {
+		t.Fatal(out.String(), errout.String())
+	}
+	check(t, 17, "run", "--", "sh", "-c", "exit 17")
+	check(t, 124, "run", "-t", "60ms", "--", "sleep", "3")
+	check(t, 127, "run", "--", "no-such-test-command-ripsaw")
+	check(t, 0, "stop")
+	if err := p.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBatch(t *testing.T) {
+	startPool(t, 1)
+	out := check(t, 0, "run", "-n", "4", "-r", "1", "--", "sh", "-c", `echo "$RIPSAW_INDEX.$RIPSAW_TRY"; test "$RIPSAW_INDEX.$RIPSAW_TRY" != "2.1"`)
+	if out != "1.1\n2.1\n3.1\n4.1\n2.2\n" {
+		t.Fatal(out)
+	}
+	check(t, 1, "run", "-n", "2", "--", "false")
+	out = check(t, 0, "run", "-n", "2", "--progress", "--", "true")
+	if !strings.Contains(out, "2/2 finished") {
+		t.Fatal("no final progress:", out)
+	}
+}
+
+func TestSleepersAndCancellation(t *testing.T) {
+	startPool(t, 1)
+	j := command("run", "-n", "2", "-l", "test:wait", "--", "sleep", "10")
+	if err := j.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if j.ProcessState == nil {
+			j.Process.Kill()
+			j.Wait()
+		}
+	}()
+	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 2 && v.Balance >= 1 })
+	check(t, 1, "stop")
+	check(t, 0, "run", "--", "true")
+	v = until(t, func(v snapshot) bool { return len(v.Tasks) == 2 && v.Jobs[0].Label == "test:wait" })
+	check(t, 0, "cancel", fmt.Sprint(v.Jobs[0].ID))
+	if err := j.Wait(); err == nil || j.ProcessState.ExitCode() != 130 {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && len(v.Jobs) == 0 && v.Balance == 1 })
+}
+
+func TestClientDeath(t *testing.T) {
+	startPool(t, 1)
+	j := command("run", "--", "sleep", "30")
+	if err := j.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	j.Process.Kill()
+	j.Wait()
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && len(v.Tasks) == 0 && v.Balance == 1 })
+}

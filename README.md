@@ -1,0 +1,75 @@
+# Ripsaw
+
+A machine-wide task runner that shares CPU capacity across builds, tests, and jobs as their actual usage changes.
+
+Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, its children and threads draw on the same budget. While it waits on disk or a lock, it can give back **every token** and still be alive.
+
+## Try it
+
+Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for the native CPU meter. No third-party Go modules.
+
+```sh
+go build -o bin/ripsaw ./cmd/ripsaw
+bin/ripsaw run -l demo:batch -n 12 --progress -- sh -c 'echo "$RIPSAW_INDEX of $RIPSAW_COUNT"'
+bin/ripsaw run -l app:build -- go build ./...
+bin/ripsaw status
+```
+
+The first command starts a pool for your user. Other shells join it automatically. The pool exits after one idle minute. To pick a budget, start a pool explicitly in its own terminal before submitting work.
+
+```sh
+bin/ripsaw serve --cpus 8 --max-live 32 --trace
+```
+
+Try this from a second terminal to see idle tasks give back their tokens.
+
+```sh
+bin/ripsaw run -l app:wait -n 8 -- sleep 10 &
+sleep 1
+bin/ripsaw status
+bin/ripsaw run -- echo 'This can run while all eight are asleep.'
+wait
+```
+
+## How it works
+
+One process makes every admission decision. One batch is one request with a cursor. A batch of 20,000 tasks has no need for 20,000 processes, goroutines or queue files. Each launched task gets its own process session. Ripsaw measures its CPU seconds per wall second, including descendants in that session.
+
+* **At launch** debit one token immediately. A batch starts with one attempt until the first measurement or completion. While a measured parallel task is active, its batch gets at most one more unmeasured launch at a time.
+* **While running** read cumulative CPU time every 100 ms by default. Charge the larger aggregate from the two latest readings of live tasks. A rise counts immediately. A fall needs two readings. A sleeping command has no permanent one-token minimum.
+* **During a burst** the balance can go negative. On a ten-CPU host with a budget of eight, six CPUs of compiler work plus four busy tests leaves a balance of −2. Ripsaw holds new launches until at least one token is available. There is no historical debt to repay.
+* **On exit** remove that attempt from both readings and dispatch the next eligible task immediately. Short tasks can finish and refill multiple times between measurements.
+
+The project with the least recent CPU time per unit of weight goes first. Within that project the job with the least recent CPU time goes first. This affects the next start. The kernel still schedules work already running.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `run -l project:job -n N -- command` | Run N tasks, numbered 1 through N. Defaults to one task and a label based on the project directory and command. |
+| `run --max N` | Limit live tasks in this job. No CPUs are set aside. |
+| `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
+| `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
+| `run --progress` | Print counts and throughput to stderr. |
+| `status` or `status --json` | Show the signed balance, holds, jobs, attempts and latest CPU readings. |
+| `cancel ID` | Cancel a job using the numeric ID in status. |
+| `serve` | Run the pool in the foreground. See `serve -h` for limits and timing. |
+| `stop` | Stop an idle pool. Refuses while jobs remain. |
+
+Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. Standard output and error go directly to the caller, so concurrent output can interleave. Only a one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
+
+## Scope of this first version
+
+* The budget is a soft admission target in logical CPUs. The default is the smaller of the logical CPU count and Go's parallelism setting. Existing programs can start threads between samples. At full host saturation CPU time measures service delivered, so it cannot tell how many additional threads are waiting. Work outside the pool competes for the same hardware.
+* A separate live-task limit defaults to four times the CPU budget. Memory pressure restricts additional starts. Keep this limit low for memory-heavy builds. It bounds root commands, not their descendants.
+* Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. Programs that create a new session or process group can escape measurement or group cleanup. Avoid daemonizing commands.
+* The queue lives in memory. A pool crash loses queued work and may leave running commands. There is no automatic replay. Use a private directory with mode 0700 in `RIPSAW_HOME` for an isolated pool. The default is under your user cache directory.
+
+## Development
+
+```sh
+go vet ./...
+go test -race ./...
+```
+
+The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.

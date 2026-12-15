@@ -1,0 +1,228 @@
+// Command ripsaw runs parallel command batches in a shared, per-user CPU budget.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+const usage = `Ripsaw • run jobs against a shared CPU budget
+
+  ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--progress] -- command [args...]
+  ripsaw status [--json]
+  ripsaw cancel ID
+  ripsaw serve [--cpus n] [--max-live n] [--sample 100ms] [--trace]
+  ripsaw stop
+
+The first run starts a private pool automatically. The command gets
+RIPSAW_INDEX (1-based), RIPSAW_COUNT, RIPSAW_TRY and RIPSAW_JOB.
+Run a subcommand with -h to list its options.`
+
+func main() { os.Exit(cli(os.Args[1:])) }
+func fail(code int, err any) int {
+	fmt.Fprintln(os.Stderr, "ripsaw:", err)
+	return code
+}
+func parse(f *flag.FlagSet, args []string) int {
+	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	return -1
+}
+func cli(args []string) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Println(usage)
+		return 0
+	}
+	r := request{Op: args[0]}
+	f := flag.NewFlagSet(r.Op, flag.ContinueOnError)
+	var asJSON bool
+	switch r.Op {
+	case "serve":
+		var cfg config
+		f.IntVar(&cfg.budget, "cpus", min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), "CPU budget")
+		f.IntVar(&cfg.limit, "max-live", 0, "live task ceiling (default 4 times budget)")
+		f.DurationVar(&cfg.period, "sample", 100*time.Millisecond, "CPU sample interval")
+		f.DurationVar(&cfg.idle, "idle", 0, "exit after this much idle time (default never)")
+		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
+		if code := parse(f, args[1:]); code >= 0 {
+			return code
+		}
+		if cfg.limit == 0 {
+			cfg.limit = 4 * cfg.budget
+		}
+		if f.NArg() != 0 || cfg.budget < 1 || cfg.budget > runtime.NumCPU() || cfg.limit < 1 || cfg.period < 10*time.Millisecond || cfg.period > time.Second || cfg.idle < 0 {
+			return fail(2, "invalid pool settings (sample range 10ms to 1s)")
+		}
+		path, err := endpoint()
+		if err != nil {
+			return fail(1, err)
+		}
+		if err := serve(path, cfg); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "run":
+		s := &r.Spec
+		f.StringVar(&s.Label, "l", "", "project:job")
+		f.IntVar(&s.Count, "n", 1, "number of tasks")
+		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this job (zero for no limit)")
+		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
+		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
+		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
+		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
+		if code := parse(f, args[1:]); code >= 0 {
+			return code
+		}
+		r.Args = f.Args()
+		if len(r.Args) == 0 {
+			return fail(2, "expected a command")
+		}
+		var err error
+		r.Dir, err = os.Getwd()
+		if err != nil {
+			return fail(1, err)
+		}
+		if s.Label == "" {
+			s.Label = projectName(r.Dir) + ":" + filepath.Base(r.Args[0])
+		}
+		s.Project, _, _ = strings.Cut(s.Label, ":")
+		if err = validate(r); err != nil {
+			return fail(2, err)
+		}
+		r.Path, err = exec.LookPath(r.Args[0])
+		if err != nil {
+			return fail(127, err)
+		}
+		r.Path, err = filepath.Abs(r.Path)
+		if err != nil {
+			return fail(1, err)
+		}
+		r.Env = os.Environ()
+		if os.Getenv("RIPSAW_ACTIVE") == "1" {
+			return nested(r)
+		}
+	case "status":
+		f.BoolVar(&asJSON, "json", false, "print machine-readable status")
+		if code := parse(f, args[1:]); code >= 0 {
+			return code
+		}
+		if f.NArg() != 0 {
+			return fail(2, "unexpected arguments")
+		}
+	case "stop":
+		if len(args) != 1 {
+			return fail(2, "usage: ripsaw stop")
+		}
+	case "cancel":
+		if len(args) != 2 {
+			return fail(2, "usage: ripsaw cancel ID")
+		}
+		r.ID, _ = strconv.Atoi(args[1])
+		if r.ID <= 0 {
+			return fail(2, "expected a positive job ID")
+		}
+	default:
+		return fail(2, usage)
+	}
+	path, err := endpoint()
+	if err != nil {
+		return fail(1, err)
+	}
+	c, err := connect(path, r.Op == "run")
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			return fail(1, "no running pool")
+		}
+		return fail(1, err)
+	}
+	defer c.Close()
+	return call(c, r, asJSON)
+}
+
+func validate(r request) error {
+	j := r.Spec
+	if j.Count < 1 || j.Max < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
+		return errors.New("invalid count, limit, retries, weight or timeout")
+	}
+	project, name, ok := strings.Cut(j.Label, ":")
+	if !ok || project == "" || name == "" || project != j.Project || len(j.Label) > 256 || strings.IndexFunc(j.Label, unicode.IsControl) >= 0 {
+		return errors.New("expected a project:job label")
+	}
+	return nil
+}
+
+func projectName(dir string) string {
+	for d := dir; d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			return filepath.Base(d)
+		}
+	}
+	if dir == "/" {
+		return "root"
+	}
+	return filepath.Base(dir)
+}
+
+func call(c *net.UnixConn, r request, asJSON bool) int {
+	start := time.Now()
+	if err := send(c, r); err != nil {
+		return fail(1, err)
+	}
+	dec := json.NewDecoder(c)
+	for {
+		var msg reply
+		if err := dec.Decode(&msg); err != nil {
+			return fail(1, fmt.Errorf("lost pool: %w", err))
+		}
+		if j := msg.Update; j != nil {
+			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %.1f tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, float64(j.Done+j.Failed)/time.Since(start).Seconds())
+			if msg.More {
+				continue
+			}
+		}
+		if r.Progress {
+			fmt.Fprintln(os.Stderr)
+		}
+		if msg.Error != "" {
+			return fail(msg.Code, msg.Error)
+		}
+		if v := msg.Status; v != nil {
+			if asJSON {
+				if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
+					return fail(1, err)
+				}
+			} else {
+				v.write(os.Stdout)
+			}
+		}
+		return msg.Code
+	}
+}
+
+// A nested wrapper keeps the existing session. Waiting on a second queue
+// while holding the last live slot would deadlock.
+func nested(r request) int {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 {
+		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
+	}
+	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {
+		return fail(126, err)
+	}
+	return 0
+}

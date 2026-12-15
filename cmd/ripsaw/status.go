@@ -1,0 +1,94 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"text/tabwriter"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
+)
+
+type jobView struct {
+	ID      int    `json:"id"`
+	Label   string `json:"label"`
+	Weight  int    `json:"weight"`
+	Total   int    `json:"total"`
+	Waiting int    `json:"waiting"`
+	Running int    `json:"running"`
+	Done    int    `json:"done"`
+	Failed  int    `json:"failed"`
+	Held    string `json:"held,omitempty"`
+}
+type taskView struct {
+	Job     int     `json:"job"`
+	Index   int     `json:"index"`
+	Try     int     `json:"try"`
+	PID     int     `json:"pid"`
+	Seconds float64 `json:"seconds"`
+	CPU     float64 `json:"cpus"`
+	Pending bool    `json:"pending"`
+}
+type snapshot struct {
+	Budget   int        `json:"budget"`
+	Balance  float64    `json:"balance"`
+	Limit    int        `json:"max_live"`
+	Interval int64      `json:"sample_ms"`
+	Pressure bool       `json:"memory_pressure"`
+	Warning  string     `json:"warning,omitempty"`
+	Jobs     []jobView  `json:"jobs"`
+	Tasks    []taskView `json:"tasks"`
+}
+
+func view(j *pool.Job) jobView {
+	return jobView{j.ID, j.Label, j.Weight, j.Count, j.Waiting(), j.Running, j.Done, j.Failed, j.Blocked()}
+}
+
+func (s *server) status() *snapshot {
+	p := s.pool
+	v := &snapshot{Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive, Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning, Jobs: []jobView{}, Tasks: []taskView{}}
+	for _, j := range p.Jobs {
+		row := view(j)
+		if row.Waiting > 0 && row.Held == "" {
+			row.Held = p.Blocked()
+		}
+		v.Jobs = append(v.Jobs, row)
+	}
+	for t, r := range s.procs {
+		v.Tasks = append(v.Tasks, taskView{t.Job.ID, t.Index, t.Try, r.pid, time.Since(t.Started).Seconds(), t.Rate, t.Pending})
+	}
+	sort.Slice(v.Tasks, func(i, j int) bool { return v.Tasks[i].PID < v.Tasks[j].PID })
+	return v
+}
+
+func (v *snapshot) write(w io.Writer) {
+	fmt.Fprintf(w, "CPU balance %+.2f of %d   •   %d/%d tasks live   •   %d ms sample\n", v.Balance, v.Budget, len(v.Tasks), v.Limit, v.Interval)
+	if v.Pressure {
+		fmt.Fprintln(w, "Memory pressure limits new starts.")
+	}
+	if v.Warning != "" {
+		fmt.Fprintln(w, v.Warning)
+	}
+	if len(v.Jobs) == 0 {
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(tw, "ID\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
+	for _, j := range v.Jobs {
+		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
+	}
+	tw.Flush()
+	if len(v.Tasks) == 0 {
+		return
+	}
+	fmt.Fprintln(tw, "JOB\tTASK\tTRY\tPID\tAGE\tLATEST CPU")
+	for _, t := range v.Tasks {
+		reading := fmt.Sprintf("%.2f", t.CPU)
+		if t.Pending {
+			reading = "starting (1)"
+		}
+		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%.1fs\t%s\n", t.Job, t.Index, t.Try, t.PID, t.Seconds, reading)
+	}
+	tw.Flush()
+}

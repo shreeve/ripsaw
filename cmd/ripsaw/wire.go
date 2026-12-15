@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
+)
+
+// The socket lives in a private directory. Commands, environment, cwd and stdio
+// travel once per batch. No shell command line, spool files or persisted secrets.
+type request struct {
+	Op        string
+	ID        int
+	Spec      pool.Spec
+	Path, Dir string
+	Args, Env []string
+	Timeout   time.Duration
+	Progress  bool
+}
+type reply struct {
+	More   bool      `json:"more,omitempty"`
+	Error  string    `json:"error,omitempty"`
+	Code   int       `json:"code,omitempty"`
+	Status *snapshot `json:"status,omitempty"`
+	Update *jobView  `json:"progress,omitempty"`
+}
+
+func endpoint() (string, error) {
+	dir := os.Getenv("RIPSAW_HOME")
+	if dir == "" {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(base, "ripsaw")
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() || st.Mode().Perm()&0077 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", fmt.Errorf("%s must be a private directory owned by you (0700)", dir)
+	}
+	path := filepath.Join(dir, "pool.sock")
+	if len(path) >= len(syscall.RawSockaddrUnix{}.Path) {
+		return "", errors.New("socket path too long, use a shorter RIPSAW_HOME")
+	}
+	return path, nil
+}
+
+func listen(path string) (*net.UnixListener, *os.File, error) {
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, nil, fmt.Errorf("pool already running or lock unavailable: %w", err)
+	}
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSocket != 0 {
+		os.Remove(path)
+	}
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		lock.Close()
+		return nil, nil, err
+	}
+	return l, lock, nil
+}
+
+func connect(path string, auto bool) (*net.UnixConn, error) {
+	dial := func() (*net.UnixConn, error) {
+		return net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	}
+	conn, err := dial()
+	if err == nil || !auto || (!errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED)) {
+		return conn, err
+	}
+	if err = startBackground(path); err != nil {
+		return nil, err
+	}
+	until := time.Now().Add(4 * time.Second)
+	for time.Now().Before(until) {
+		time.Sleep(10 * time.Millisecond)
+		if conn, err = dial(); err == nil {
+			return conn, nil
+		}
+	}
+	return nil, fmt.Errorf("pool did not start, try ripsaw serve: %w", err)
+}
+
+const protocol = 1
+
+func send(c *net.UnixConn, r request) error {
+	var rights []byte
+	if r.Op == "run" {
+		rights = syscall.UnixRights(0, 1, 2)
+	}
+	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
+		return err
+	}
+	return json.NewEncoder(c).Encode(r)
+}
+
+type client struct {
+	request
+	conn  *net.UnixConn
+	files []*os.File
+	out   chan reply
+}
+
+func (c *client) closeFiles() {
+	for _, f := range c.files {
+		f.Close()
+	}
+	c.files = nil
+}
+
+func (c *client) receive() error {
+	conn := c.conn
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer conn.SetReadDeadline(time.Time{})
+	var head [1]byte
+	buf := make([]byte, syscall.CmsgSpace(3*4))
+	n, oob, flags, _, err := conn.ReadMsgUnix(head[:], buf)
+	if err != nil {
+		return err
+	}
+	msgs, err := syscall.ParseSocketControlMessage(buf[:oob])
+	if err != nil {
+		return err
+	}
+	for i := range msgs {
+		fds, err := syscall.ParseUnixRights(&msgs[i])
+		if err != nil {
+			return err
+		}
+		for _, fd := range fds {
+			c.files = append(c.files, os.NewFile(uintptr(fd), "client stdio"))
+		}
+	}
+	if n != 1 || head[0] != protocol || flags&syscall.MSG_CTRUNC != 0 {
+		return errors.New("incompatible protocol or truncated stdio")
+	}
+	if err := json.NewDecoder(io.LimitReader(conn, 16<<20)).Decode(&c.request); err != nil {
+		return err
+	}
+	if c.Op == "run" {
+		if len(c.files) != 3 || len(c.Args) == 0 || c.Path == "" || !filepath.IsAbs(c.Dir) {
+			return errors.New("invalid run request")
+		}
+		return validate(c.request)
+	}
+	if len(c.files) != 0 {
+		return errors.New("unexpected file descriptors")
+	}
+	return nil
+}
