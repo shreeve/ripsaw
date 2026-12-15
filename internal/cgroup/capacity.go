@@ -115,10 +115,12 @@ func (t Tree) capacity(n, parallel int, read func(string) ([]byte, error)) Capac
 		}
 		data, err := read(filepath.Join(d, "cpu.max"))
 		if err == nil {
-			q, ok := quota(string(data))
+			bw, ok := quota(string(data))
 			if !ok {
 				c.Incomplete = true
 			}
+			c.Automatic = QuotaBudget(c.Automatic, bw.us, bw.period)
+			q := bw.cpus()
 			if q > 0 && (c.Quota == 0 || q < c.Quota) {
 				c.Quota = q
 				c.QuotaSource = "cpu.max"
@@ -134,10 +136,7 @@ func (t Tree) capacity(n, parallel int, read func(string) ([]byte, error)) Capac
 		}
 	}
 	if c.Quota > 0 {
-		// Round up for admission only. Otherwise a 1.5 CPU pool could
-		// permanently strand half a CPU behind a single serial task.
 		if c.Quota <= float64(c.Automatic) {
-			c.Automatic = int(math.Ceil(c.Quota))
 			c.Source = c.QuotaSource
 		}
 		c.Quota = math.Round(c.Quota*1e6) / 1e6
@@ -145,23 +144,41 @@ func (t Tree) capacity(n, parallel int, read func(string) ([]byte, error)) Capac
 	return c
 }
 
-func quota(s string) (float64, bool) {
+// QuotaBudget uses exact whole-token arithmetic. A 1.5 CPU quota can run
+// more than one serial task. A zero quota here represents no finite limit.
+func QuotaBudget(slots int, us, period uint64) int {
+	if us == 0 || period == 0 {
+		return slots
+	}
+	return int(min(uint64(slots), (us-1)/period+1))
+}
+
+type bandwidth struct{ us, period uint64 }
+
+func (b bandwidth) cpus() float64 {
+	if b.us == 0 {
+		return 0
+	}
+	return float64(b.us) / float64(b.period)
+}
+
+func quota(s string) (bandwidth, bool) {
 	parts := strings.Fields(s)
 	if len(parts) != 2 {
-		return 0, false
+		return bandwidth{}, false
 	}
 	period, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil || period == 0 {
-		return 0, false
+		return bandwidth{}, false
 	}
 	if parts[0] == "max" {
-		return 0, true
+		return bandwidth{}, true
 	}
 	us, err := strconv.ParseUint(parts[0], 10, 64)
 	if err != nil || us == 0 {
-		return 0, false
+		return bandwidth{}, false
 	}
-	return float64(us) / float64(period), true
+	return bandwidth{us, period}, true
 }
 
 // Linux emits sorted, disjoint ranges such as "0-1,3,5-7".

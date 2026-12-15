@@ -117,7 +117,7 @@ func stats(dir string) *Stats {
 func readQuota(dir string) float64 {
 	raw, _ := read(dir, "cpu.max")
 	v, _ := quota(raw)
-	return math.Round(v*1e6) / 1e6
+	return math.Round(v.cpus()*1e6) / 1e6
 }
 
 func readUint(dir, name string) *uint64 {
