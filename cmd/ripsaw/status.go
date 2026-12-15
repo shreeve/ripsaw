@@ -74,7 +74,7 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
-		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory, Warning: s.warning,
+		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{},
 	}
 	if !s.memorySince.IsZero() {
@@ -90,8 +90,24 @@ func (s *server) status() *snapshot {
 		}
 		v.Jobs = append(v.Jobs, row)
 	}
+	var stale, fallback int
 	for t, r := range s.procs {
+		if t.Misses > 0 {
+			stale++
+		}
+		if t.Misses >= 3 {
+			fallback++
+		}
 		v.Tasks = append(v.Tasks, taskView{t.Job.ID, t.Index, t.Try, r.pid, time.Since(t.Started).Seconds(), t.Rate, t.Misses, t.Pending})
+	}
+	if stale > 0 {
+		v.Warning = fmt.Sprintf("Incomplete CPU readings for %d live task(s)", stale)
+		if s.scanErr != nil {
+			v.Warning += " (" + s.scanErr.Error() + ")"
+		}
+		if fallback > 0 {
+			v.Warning += fmt.Sprintf(", one-token fallback active for %d", fallback)
+		}
 	}
 	sort.Slice(v.Tasks, func(i, j int) bool { return v.Tasks[i].PID < v.Tasks[j].PID })
 	return v

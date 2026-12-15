@@ -128,9 +128,10 @@ func send(c *net.UnixConn, r request) error {
 
 type client struct {
 	request
-	conn  *net.UnixConn
-	files []*os.File
-	out   chan reply
+	conn               *net.UnixConn
+	files              []*os.File
+	out                chan reply
+	accepted, received time.Time // server-local trace only
 }
 
 func (c *client) closeFiles() {

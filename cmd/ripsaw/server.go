@@ -32,7 +32,7 @@ type server struct {
 	events      chan any
 	closed      chan struct{}
 	cfg         config
-	warning     string
+	scanErr     error
 	host        *meter.Host
 	memory      pressure.Reading
 	memorySince time.Time
@@ -82,14 +82,20 @@ func (s *server) post(event any) bool {
 	}
 }
 
-func (s *server) handle(conn *net.UnixConn) {
+func (s *server) handle(conn *net.UnixConn, trace bool) {
 	defer conn.Close()
 	c := &client{conn: conn, out: make(chan reply, 8)}
+	if trace {
+		c.accepted = time.Now()
+	}
 	defer c.closeFiles()
 	enc := json.NewEncoder(conn)
 	if err := c.receive(); err != nil {
 		enc.Encode(reply{Error: err.Error(), Code: 2})
 		return
+	}
+	if trace {
+		c.received = time.Now()
 	}
 	if !s.post(c) {
 		return
@@ -135,7 +141,7 @@ func servePool(path string, cfg config, readPressure func() pressure.Reading) er
 				return
 			}
 			wg.Add(1)
-			go func() { defer wg.Done(); s.handle(conn) }()
+			go func() { defer wg.Done(); s.handle(conn, cfg.trace) }()
 		}
 	}()
 	err = s.loop(readPressure)
@@ -232,7 +238,15 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 func (s *server) request(c *client) (stop bool) {
 	switch c.Op {
 	case "run":
+		var dequeued time.Time
+		if s.cfg.trace {
+			dequeued = time.Now()
+		}
 		j := s.pool.Add(c.Spec)
+		if s.cfg.trace {
+			fmt.Fprintf(os.Stderr, "%d recv job=%d received_ms=%d read_us=%d post_us=%d\n",
+				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
+		}
 		s.jobs[j] = &batch{client: c}
 		if s.pool.Solo() != nil {
 			s.notifySolo()
@@ -322,6 +336,10 @@ func (s *server) start(t *pool.Task) {
 		"RIPSAW_TRY="+strconv.Itoa(t.Try),
 		"RIPSAW_JOB="+strconv.Itoa(t.Job.ID),
 		"RIPSAW_ACTIVE=1")
+	var launching time.Time
+	if s.cfg.trace {
+		launching = time.Now()
+	}
 	if err := cmd.Start(); err != nil {
 		b.result = reply{Error: err.Error(), Code: 126}
 		s.pool.Cancel(t.Job)
@@ -335,7 +353,9 @@ func (s *server) start(t *pool.Task) {
 	if c.Timeout > 0 {
 		r.timer = time.AfterFunc(c.Timeout, func() { s.post(deadline{t, false}) })
 	}
-	s.record("start", t, 0)
+	if s.cfg.trace {
+		s.record("start", t, 0, fmt.Sprintf(" launch_us=%d", time.Since(launching).Microseconds()))
+	}
 	go func() {
 		cmd.Wait()
 		// A background child in the same process group must not outlive the task.
@@ -416,18 +436,22 @@ func (s *server) sample() {
 	}
 	now := time.Now()
 	reading, err := meter.Read(ids)
-	s.warning = ""
-	if err != nil {
-		s.warning = err.Error()
-		s.pool.Sample(now, nil)
-		return
-	}
+	s.scanErr = err
 	totals := make(map[*pool.Task]time.Duration, len(ids))
 	for t, r := range s.procs {
-		if cpu, ok := reading.CPU[r.pid]; ok && cpu >= t.CPU {
+		if cpu, ok := reading.CPU[r.pid]; err == nil && ok && cpu >= t.CPU {
 			totals[t] = cpu
-		} else {
-			s.warning = "incomplete CPU reading, one-token fallback after three misses"
+		} else if s.cfg.trace {
+			reason := "missing"
+			if err != nil {
+				reason = "scan"
+			} else if ok {
+				reason = "decrease"
+			}
+			s.record("miss", t, 0, fmt.Sprintf(" misses=%d reason=%s", t.Misses+1, reason))
+			if t.Misses+1 == 3 {
+				s.record("fallback", t, 0)
+			}
 		}
 	}
 	s.pool.Sample(now, totals)
@@ -440,7 +464,7 @@ func (s *server) sample() {
 	}
 }
 
-func (s *server) record(event string, t *pool.Task, code int) {
+func (s *server) record(event string, t *pool.Task, code int, details ...string) {
 	if !s.cfg.trace {
 		return
 	}
@@ -448,5 +472,5 @@ func (s *server) record(event string, t *pool.Task, code int) {
 	if t != nil {
 		id, index, attempt = t.Job.ID, t.Index, t.Try
 	}
-	fmt.Fprintf(os.Stderr, "%d %s job=%d index=%d try=%d code=%d balance=%s live=%d\n", time.Now().UnixMilli(), event, id, index, attempt, code, number(balanceValue(s.pool.Free())), len(s.procs))
+	fmt.Fprintf(os.Stderr, "%d %s job=%d index=%d try=%d code=%d balance=%s live=%d%s\n", time.Now().UnixMilli(), event, id, index, attempt, code, number(balanceValue(s.pool.Free())), len(s.procs), strings.Join(details, ""))
 }
