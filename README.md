@@ -42,6 +42,26 @@ bin/ripsaw status --json
 
 Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `bin/ripsaw serve --trace` when no pool is running.
 
+## Give a benchmark the pool
+
+Ordinary jobs start as soon as capacity permits. For measurements that need a quiet pool, request a solo run explicitly.
+
+```sh
+bin/ripsaw run --solo -l perf:timing -- go test -run '^$' -bench . ./...
+```
+
+A solo request **pauses new starts for other jobs**. Running tasks finish naturally, even if they're asleep. Once they have all exited, the solo job gets the pool through its last attempt. A solo batch can use several CPUs. Add `--max 1` to run its tasks one at a time.
+
+The requester and callers waiting behind it get notices on stderr, even without `--progress`. The command's stdout stays clean. `status` names the job holding the pool and shows whether it is draining or active.
+
+```text
+ripsaw: SOLO job 7 (perf:timing) draining. New starts paused until 2 running tasks finish.
+ripsaw: SOLO job 7 (perf:timing) active. Only this job may start tasks.
+ripsaw: SOLO job 7 (perf:timing) ended. Normal scheduling resumed.
+```
+
+Solo requests run in arrival order. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
+
 ## How it works
 
 One process makes every admission decision. One batch is one request with a cursor. A batch of 20,000 tasks has no need for 20,000 processes, goroutines or queue files. Each launched task gets its own process session. Ripsaw measures its CPU seconds per wall second, including descendants in that session.
@@ -58,6 +78,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | Command | Effect |
 | --- | --- |
 | `run -l project:job -n N -- command` | Run N tasks, numbered 1 through N. Defaults to one task and a label based on the project directory and command. |
+| `run --solo` | Wait for current tasks to finish, then run this job alone in the pool. |
 | `run --max N` | Limit live tasks in this job. No CPUs are set aside. |
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |

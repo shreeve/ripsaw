@@ -19,7 +19,7 @@ import (
 
 const usage = `Ripsaw • run jobs against a shared CPU budget
 
-  ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--progress] -- command [args...]
+  ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--solo] [--progress] -- command [args...]
   ripsaw status [--json]
   ripsaw cancel ID
   ripsaw set [--cpus n] [--max n] [--sample 100ms] [--idle 1m] [--json]
@@ -80,6 +80,7 @@ func cli(args []string) int {
 		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
 		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
 		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
+		f.BoolVar(&s.Solo, "solo", false, "wait for running tasks to finish, then give this job the pool")
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
@@ -185,6 +186,15 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		if err := dec.Decode(&msg); err != nil {
 			return fail(1, fmt.Errorf("lost pool: %w", err))
 		}
+		if msg.Notice != "" {
+			if r.Progress {
+				fmt.Fprintln(os.Stderr)
+			}
+			fmt.Fprintln(os.Stderr, "ripsaw:", msg.Notice)
+			if msg.More {
+				continue
+			}
+		}
 		if j := msg.Update; j != nil {
 			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %s tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
 			if msg.More {
@@ -195,6 +205,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if r.Spec.Solo && msg.Code == 2 {
+				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
+			}
 			return fail(msg.Code, msg.Error)
 		}
 		if v := msg.Status; v != nil {
@@ -213,6 +226,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 // A nested wrapper keeps the existing session. Waiting on a second queue
 // while holding the last live slot would deadlock.
 func nested(r request) int {
+	if r.Spec.Solo {
+		return fail(2, "request --solo on the outermost run")
+	}
 	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}

@@ -25,8 +25,10 @@ type request struct {
 	Args, Env []string
 	Timeout   time.Duration
 	Progress  bool
+	Notices   bool // understands intermediate notices without progress updates
 }
 type reply struct {
+	Notice string    `json:"notice,omitempty"`
 	More   bool      `json:"more,omitempty"`
 	Error  string    `json:"error,omitempty"`
 	Code   int       `json:"code,omitempty"`
@@ -111,6 +113,12 @@ func send(c *net.UnixConn, r request) error {
 	var rights []byte
 	if r.Op == "run" {
 		rights = syscall.UnixRights(0, 1, 2)
+		r.Notices = true
+		// Older pools must reject this request, never silently run a
+		// timing-sensitive command with other jobs.
+		if r.Spec.Solo {
+			r.Op = "solo"
+		}
 	}
 	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
 		return err
@@ -160,6 +168,9 @@ func (c *client) receive() error {
 	}
 	if err := json.NewDecoder(io.LimitReader(conn, 16<<20)).Decode(&c.request); err != nil {
 		return err
+	}
+	if c.Op == "solo" {
+		c.Op, c.Spec.Solo = "run", true
 	}
 	if c.Op == "run" {
 		if len(c.files) != 3 || len(c.Args) == 0 || c.Path == "" || !filepath.IsAbs(c.Dir) {

@@ -14,6 +14,7 @@ import (
 )
 
 type jobView struct {
+	Solo    bool   `json:"solo,omitempty"`
 	ID      int    `json:"id"`
 	Label   string `json:"label"`
 	Weight  int    `json:"weight"`
@@ -35,6 +36,7 @@ type taskView struct {
 	Pending bool    `json:"pending"`
 }
 type snapshot struct {
+	Solo      *soloView   `json:"solo,omitempty"`
 	PID       int         `json:"pid"`
 	Automatic bool        `json:"automatic"`
 	Idle      string      `json:"idle"`
@@ -50,7 +52,7 @@ type snapshot struct {
 }
 
 func view(j *pool.Job) jobView {
-	return jobView{j.ID, j.Label, j.Weight, j.Count, j.Waiting(), j.Running, j.Done, j.Failed, j.Blocked()}
+	return jobView{j.Solo, j.ID, j.Label, j.Weight, j.Count, j.Waiting(), j.Running, j.Done, j.Failed, j.Blocked()}
 }
 
 func durationText(d time.Duration) string {
@@ -67,17 +69,17 @@ func durationText(d time.Duration) string {
 func (s *server) status() *snapshot {
 	p := s.pool
 	v := &snapshot{
-		PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
 		Interval: p.Period.Milliseconds(), Pressure: p.Pressure, Warning: s.warning,
 		Jobs: []jobView{}, Tasks: []taskView{},
 	}
 	for _, j := range p.Jobs {
 		row := view(j)
-		if row.Waiting > 0 && row.Held == "" {
-			row.Held = p.Blocked()
+		if row.Waiting > 0 {
+			row.Held = p.JobBlocked(j)
 			if row.Held == "" {
-				row.Held = p.JobBlocked(j)
+				row.Held = p.Blocked()
 			}
 		}
 		v.Jobs = append(v.Jobs, row)
@@ -100,6 +102,9 @@ func (v *snapshot) write(w io.Writer) {
 		idle = "never"
 	}
 	fmt.Fprintf(w, "Pool PID %d   •   %s live limit   •   idle exit %s\n", v.PID, mode, idle)
+	if v.Solo != nil {
+		fmt.Fprintln(w, v.Solo.message())
+	}
 	if h := v.Host; h != nil {
 		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
@@ -115,6 +120,9 @@ func (v *snapshot) write(w io.Writer) {
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(tw, "ID\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
 	for _, j := range v.Jobs {
+		if j.Solo {
+			j.Label += " [SOLO]"
+		}
 		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
 	}
 	tw.Flush()

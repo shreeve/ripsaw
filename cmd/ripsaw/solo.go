@@ -1,0 +1,69 @@
+package main
+
+import "fmt"
+
+type soloView struct {
+	ID       int    `json:"id"`
+	Label    string `json:"label"`
+	State    string `json:"state"`
+	Draining int    `json:"draining,omitempty"`
+}
+
+func (s *server) soloStatus() *soloView {
+	j := s.pool.Solo()
+	if j == nil {
+		return nil
+	}
+	v := &soloView{ID: j.ID, Label: j.Label, State: "active", Draining: len(s.pool.Live) - j.Running}
+	if j.Cancelled {
+		v.State = "ending"
+	} else if v.Draining > 0 {
+		v.State = "draining"
+	}
+	return v
+}
+
+func (v *soloView) title() string { return fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label) }
+
+func (v *soloView) message() string {
+	switch v.State {
+	case "draining":
+		if v.Draining == 1 {
+			return v.title() + " draining. New starts paused until the last running task finishes."
+		}
+		return fmt.Sprintf("%s draining. New starts paused until %d running tasks finish.", v.title(), v.Draining)
+	case "ending":
+		return v.title() + " ending. Waiting for its tasks to exit."
+	default:
+		return v.title() + " active. Only this job may start tasks."
+	}
+}
+
+// Notify the requesting client and everyone whose next start is held, even
+// without --progress. Keep one slot free for the final reply. A slow reader
+// must never stall the dispatch loop.
+func (s *server) notifySolo() {
+	next := s.soloStatus()
+	for j, b := range s.jobs {
+		if !b.client.Notices || j.Complete() || j.Cancelled || len(b.client.out) >= cap(b.client.out)-1 {
+			continue
+		}
+		prev := b.solo
+		var notice string
+		switch {
+		case next == nil:
+			if prev == nil {
+				continue
+			}
+			notice = prev.title() + " ended. Normal scheduling resumed."
+		case prev != nil && prev.ID == next.ID && prev.State == next.State:
+			continue
+		case next.ID != j.ID && j.Waiting() == 0:
+			continue
+		default:
+			notice = next.message()
+		}
+		b.solo = next
+		b.client.out <- reply{More: true, Notice: notice}
+	}
+}

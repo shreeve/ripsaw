@@ -35,6 +35,7 @@ type server struct {
 	host    *meter.Host
 }
 type batch struct {
+	solo   *soloView
 	client *client
 	result reply
 }
@@ -80,7 +81,7 @@ func (s *server) post(event any) bool {
 
 func (s *server) handle(conn *net.UnixConn) {
 	defer conn.Close()
-	c := &client{conn: conn, out: make(chan reply, 2)}
+	c := &client{conn: conn, out: make(chan reply, 8)}
 	defer c.closeFiles()
 	enc := json.NewEncoder(conn)
 	if err := c.receive(); err != nil {
@@ -217,6 +218,9 @@ func (s *server) request(c *client) (stop bool) {
 	case "run":
 		j := s.pool.Add(c.Spec)
 		s.jobs[j] = &batch{client: c}
+		if s.pool.Solo() != nil {
+			s.notifySolo()
+		}
 	case "status":
 		c.finish(reply{Status: s.status()})
 	case "set":
@@ -360,11 +364,17 @@ func (s *server) finished(e exit) {
 }
 
 func (s *server) complete(j *pool.Job) {
+	if j.Solo || s.pool.Solo() != nil {
+		s.notifySolo()
+	}
 	if !j.Complete() {
 		return
 	}
 	b := s.jobs[j]
 	delete(s.jobs, j)
+	if b.solo != nil && b.solo.ID == j.ID {
+		b.result.Notice = b.solo.title() + " ended."
+	}
 	if b.client.Progress {
 		v := view(j)
 		b.result.Update = &v

@@ -5,6 +5,7 @@ package pool
 import (
 	"math"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type Spec struct {
 	Max     int // concurrent attempts in this job, zero means no job limit
 	Retries int
 	Weight  int
+	Solo    bool // only this job may start once existing tasks have drained
 }
 
 type Job struct {
@@ -61,6 +63,7 @@ type Pool struct {
 	Live            map[*Task]struct{}
 	Pressure        bool
 	projects        map[string]*project
+	solo            *Job
 	nextID          int
 	lastSample      time.Time
 }
@@ -105,8 +108,15 @@ func (p *Pool) Add(s Spec) *Job {
 	p.nextID++
 	j := &Job{ID: p.nextID, Spec: s, project: pr}
 	p.Jobs = append(p.Jobs, j)
+	if j.Solo && p.solo == nil {
+		p.solo = j
+	}
 	return j
 }
+
+// Solo is the oldest outstanding solo request. It keeps its place until
+// its last attempt exits, including when cancellation is still in progress.
+func (p *Pool) Solo() *Job { return p.solo }
 
 func (j *Job) Waiting() int {
 	if j.Cancelled {
@@ -184,6 +194,14 @@ func (j *Job) Blocked() string {
 // the candidate job. A single sleeping batch cannot fill the extra places.
 // Re-evaluate on each start. No persistent assignments survive a wake-up.
 func (p *Pool) JobBlocked(j *Job) string {
+	if owner := p.solo; owner != nil {
+		switch {
+		case j != owner:
+			return "solo job " + strconv.Itoa(owner.ID)
+		case len(p.Live) != j.Running:
+			return "draining other tasks"
+		}
+	}
 	if why := j.Blocked(); why != "" {
 		return why
 	}
@@ -216,6 +234,12 @@ func (p *Pool) JobBlocked(j *Job) string {
 // Within that project compare jobs. Provisional launches are charged a
 // period so a fast fill cannot give all of a wave to the first submission.
 func (p *Pool) pick() *Job {
+	if j := p.solo; j != nil {
+		if j.Waiting() > 0 && p.JobBlocked(j) == "" {
+			return j
+		}
+		return nil
+	}
 	var best *Job
 	for _, j := range p.Jobs {
 		if j.Waiting() == 0 || p.JobBlocked(j) != "" {
@@ -358,6 +382,15 @@ func (p *Pool) remove(j *Job) {
 		return
 	}
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
+	if p.solo == j {
+		p.solo = nil
+		for _, other := range p.Jobs {
+			if other.Solo {
+				p.solo = other
+				break
+			}
+		}
+	}
 	j.project.refs--
 	// Retain service between submissions while competitors are queued.
 	if len(p.Jobs) == 0 {
