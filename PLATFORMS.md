@@ -84,4 +84,9 @@ On a delegated pool, `resources` describes the worker subtree and `tasks[].resou
 - `cpu_pressure`, `memory_pressure` and `io_pressure` report [PSI](https://docs.kernel.org/accounting/psi.html) stall time for at least one task. `some_avg10_pct` is the kernel's 10-second average and `some_total_us` is cumulative. These percentages cannot be converted to thread counts.
 - `memory_bytes`, `memory_high_bytes` and `memory_events` expose current use, a finite high threshold and events such as reclaim and OOM kills when available. The top-level `memory_pressure` boolean describes the separate [admission guard](DESIGN.md#memory-pressure).
 
-Optional counters may be missing when a controller is unavailable or an attempt finishes during inspection. Use `serve --trace` for a timeline. Each `recv` identifies the job and reports when the request finished decoding (`received_ms`), decoding time (`read_us`) and delay entering the event loop (`post_us`). `start` includes `launch_us`. `miss` reports the consecutive count and reason. `fallback` marks entry into estimated charging. Match `start` and `exit` by job, index and try. Trace events use Unix milliseconds and omit command arguments and environment values.
+Optional counters may be missing when a controller is unavailable or an attempt finishes during inspection. Use `serve --trace` for a timeline. Trace events use Unix milliseconds and omit command arguments and environment values.
+
+- `recv` identifies the job and reports when the request finished decoding (`received_ms`), decoding time (`read_us`) and delay entering the event loop (`post_us`).
+- `start` includes `launch_us`. Match it to `exit` by job, index and try.
+- `miss` reports the consecutive count and reason. `fallback` marks entry into estimated charging.
+- `exit` separates measured CPU (`cpu_us`) from fairness service with a one-millisecond minimum (`service_us`). `drain_us` measures cleanup after the root exits and `exit_post_us` measures the delay returning the event to the loop.

@@ -30,13 +30,38 @@ func TestTraceRequestTiming(t *testing.T) {
 	if err := srv.Wait(); err != nil {
 		t.Fatal(err, trace.String())
 	}
-	for _, want := range []string{" recv job=1 received_ms=", " read_us=", " post_us=", " start job=1 ", " launch_us=", " exit job=1 "} {
+	for _, want := range []string{" recv job=1 received_ms=", " read_us=", " post_us=", " start job=1 ", " launch_us=", " exit job=1 ", " cpu_us=", " service_us=", " drain_us=", " exit_post_us="} {
 		if !strings.Contains(trace.String(), want) {
 			t.Errorf("missing %q in %s", want, trace.String())
 		}
 	}
 	if strings.Contains(trace.String(), "private-") {
 		t.Fatal("trace exposed command or label")
+	}
+}
+
+func TestExitTraceDistinguishesCPUAndService(t *testing.T) {
+	p := pool.New(1, 0, time.Second)
+	j := p.Add(pool.Spec{Count: 1})
+	now := time.Now()
+	task := p.Next(now)
+	s := server{
+		cfg: config{trace: true}, pool: p,
+		jobs:  map[*pool.Job]*batch{j: {client: &client{out: make(chan reply, 1)}}},
+		procs: map[*pool.Task]*process{task: {}},
+	}
+	file, err := os.CreateTemp(t.TempDir(), "trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	os.Stderr = file
+	s.finished(exit{task: task, cpu: 321 * time.Microsecond, waited: now, posted: now})
+	out, err := os.ReadFile(file.Name())
+	if err != nil || !bytes.Contains(out, []byte(" cpu_us=321 service_us=1000 ")) {
+		t.Fatal(string(out), err)
 	}
 }
 

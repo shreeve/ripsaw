@@ -61,10 +61,11 @@ type process struct {
 	stopped int
 }
 type exit struct {
-	task    *pool.Task
-	code    int
-	cpu     time.Duration
-	cleanup error
+	task           *pool.Task
+	code           int
+	cpu            time.Duration
+	cleanup        error
+	waited, posted time.Time
 }
 type gone struct{ c *client }
 type deadline struct {
@@ -392,6 +393,9 @@ func (s *server) start(t *pool.Task) {
 	go func() {
 		cmd.Wait()
 		e := exit{task: t, code: 125}
+		if !launching.IsZero() {
+			e.waited = time.Now()
+		}
 		if group != nil {
 			e.cleanup = group.Drain()
 		} else {
@@ -405,11 +409,18 @@ func (s *server) start(t *pool.Task) {
 				e.code = 128 + int(status.Signal())
 			}
 		}
+		if !launching.IsZero() {
+			e.posted = time.Now()
+		}
 		s.post(e)
 	}()
 }
 
 func (s *server) finished(e exit) {
+	var postDelay time.Duration
+	if s.cfg.trace {
+		postDelay = time.Since(e.posted)
+	}
 	t := e.task
 	r := s.procs[t]
 	if r == nil {
@@ -435,9 +446,13 @@ func (s *server) finished(e exit) {
 		}
 	}
 	delete(s.procs, t)
+	measured := max(t.CPU, e.cpu)
 	s.pool.Finish(t, e.code, e.cpu)
 	if s.cfg.trace {
-		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d", max(t.CPU, e.cpu).Microseconds()))
+		// Finish applies a service floor to sub-millisecond commands. Keep
+		// that fairness charge separate from actual CPU in the trace.
+		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d service_us=%d drain_us=%d exit_post_us=%d",
+			measured.Microseconds(), t.CPU.Microseconds(), e.posted.Sub(e.waited).Microseconds(), postDelay.Microseconds()))
 	}
 	if !j.Cancelled && e.code != 0 && t.Try > j.Retries {
 		b.result.Code = 1
