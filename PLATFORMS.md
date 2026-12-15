@@ -1,0 +1,87 @@
+# Running Ripsaw on Linux and macOS
+
+Start with `ripsaw run -- command` on either OS. No thread counts, CPU estimates or memory predictions are required. Use `ripsaw status --json` to see how the **running pool** accounts for workers. Rebuilding the client leaves an existing pool on its original version.
+
+| | macOS | Linux session | Linux delegated |
+| --- | --- | --- | --- |
+| `accounting` | `session` | `session` | `cgroup-v2` |
+| CPU charged | Native process and reaped-child time | Process and reaped-child time from `/proc` | Attempt subtree's `cpu.stat` |
+| Estimated time waiting for CPU | `ri_runnable_time` minus running time | Thread `schedstat` when available | Thread `schedstat` and separate group pressure |
+| Project weight | Next eligible start | Next eligible start | Next eligible start and kernel scheduling between running projects |
+| Leftover processes on exit | Original process group | Original process group | Entire attempt subtree, including new sessions |
+| Memory safety signal | Native memory pressure | Host memory stalls | Host memory stalls, plus group diagnostics |
+
+## Read the numbers
+
+- `budget` is the pool's soft CPU target. `balance` is available launch capacity. A reading of 0.99 means the pool has just under one token left. A new command needs one full token.
+- `host` includes other programs. A host with no idle CPU can still show a positive pool balance. CPU time delivered to this pool may have fallen because other programs won the CPU.
+- `tasks[].cpus` is the latest charged CPU rate before the [two-window calculation](DESIGN.md#two-clocks). During launch or a meter failure check `pending` and `missed_samples` too. The third consecutive miss activates the one-token estimate. The warning clears when the affected tasks recover or exit.
+- `tasks[].demand` estimates average runnable threads and the subset waiting for CPU over `interval_ms`. A task getting two CPUs with eight runnable threads and six waiting is contending for CPU. A sleeper can have zeros in all three fields. Waiting threads cost no tokens.
+- `budget_automatic` tracks CPU sizing. The older `automatic` field tracks the live command ceiling. The two settings are independent.
+
+Take two snapshots about a second apart. On Linux the first status request for an attempt establishes a baseline for [thread scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html). The server reads these counters outside the admission loop and shares recent results across clients. Its minimum interval is 100 ms. The CPU rate and the demand estimate can cover different intervals. A missing estimate means there were no comparable readings.
+
+On macOS the meter reads `RUSAGE_INFO_V4`, with V1 as a CPU-only fallback. Apple's [runnable timer](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/thread.h#L648) includes running time. Ripsaw compares a process's own running and runnable time over the same accepted interval. Only the CPU bill includes reaped children. `core_classes` describes available hardware performance levels. One CPU-second counts equally across levels, even if the work completed differs.
+
+These are interval estimates. Threads can start and exit between observations. Timer updates can land in adjacent windows, especially during short bursts. Use several readings to judge a trend. `partial: true` means only some identities could be compared. No estimate changes priority, suspends a task or blocks a launch.
+
+## Automatic sizing
+
+Linux checks affinity, effective CPU sets and finite `cpu.max` values up to the visible cgroup v2 mount. This works without delegation. A container can hide limits outside that mount. `capacity` reports the automatic target and its source, including the tightest visible `quota_cpus` when present. A quota of 1.5 CPUs permits a two-token soft budget, so a serial process can leave useful capacity for another. The kernel still enforces its own bandwidth limit.
+
+The pool refreshes its inputs roughly once a second. An explicit `set --cpus 2` fixes the soft budget even when the quota changes. Use `set --cpus auto` to resume automatic sizing. A lower budget can make the balance negative while existing workers continue.
+
+## Start a delegated Linux pool
+
+Ordinary shell invocations can use session accounting without setup. For kernel sharing, give a foreground server a dedicated [delegated cgroup v2 subtree](https://systemd.io/CGROUP_DELEGATION/). Ripsaw recognizes a manager leaf named `ripsaw-manager`. Its parent must be a writable, dedicated delegation below the visible mount root. Ripsaw never moves other processes into or out of that tree.
+
+For a private trial on a host with a user systemd manager supporting [DelegateSubgroup](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#DelegateSubgroup=) (systemd 254 or newer), run the following in one shell from a built checkout.
+
+```sh
+RS="$PWD/bin/ripsaw"
+export RIPSAW_HOME="$(mktemp -d /tmp/ripsaw.XXXXXXXX)"
+systemd-run --user --collect --unit="ripsaw-trial-$$" \
+  --setenv="RIPSAW_HOME=$RIPSAW_HOME" \
+  -p Delegate=yes -p DelegateSubgroup=ripsaw-manager \
+  "$RS" serve --cgroup required
+"$RS" status --json
+```
+
+Wait for `status` to show `"accounting":"cgroup-v2"` before running a job. If the unit fails, inspect the unit log. A plain `run` can automatically start a different server when the socket is absent. Use the same user and `RIPSAW_HOME` for every participant. Keep this trial separate from the shared pool.
+
+```sh
+"$RS" run -l demo:batch -n 8 -- sh -c 'echo "$RIPSAW_INDEX"'
+"$RS" status --json
+"$RS" stop
+unset RIPSAW_HOME
+```
+
+The [Linux cgroup v2 interfaces](https://docs.kernel.org/admin-guide/cgroup-v2.html) must expose the CPU controller, `cpu.stat`, `cgroup.events` and `cgroup.kill`. The server tries [atomic placement](https://man7.org/linux/man-pages/man2/clone.2.html) in a disposable group before accepting work. Hosts without the required controller, permissions or system calls use sessions in auto mode. `cgroup_fallback` gives the reason. Explicit kernel controls require a working backend and fail at startup if unavailable.
+
+## Linux pool controls
+
+These are **server startup options**. Leave them unset for ordinary runs.
+
+| Option | Effect |
+| --- | --- |
+| `serve --cgroup auto` | Use a dedicated delegation when available. This is the default. |
+| `serve --cgroup required` | Refuse to start if the delegation or placement check fails. |
+| `serve --cgroup off` | Use sessions even inside a delegation. Automatic quota detection stays active. |
+| `serve --cpu-max 1.5` | Set a shared worker bandwidth ceiling of 150,000 microseconds per 100,000 microseconds. Short bursts can use multiple cores. Throttling can add latency. |
+| `serve --memory-high 1073741824` | Request reclaim and throttling above 1 GiB across workers. The value is in bytes. Usage may exceed this threshold. |
+
+The manager stays outside the worker subtree. The kernel controls apply to all workers together. Neither resource limit is enabled by default. External quotas and service limits can still apply. Ripsaw does not set per-task CPU reservations, memory forecasts or hard memory limits.
+
+Each project gets a sibling cgroup with the project's `--weight` as `cpu.weight`. Each attempt gets a fresh child group. A build with weight three can use spare CPU while a project of weight one sleeps. Under sustained competition the kernel favors the heavier project. A project with no live work still needs a launch token. No weight guarantees a maximum wait.
+
+The command starts directly inside its group. On exit Ripsaw checks `cgroup.events`, kills remaining descendants, reads final CPU time and removes empty groups before releasing the attempt. Cancel and timeout first allow the original process group 500 ms to handle termination. A retry gets a new group. An attempt that cannot be placed fails visibly. A command is never silently retried outside a configured limit. Keep workers in the foreground. Cgroups here manage cooperating workloads under the same user account, without sandboxing them.
+
+## Inspect contention and failures
+
+On a delegated pool, `resources` describes the worker subtree and `tasks[].resources` describes one attempt. Compare counter deltas over the same interval.
+
+- `cpu_usage_us` is cumulative CPU time. `throttle` reports periods, throttled periods and cumulative throttled microseconds. `cpu_constraints` lists visible finite surrounding quotas. Their counters can include unrelated sibling processes.
+- `cpu_pressure`, `memory_pressure` and `io_pressure` report [PSI](https://docs.kernel.org/accounting/psi.html) stall time for at least one task. `some_avg10_pct` is the kernel's 10-second average and `some_total_us` is cumulative. These percentages cannot be converted to thread counts.
+- `memory_bytes`, `memory_high_bytes` and `memory_events` expose current use, a finite high threshold and events such as reclaim and OOM kills when available. The top-level `memory_pressure` boolean describes the separate [admission guard](DESIGN.md#memory-pressure).
+
+Optional counters may be missing when a controller is unavailable or an attempt finishes during inspection. Use `serve --trace` for a timeline. Each `recv` identifies the job and reports when the request finished decoding (`received_ms`), decoding time (`read_us`) and delay entering the event loop (`post_us`). `start` includes `launch_us`. `miss` reports the consecutive count and reason. `fallback` marks entry into estimated charging. Match `start` and `exit` by job, index and try. Trace events use Unix milliseconds and omit command arguments and environment values.

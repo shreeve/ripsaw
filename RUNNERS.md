@@ -1,7 +1,7 @@
 # Running jobs with Ripsaw
 
 **Give Ripsaw a foreground command and its working directory.** It watches the CPU
-used by the command, its threads and children in the same session. You can submit a
+used by the command and its family. You can submit a
 build without knowing how many compilers it will start.
 
 ## Quick start for agents
@@ -141,9 +141,9 @@ the next stage. Tasks may finish in any order.
 - Start `ripsaw run` in the desired directory with the intended environment.
   Keep the client connected until it returns. A disconnect cancels that job.
   Set any outer agent timeout long enough for queueing, execution and retries.
-- Keep the worker in the foreground and wait for its children. Daemonizing or
-  changing sessions can escape measurement. Background children in the original
-  process group may be killed when the worker exits.
+- Keep the worker in the foreground and wait for its children. Changing sessions
+  can escape session accounting. Ripsaw kills leftover processes in the original
+  process group or, with delegated Linux accounting, the attempt's entire cgroup.
 - Submit batches at the top level. Inside a task, a nested single `run` executes
   directly in the current session. Nested batches, retries, timeouts and solo
   requests are rejected.
@@ -159,7 +159,7 @@ the next stage. Tasks may finish in any order.
 | `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
 | `--progress` | Print finished, live and failed counts and throughput to stderr. |
-| `--weight 2` | Give the project twice the default weight in decisions about the next start. The first active job sets it until the project drains. Coordinate before changing it. |
+| `--weight 2` | Give the project twice the default weight for new starts. On delegated Linux pools it also affects running projects under contention. The first active job sets the weight until the project drains. Coordinate before changing it. |
 | `--solo` | For an explicitly requested quiet measurement. Announce it first. It pauses new starts for every other job in the pool. |
 
 Solo requests take turns in arrival order. All other live commands, even sleepers,
@@ -179,7 +179,7 @@ first run or after idle exit. Bare `"$RS"` starts or joins a pool and shows stat
 The background pool exits after one idle minute by default.
 
 A task borrows one CPU at launch. Every 100 ms by default, Ripsaw measures CPU
-time across each live task's session. It charges the larger of the two latest
+time across each live task's family. It charges the larger of the two latest
 aggregate readings. A sleeper can cost zero. A burst can drive `balance` negative.
 Running commands continue, and new starts need at least one free token. An exit
 releases the remaining charge immediately. This is a soft budget. Host activity
@@ -188,6 +188,17 @@ also includes unrelated programs.
 In JSON, match `jobs[].label` and `id`. Check `waiting`, `running`, `done`,
 `failed` and the optional `held` reason. Match `tasks[].job` to that ID for the
 index, attempt (`try`), PID, elapsed seconds, `cpus` and `pending` state.
+
+Check `accounting` for `session` or `cgroup-v2`. Both use the same commands.
+On Linux, `cgroup_fallback` explains why the pool is using sessions. Look at
+`capacity.quota_cpus` for a visible Linux quota and compare `host.idle` with
+`balance`. A full machine can still have spare pool tokens.
+
+If a live task shows low CPU use, take two snapshots a second apart. High
+`demand.waiting_threads` suggests contention. Low usage and little wait are
+consistent with sleeping or blocking on I/O. Missing or partial readings are
+inconclusive. These estimates never change a task's charge. The
+[platform guide](PLATFORMS.md) explains the counters and Linux throttling.
 
 | `held` | What allows progress |
 | --- | --- |
@@ -211,7 +222,8 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 - `0` means all tasks succeeded. A single task returns its program's exit code,
   `124` for timeout or `128 + signal`. A batch returns `1` if any input ultimately
   fails. Check stderr for client or connection failures too.
-- Common diagnostics include `2` for invalid usage, `126` for a launch failure
+- Common diagnostics include `2` for invalid usage, `125` for a supervision
+  or cgroup cleanup error, `126` for a launch failure
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
 - To cancel **your own** job, verify the current pool PID, job ID and label
   in a fresh snapshot. Then use `"$RS" cancel ID` with the numeric job ID.
@@ -231,12 +243,15 @@ These affect everyone sharing the socket. Leave them alone for an ordinary run.
 
 - `"$RS" set --cpus 4 --max 12` changes the shared budget and live limit.
   `set` starts a pool if needed and changes only supplied settings. Existing
-  tasks continue. `set --max 0` restores automatic concurrency.
+  tasks continue. `set --cpus auto` restores automatic CPU sizing.
+  `set --max 0` restores automatic concurrency.
 - `set --sample 100ms` sets the measurement interval (10–1000 whole milliseconds).
   `set --idle 0` disables idle exit. Add `--json` to a change to read back the
   result. Settings last only for this pool's lifetime.
 - `"$RS" serve --trace` starts a foreground pool for diagnostics when none is
   running. It stays up by default. `"$RS" stop` refuses while jobs remain.
+- Linux cgroup setup and kernel limits belong to the pool operator. Agents
+  should join the configured socket and leave those controls alone.
 
 See the [README](README.md) for examples and [DESIGN.md](DESIGN.md) for the
 full scheduling and recovery rules.

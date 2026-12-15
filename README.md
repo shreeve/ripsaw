@@ -6,6 +6,8 @@ Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, it
 
 **[Running jobs with Ripsaw](RUNNERS.md)** is a self-contained guide for agents and job runners. It includes a copyable task prompt, an isolated smoke test, batch examples and a guide to wait reasons.
 
+**[Linux and macOS](PLATFORMS.md)** covers CPU wait measurements, automatic container sizing and optional Linux cgroup v2 support for sharing CPU among running projects.
+
 ## Try it
 
 Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for the native CPU meter. No third-party Go modules.
@@ -35,6 +37,7 @@ The defaults follow measured CPU use. If you want to change a limit while work i
 
 ```sh
 bin/ripsaw set --cpus 4       # set the pool budget to four CPU equivalents
+bin/ripsaw set --cpus auto    # resume automatic sizing without restarting workers
 bin/ripsaw set --max 12       # allow at most twelve live commands across jobs
 bin/ripsaw set --max 0        # return to automatic concurrency
 bin/ripsaw status --json
@@ -66,14 +69,14 @@ Solo requests run in arrival order. A long-running task can delay a solo run, an
 
 ## How it works
 
-One process makes every admission decision. One batch is one request with a cursor. A batch of 20,000 tasks has no need for 20,000 processes, goroutines or queue files. Each launched task gets its own process session. Ripsaw measures its CPU seconds per wall second, including descendants in that session.
+One process makes every admission decision. One batch is one request with a cursor. A batch of 20,000 tasks has no need for 20,000 processes, goroutines or queue files. Each launched task gets its own process session. Ripsaw measures CPU seconds per wall second across the session or, on a delegated Linux pool, the attempt's entire cgroup.
 
 * **At launch** debit one token immediately. A batch starts with one attempt until the first measurement or completion. During a parallel phase its batch gets at most one more unmeasured launch at a time. Two quieter readings restore normal dispatch even while the parent stays alive.
 * **While running** read cumulative CPU time every 100 ms by default. Charge the larger aggregate from the two latest readings of live tasks. A rise counts immediately. A fall needs two readings. A sleeping command has no permanent one-token minimum.
 * **During a burst** the balance can go negative. On a ten-CPU host with a budget of eight, six CPUs of compiler work plus four busy tests leaves a balance of −2. Ripsaw holds new launches until at least one token is available. There is no historical debt to repay.
 * **On exit** remove that attempt from both readings and dispatch the next eligible task immediately. Short tasks can finish and refill multiple times between measurements.
 
-The project with the least recent CPU time per unit of weight goes first. Within that project the job with the least recent CPU time goes first. This affects the next start. The kernel still schedules work already running. [The admission rules](DESIGN.md) walk through the arithmetic, failure handling and tests.
+The project with the least recent CPU time per unit of weight goes first. Within that project the job with the least recent CPU time goes first. On a delegated Linux pool, the same weights also guide the kernel when running projects compete. A project can use spare CPU while its peers sleep. A queued project still needs a token to start. [The admission rules](DESIGN.md) walk through the arithmetic, failure handling and tests.
 
 ## Commands
 
@@ -88,17 +91,17 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `set` | Change the pool's `--cpus`, `--max`, `--sample` or `--idle`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
-| `serve` | Run in the foreground. Accepts the same limits as `set` and an optional `--trace`. Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
+| `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
 Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. Standard output and error go directly to the caller, so concurrent output can interleave. Only a one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
 
 ## Scope of this first version
 
-* The budget is a soft admission target in logical CPUs. The default is the smaller of the logical CPU count and Go's parallelism setting. Existing programs can start threads between samples. At full host saturation CPU time measures service delivered, so it cannot tell how many additional threads are waiting. Work outside the pool competes for the same hardware.
+* The budget is a soft admission target in logical CPUs. Automatic sizing considers the CPU count and Go's parallelism setting. On Linux it also checks affinity, effective CPU sets and visible cgroup v2 quotas. The optional `demand` reading estimates threads waiting for CPU. Work outside the pool still competes for the same hardware.
 * For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is known to be normal and tokens are available. The absolute automatic limit is 5N. A positive `set --max` or `serve --max` sets a fixed ceiling instead. These bounds count root commands only.
 * A macOS memory warning allows ordinary work to continue. Critical pressure or high Linux memory stalls prevent additional starts until conditions improve or the pool empties. `status --json` shows the [memory reading and recovery rules](DESIGN.md#memory-pressure). The pool does not reserve predicted memory for future work.
-* Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. Programs that create a new session or process group can escape measurement or group cleanup. Avoid daemonizing commands.
+* Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. With session accounting, creating a new session or process group can escape measurement or cleanup. With cgroup accounting, changing sessions keeps the command inside the attempt. Avoid daemonizing commands.
 * The queue lives in memory. A pool crash loses queued work and may leave running commands. There is no automatic replay. Use a private directory with mode 0700 in `RIPSAW_HOME` for an isolated pool. The default is under your user cache directory.
 
 ## Development
@@ -108,6 +111,6 @@ go vet ./...
 go test -race ./...
 ```
 
-The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
+The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [internal/cgroup](internal/cgroup) reads CPU limits and manages delegated Linux workers. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
 
 A separate [Lean 4 model](lean) checks admission, refunds, memory pressure, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.

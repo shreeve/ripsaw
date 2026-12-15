@@ -21,7 +21,7 @@ The last row is important. A sleeping parent that already returned everything ha
 
 **Dispatch happens on events.** A submission creates a cursor. Each start advances one index or takes a retry from the tail. The pool records the attempt before spawning it. A start failure, exit or cancellation removes the attempt once. Refill happens in the same loop. Between two readings a CPU can finish many short tasks.
 
-**Measurement happens on a timer.** The meter totals CPU time across processes in the task's session, including time from reaped children. Threads are included in process CPU time. Divide the change by elapsed monotonic time to obtain CPU equivalents. A task using 260 ms of CPU time in 100 ms of wall time costs 2.6 tokens. A hundred sleeping threads cost approximately zero.
+**Measurement happens on a timer.** The session meter totals CPU time across processes, including reaped children. A delegated Linux pool reads the attempt's cumulative `cpu.stat` instead. Both include thread CPU time. Divide the change by elapsed monotonic time to obtain CPU equivalents. A task using 260 ms of CPU time in 100 ms of wall time costs 2.6 tokens. A hundred sleeping threads cost approximately zero.
 
 For each live task, retain two consecutive rates. A new task starts with one in both positions. Ignore a first interval shorter than half a period. Admission uses this calculation.
 
@@ -66,6 +66,10 @@ Keep ownership through retries, cancellation and timeout until the owner's last 
 
 ## Live changes
 
+Automatic sizing uses the smaller of the logical CPU count and Go's parallelism setting. Linux also applies affinity, effective CPU sets and every visible cgroup v2 quota. For positive quota Q and period P in microseconds, the token ceiling is `1 + (Q - 1) / P` using integer division. A 1.5 CPU quota allows a second serial task to use the remaining half CPU. The kernel enforces bandwidth. The [Lean proof](lean/Ripsaw/Capacity.lean) checks the rounding rule and independence from ancestor order.
+
+The pool checks these inputs at startup and roughly once a second on the existing timer. An incomplete read cannot raise a previously established budget. The next successful scan can raise it. An explicit `--cpus` fixes the soft budget until `set --cpus auto` or pool shutdown. [Platform details](PLATFORMS.md) describe independent worker limits.
+
 The same event loop serializes submissions, completions, readings and settings. Each settings request carries only the supplied keys. The pool validates the whole change before applying it. A new CPU budget changes the balance immediately, using the same two readings. A new sample period updates outstanding provisional charges so that reconciling them cannot add or lose service. An explicit live limit stays fixed when the budget changes. An automatic limit follows the new budget.
 
 ## Several agents on one machine
@@ -78,7 +82,9 @@ With two tokens, a batch of eight sleeping tasks cannot use its own inactivity t
 
 ## What the numbers cannot promise
 
-The meter observes delivered CPU time. On a fully saturated eight-CPU host, twelve runnable threads may collectively get only eight CPUs. With an eight-token budget that still closes admission at zero. The exact amount of unmet demand is unknown. A child can also wake or create threads just after a reading. The next reading can close the queue, but cannot undo a launch. Hard enforcement would need cooperation from the child or OS controls.
+The meter observes delivered CPU time. On a fully saturated eight-CPU host, twelve runnable threads may collectively get only eight CPUs. With an eight-token budget that still closes admission at zero. Estimated CPU wait can explain contention. Charging it as well would count CPU time that was never delivered. A child can also wake or create threads just after a reading. The next reading can close the queue, but cannot undo a launch. Linux operators can separately opt into a worker bandwidth ceiling with `serve --cpu-max`.
+
+Project weights always influence the next eligible start. In a delegated Linux pool the same weights apply to sibling project cgroups. The kernel can share CPU among running projects, including during a long burst with no exits. A job with no live attempts still has to wait for admission. Neither mechanism guarantees a bound on queue latency.
 
 The host line in status shows activity across the whole machine. It provides a cross-check against the pool's readings. Using host load as an additional debit would risk charging the same work twice.
 
