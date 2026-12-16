@@ -20,6 +20,7 @@ type Stats struct {
 	IO           *Pressure         `json:"io_pressure,omitempty"`
 	MemoryBytes  *uint64           `json:"memory_bytes,omitempty"`
 	MemoryHigh   *uint64           `json:"memory_high_bytes,omitempty"`
+	MemoryMax    *uint64           `json:"memory_max_bytes,omitempty"`
 	MemoryEvents map[string]uint64 `json:"memory_events,omitempty"`
 }
 
@@ -118,6 +119,7 @@ func stats(dir string) *Stats {
 	s.IO = readPressure(dir, "io.pressure")
 	s.MemoryBytes = readUint(dir, "memory.current")
 	s.MemoryHigh = readUint(dir, "memory.high")
+	s.MemoryMax = readUint(dir, "memory.max")
 	events, _ := read(dir, "memory.events")
 	s.MemoryEvents = make(map[string]uint64)
 	for _, name := range []string{"low", "high", "max", "oom", "oom_kill", "oom_group_kill"} {

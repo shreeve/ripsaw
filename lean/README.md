@@ -21,6 +21,7 @@ Lake uses the version in [lean-toolchain](lean-toolchain). All proofs use the st
 | [Counterexamples](Ripsaw/Counterexamples.lean) | For every fixed live limit there is a reachable state with every token free and a new job blocked indefinitely. The file also shows how filtering the entire bill could make a launch cost 1.009 tokens. | Independent tasks can sleep indefinitely. Readings are valid and no other gate blocks a launch. |
 | [Memory](Ripsaw/Memory.lean) | Critical pressure or high stalls prevent growth. Missing readings preserve a previous guard. A warning permits ordinary starts. Only normal pressure permits extra slots. | An eligible task has a token and satisfies the other policy checks. The meter has already classified the OS signal. |
 | [Solo](Ripsaw/Solo.lean) | During one solo request, live attempts can belong to the owner or to other jobs. They cannot overlap. No launch can occur while other tasks drain. | The owner stays in place until its last task exits. A cancellation request alone leaves running tasks live. |
+| [Label](Ripsaw/Label.lean) | A permitted start fits every outstanding positive label limit. Reducing occupancy and removing requests cannot close an open label gate. An empty label always has room for one start. | The input lists describe the same label and include each request until it drains. Other gates are independent. |
 
 The counterexamples inform the implementation. A provisional launch is charged separately from filtered CPU readings. The automatic live limit leaves some additional room for a different job behind confirmed sleepers. A hard ceiling still bounds the number of processes the pool starts.
 
@@ -31,6 +32,8 @@ Imagine one CPU and a busy command. Its next reading is zero. At that instant a 
 This is a conditional result. It leaves open whether rejecting every such dip is worth the delay, how often to measure, and what happens when work resumes after two quiet readings. It gives no wall-clock bound and makes no throughput claim.
 
 ## Does the Go code agree?
+
+[LabelCases.lean](LabelCases.lean) generates 750 combinations of three requests and six live counts. [The Go comparison](label_test.go) checks the effective limit, the hold and the CPU balance before and after cancelling the middle request. It then tries a dispatch.
 
 [CapacityCases.lean](CapacityCases.lean) generates 350 cases for [the Go quota calculation](../internal/cgroup/capacity.go). These include fractional capacity and values just above and below whole CPUs at several quota periods.
 

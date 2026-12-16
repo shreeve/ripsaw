@@ -38,6 +38,19 @@ func TestDelegatedPool(t *testing.T) {
 		t.Fatal("missing ancestor quota", initial.Ancestors)
 	}
 
+	// The cap applies to each new attempt, never to an entire project.
+	check(t, 0, "run", "--memory-max", "32M", "-r", "1", "--", "sh", "-ec", `
+		here=/sys/fs/cgroup$(cut -c4- /proc/self/cgroup)
+		test "$(cat "$here/memory.max")" = 33554432
+		test "$(cat "$here/memory.oom.group")" = 1
+		test "$(cat "$here/../memory.max")" = max
+		echo "$here" >> capped
+		test "$RIPSAW_TRY" = 2
+	`)
+	if rows, err := os.ReadFile("capped"); err != nil || strings.Count(string(rows), "\n") != 2 {
+		t.Fatalf("limit missing on retry: %q %v", rows, err)
+	}
+
 	job := command("run", "-l", "../untrusted:job", "--weight", "321", "--", "sh", "-c", `
         cat /proc/self/cgroup > membership
         setsid sh -c 'echo $$ > child; while :; do :; done' &

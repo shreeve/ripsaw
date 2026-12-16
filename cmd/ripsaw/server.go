@@ -268,6 +268,10 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 func (s *server) request(c *client) (stop bool) {
 	switch c.Op {
 	case "run":
+		if c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
+			c.finish(reply{Error: "--memory-max requires a delegated Linux pool with the memory controller", Code: 2})
+			return false
+		}
 		var dequeued time.Time
 		if s.cfg.trace {
 			dequeued = time.Now()
@@ -375,7 +379,7 @@ func (s *server) start(t *pool.Task) {
 	if s.cfg.trace {
 		launching = time.Now()
 	}
-	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight)
+	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight, c.MemoryMax)
 	if err != nil {
 		b.result = reply{Error: err.Error(), Code: 126}
 		s.pool.Cancel(t.Job)

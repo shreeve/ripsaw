@@ -16,16 +16,18 @@ import (
 )
 
 type jobView struct {
-	Solo    bool   `json:"solo,omitempty"`
-	ID      int    `json:"id"`
-	Label   string `json:"label"`
-	Weight  int    `json:"weight"`
-	Total   int    `json:"total"`
-	Waiting int    `json:"waiting"`
-	Running int    `json:"running"`
-	Done    int    `json:"done"`
-	Failed  int    `json:"failed"`
-	Held    string `json:"held,omitempty"`
+	Solo      bool   `json:"solo,omitempty"`
+	ID        int    `json:"id"`
+	Label     string `json:"label"`
+	Weight    int    `json:"weight"`
+	Total     int    `json:"total"`
+	Waiting   int    `json:"waiting"`
+	Running   int    `json:"running"`
+	Done      int    `json:"done"`
+	Failed    int    `json:"failed"`
+	Held      string `json:"held,omitempty"`
+	MaxLabel  int    `json:"max_label,omitempty"`
+	MemoryMax int64  `json:"memory_max_bytes,omitempty"`
 }
 type taskView struct {
 	Job       int           `json:"job"`
@@ -71,7 +73,8 @@ type snapshot struct {
 }
 
 func view(j *pool.Job) jobView {
-	return jobView{j.Solo, j.ID, j.Label, j.Weight, j.Count, j.Waiting(), j.Running, j.Done, j.Failed, j.Blocked()}
+	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Held: j.Blocked()}
 }
 
 func durationText(d time.Duration) string {
@@ -102,6 +105,10 @@ func (s *server) status() *snapshot {
 	}
 	for _, j := range p.Jobs {
 		row := view(j)
+		row.MaxLabel = p.LabelLimit(j.Label)
+		if b := s.jobs[j]; b != nil {
+			row.MemoryMax = b.client.MemoryMax
+		}
 		if row.Waiting > 0 {
 			row.Held = p.JobBlocked(j)
 			if row.Held == "" {

@@ -155,8 +155,8 @@ the next stage. Tasks may finish in any order.
   can escape session accounting. Ripsaw kills leftover processes in the original
   process group or, with delegated Linux accounting, the attempt's entire cgroup.
 - Submit batches at the top level. Inside a task, a nested single `run` executes
-  directly in the current session. Nested batches, retries, timeouts and solo
-  requests are rejected.
+  directly in the current session. Submit batches, retries, timeouts, solo
+  requests, label limits and hard memory limits at the top level.
 - Capture the exit status and both output streams. Only a single task inherits
   stdin. Concurrent output can interleave. Progress and solo notices go to stderr.
   Use per-input result files when you need a complete failure list.
@@ -166,6 +166,8 @@ the next stage. Tasks may finish in any order.
 | Option on `run` | When to use it |
 | --- | --- |
 | `--max 3` | At most three live commands in this job, for example for three test devices. The default `0` adds no job limit. Each command can still use multiple CPUs. |
+| `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. Other labels can keep running. |
+| `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Requires a delegated Linux pool with the memory controller. Omit it for ordinary jobs. |
 | `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
 | `--progress` | Print finished, live and failed counts and throughput to stderr. |
@@ -215,6 +217,7 @@ inconclusive. These estimates never change a task's charge. The
 | `cpu` | A lower measured charge or an exit restores a full token. |
 | `measuring launch` | The first or a parallel launch needs a reading or completion before more work from this batch starts. |
 | `job limit` | An attempt in this job finishes, freeing a place under `run --max`. |
+| `label limit` | The live count for this label must fall below `max_label`, or the submission imposing the ceiling must finish. |
 | `live limit` | A live command exits or enough sleepers in other jobs qualify for extra places under automatic limits. |
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |

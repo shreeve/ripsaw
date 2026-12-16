@@ -12,13 +12,14 @@ import (
 )
 
 type Spec struct {
-	Project string
-	Label   string
-	Count   int
-	Max     int // concurrent attempts in this job, zero means no job limit
-	Retries int
-	Weight  int
-	Solo    bool // only this job may start once existing tasks have drained
+	Project  string
+	Label    string
+	Count    int
+	Max      int // concurrent attempts in this job, zero means no job limit
+	MaxLabel int `json:",omitempty"` // shared live limit across submissions with this label
+	Retries  int
+	Weight   int
+	Solo     bool // only this job may start once existing tasks have drained
 }
 
 type Job struct {
@@ -71,6 +72,7 @@ type Pool struct {
 	Live            map[*Task]struct{}
 	guarded         bool
 	projects        map[string]*project
+	labelLimits     map[string]int
 	solo            *Job
 	nextID          int
 	lastSample      time.Time
@@ -116,6 +118,7 @@ func (p *Pool) Add(s Spec) *Job {
 	p.nextID++
 	j := &Job{ID: p.nextID, Spec: s, project: pr}
 	p.Jobs = append(p.Jobs, j)
+	p.includeLimit(j)
 	if j.Solo && p.solo == nil {
 		p.solo = j
 	}
@@ -229,6 +232,16 @@ func (p *Pool) JobBlocked(j *Job) string {
 	}
 	if why := j.Blocked(); why != "" {
 		return why
+	}
+	if limit := p.LabelLimit(j.Label); limit > 0 && len(p.Live) >= limit {
+		for t := range p.Live {
+			if t.Job.Label == j.Label {
+				limit--
+				if limit == 0 {
+					return "label limit"
+				}
+			}
+		}
 	}
 	extra := len(p.Live) - p.regular
 	if extra < 0 {
@@ -408,12 +421,36 @@ func (p *Pool) Cancel(j *Job) {
 	}
 }
 
+// LabelLimit is the smallest limit requested by an outstanding submission.
+// The cap counts live commands only. It never sets aside CPU for a label.
+func (p *Pool) LabelLimit(label string) int { return p.labelLimits[label] }
+
+func (p *Pool) includeLimit(j *Job) {
+	if j.MaxLabel == 0 {
+		return
+	}
+	if p.labelLimits == nil {
+		p.labelLimits = make(map[string]int)
+	}
+	if prev := p.labelLimits[j.Label]; prev == 0 || prev > j.MaxLabel {
+		p.labelLimits[j.Label] = j.MaxLabel
+	}
+}
+
 func (p *Pool) remove(j *Job) {
 	i := slices.Index(p.Jobs, j)
 	if i < 0 {
 		return
 	}
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
+	if j.MaxLabel > 0 && p.LabelLimit(j.Label) == j.MaxLabel {
+		delete(p.labelLimits, j.Label)
+		for _, other := range p.Jobs {
+			if other.Label == j.Label {
+				p.includeLimit(other)
+			}
+		}
+	}
 	if p.solo == j {
 		p.solo = nil
 		for _, other := range p.Jobs {

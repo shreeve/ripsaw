@@ -85,6 +85,8 @@ func (t Tree) Open(o Options) (*Manager, error) {
 
 func (m *Manager) Enabled() bool { return m != nil && m.projects != nil }
 
+func (m *Manager) CanLimitMemory() bool { return m.Enabled() && m.memory }
+
 // Only write existing kernel control files. Missing facilities must stay missing.
 func write(dir, name, value string) error {
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY, 0)
@@ -186,7 +188,10 @@ func (m *Manager) setup(o Options) error {
 }
 
 // Names are map keys only. No user-controlled text goes into a kernel path.
-func (m *Manager) Start(cmd *exec.Cmd, name string, weight int) (*Attempt, error) {
+func (m *Manager) Start(cmd *exec.Cmd, name string, weight int, memoryMax int64) (*Attempt, error) {
+	if memoryMax < 0 || (memoryMax > 0 && !m.CanLimitMemory()) {
+		return nil, errors.New("cannot enforce attempt memory limit")
+	}
 	if !m.Enabled() {
 		return nil, cmd.Start()
 	}
@@ -210,6 +215,13 @@ func (m *Manager) Start(cmd *exec.Cmd, name string, weight int) (*Attempt, error
 	// A killed cgroup must never be reused for a retry.
 	dir, err := os.MkdirTemp(p.dir, "attempt-")
 	a := &Attempt{dir: dir, project: p}
+	// Apply a requested ceiling before any code runs, including on retries.
+	// Fail the whole attempt if only one child runs out of memory.
+	if err == nil && memoryMax > 0 {
+		if err = write(dir, "memory.max", strconv.FormatInt(memoryMax, 10)); err == nil {
+			err = write(dir, "memory.oom.group", "1")
+		}
+	}
 	if err == nil {
 		err = startIn(cmd, dir)
 	}

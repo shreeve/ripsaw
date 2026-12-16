@@ -6,10 +6,28 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cgroup"
 )
+
+// A plain number is bytes. Optional suffixes are binary multiples.
+func memorySize(raw string) (int64, error) {
+	s := strings.ToUpper(raw)
+	shift := 0
+	if len(s) > 0 {
+		if i := strings.IndexByte("KMGT", s[len(s)-1]); i >= 0 {
+			shift = 10 * (i + 1)
+			s = s[:len(s)-1]
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 63-shift)
+	if err != nil || n == 0 {
+		return 0, errors.New("expected a positive byte count, optionally followed by K, M, G or T")
+	}
+	return int64(n) << shift, nil
+}
 
 // Send only fields the caller supplied. Each request is applied to the
 // current settings by the scheduler, so concurrent edits cannot overwrite

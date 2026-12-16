@@ -70,7 +70,11 @@ These are **server startup options**. Leave them unset for ordinary runs.
 | `serve --cpu-max 1.5` | Set a shared worker bandwidth ceiling of 150,000 microseconds per 100,000 microseconds. Short bursts can use multiple cores. Throttling can add latency. |
 | `serve --memory-high 1073741824` | Request reclaim and throttling above 1 GiB across workers. The value is in bytes. Usage may exceed this threshold. |
 
-The manager stays outside the worker subtree. The kernel controls apply to all workers together. Neither resource limit is enabled by default. External quotas and service limits can still apply. Ripsaw does not set per-task CPU reservations, memory forecasts or hard memory limits.
+The manager stays outside the worker subtree. The server controls apply to all workers together. Neither resource limit is enabled by default. External quotas and service limits can still apply.
+
+For a known memory safety boundary, `ripsaw run --memory-max 8G -- command` sets `memory.max` on each fresh attempt **before launch**. A plain count means bytes. K, M, G and T are binary multiples. The limit covers the command and its descendants together. Each parallel attempt has its own limit. Use `--max` or `--max-label` if simultaneous workers also need a ceiling. The kernel can reclaim memory or kill the attempt as a group under memory exhaustion. Ripsaw never uses the ceiling as a forecast or deducts it from available memory.
+
+The pool rejects that request if delegated memory control is unavailable. Older servers reject the new limit options too. Check `ripsaw version` if a recently installed client is talking to a previous server. In JSON, `jobs[].memory_max_bytes` reports the request and `tasks[].resources.memory_max_bytes` reports the kernel's finite limit when available.
 
 Each project gets a sibling cgroup with the project's `--weight` as `cpu.weight`. Each attempt gets a fresh child group. A build with weight three can use spare CPU while a project of weight one sleeps. Under sustained competition the kernel favors the heavier project. A project with no live work still needs a launch token. No weight guarantees a maximum wait.
 

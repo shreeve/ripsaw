@@ -41,6 +41,12 @@ Each measured rate is rounded to millionths of a CPU before summing. This keeps 
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
 
+### Independent submissions with a shared limit
+
+A build can invoke several compilers from separate processes. Each submission has its own job ID, so `--max 1` on each call still lets those compilers overlap. Use `--max-label 1` when they share a resource. The smallest positive limit among outstanding submissions applies to every task with that exact label, including clients that supplied no limit. An unrelated label can start while this one waits.
+
+A tighter request leaves existing tasks running. The pool checks the live count before each launch and reports `label limit` while it is full. Completion releases a place. A cancelled request drops its limit when its last live task exits. Queued cancellations take effect immediately. These checks leave CPU accounting unchanged.
+
 ## Memory pressure
 
 The pool reads memory pressure before its first dispatch and at each sampling tick. This read is independent of process enumeration. A missing CPU sample cannot hide a critical memory reading.

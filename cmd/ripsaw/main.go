@@ -19,7 +19,9 @@ import (
 
 const usage = `Ripsaw • run jobs against a shared CPU budget
 
-  ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--solo] [--progress] -- command [args...]
+  ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
+             [-r retries] [-t duration] [--weight n] [--memory-max size]
+             [--solo] [--progress] -- command [args...]
   ripsaw status [--json]
   ripsaw version
   ripsaw cancel ID
@@ -79,6 +81,11 @@ func cli(args []string) int {
 		f.StringVar(&s.Label, "l", "", "project:job")
 		f.IntVar(&s.Count, "n", 1, "number of tasks")
 		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this job (zero for no limit)")
+		f.IntVar(&s.MaxLabel, "max-label", 0, "limit live tasks across submissions with the same label")
+		f.Func("memory-max", "hard memory limit per attempt, e.g. 512M or 8G (delegated Linux only)", func(value string) (err error) {
+			r.MemoryMax, err = memorySize(value)
+			return err
+		})
 		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
 		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
 		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
@@ -165,7 +172,7 @@ func cli(args []string) int {
 
 func validate(r request) error {
 	j := r.Spec
-	if j.Count < 1 || j.Max < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
+	if j.Count < 1 || j.Max < 0 || j.MaxLabel < 0 || r.MemoryMax < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
 		return errors.New("invalid count, limit, retries, weight or timeout")
 	}
 	project, name, ok := strings.Cut(j.Label, ":")
@@ -221,6 +228,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
+				return fail(2, "the running pool does not support these limits. Check ripsaw version")
+			}
 			if r.Spec.Solo && msg.Code == 2 {
 				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
 			}
@@ -250,7 +260,7 @@ func nested(r request) int {
 	if r.Spec.Solo {
 		return fail(2, "request --solo on the outermost run")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

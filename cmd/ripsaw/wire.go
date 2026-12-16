@@ -24,9 +24,13 @@ type request struct {
 	Path, Dir string
 	Args, Env []string
 	Timeout   time.Duration
+	MemoryMax int64 `json:",omitempty"`
 	Progress  bool
 	Notices   bool // understands intermediate notices without progress updates
 }
+
+func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
+
 type reply struct {
 	Notice string    `json:"notice,omitempty"`
 	More   bool      `json:"more,omitempty"`
@@ -116,7 +120,11 @@ func send(c *net.UnixConn, r request) error {
 		r.Notices = true
 		// Older pools must reject this request, never silently run a
 		// timing-sensitive command with other jobs.
-		if r.Spec.Solo {
+		if r.limited() {
+			// A pool that ignores unknown JSON fields must never run an
+			// unlimited task when the client asked for a hard limit.
+			r.Op = "limited"
+		} else if r.Spec.Solo {
 			r.Op = "solo"
 		}
 	}
@@ -172,6 +180,9 @@ func (c *client) receive() error {
 	}
 	if c.Op == "solo" {
 		c.Op, c.Spec.Solo = "run", true
+	}
+	if c.Op == "limited" {
+		c.Op = "run"
 	}
 	if c.Op == "run" {
 		if len(c.files) != 3 || len(c.Args) == 0 || c.Path == "" || !filepath.IsAbs(c.Dir) {

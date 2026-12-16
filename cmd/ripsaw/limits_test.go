@@ -1,0 +1,71 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCrossSubmissionLimit(t *testing.T) {
+	startPool(t, 4)
+	first := command("run", "-l", "app:unit", "--max-label", "1", "--", "sh", "-c",
+		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	second := command("run", "-l", "app:unit", "--", "true")
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 2 && v.Jobs[1].Held == "label limit" && v.Jobs[1].MaxLabel == 1 && len(v.Tasks) == 1
+	})
+	check(t, 0, "run", "-l", "app:other", "--", "true")
+	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == 4 })
+}
+
+func TestRefuseUnsupportedLimit(t *testing.T) {
+	private(t)
+	srv := command("serve", "--cgroup=off")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		srv.Process.Signal(os.Interrupt)
+		srv.Wait()
+	}()
+	until(t, func(v snapshot) bool { return v.PID == srv.Process.Pid })
+	msg := check(t, 2, "run", "--memory-max", "1G", "--", "echo", "EXECUTED")
+	if !strings.Contains(msg, "delegated") || strings.Contains(msg, "EXECUTED") {
+		t.Fatal(msg)
+	}
+	check(t, 2, "run", "--max-label", "-1", "--", "true")
+	t.Setenv("RIPSAW_ACTIVE", "1")
+	for _, arg := range []string{"--max-label=1", "--memory-max=512M"} {
+		check(t, 2, "run", arg, "--", "true")
+	}
+}
+
+func TestMemorySize(t *testing.T) {
+	for value, want := range map[string]int64{"4096": 4096, "8k": 8192, "256M": 256 << 20, "8G": 8 << 30, "4T": 4 << 40} {
+		if n, err := memorySize(value); err != nil || n != want {
+			t.Errorf("%q = %d, %v", value, n, err)
+		}
+	}
+	for _, value := range []string{"", "-1", "0", "0G", "1 GB", "0.5G", "X", "8388608T", "9223372036854775808"} {
+		if _, err := memorySize(value); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}
