@@ -1,9 +1,9 @@
 # Ripsaw for macOS
 
 The native viewer targets macOS 14 and later. It needs the Ripsaw CLI, normally at
-`~/.local/bin/ripsaw`. Follow the [installation guide](../README.md#mac-dashboard)
-to install the dashboard with `ripsaw update --app`. Future `ripsaw update`
-commands update both components. Reopen the app to load a new build.
+`~/.local/bin/ripsaw`. Use the [Mac quick start](../README.md#mac-quick-start)
+to install the CLI, launch the pool and dashboard, and run a demo in one paste.
+Future `ripsaw update` commands update both components. Reopen the app to load a new build.
 
 ## Build from source
 
@@ -93,14 +93,15 @@ raw numbers and observed Solo details. With the CPU chart focused, use the
 left and right arrows to inspect samples and Escape to exit inspection.
 Amber marks draining and violet marks
 exclusive intervals. During a partial reading the chart keeps measured workloads
-visible and withholds the pool total. Gray shading below the host line marks
-incomplete coverage above the measured bands. Hover identifies the affected workload.
+visible and withholds the pool total. Gray fills the space between the colored
+workloads and the whole-host line. This can include other applications and work
+without a CPU reading. Hover identifies workloads with missing readings.
 CPU traces show a trend. After projecting timestamps onto the curved axis,
 the renderer averages neighboring measurements with a smooth weight across
 each sample’s visible width and draws a point about every 1.5 screen points.
 This reduces fine detail in compressed history and softens short peaks.
-Each workload uses only its measured samples. Windows containing missing
-readings use partial shading. Stream gaps break the traces.
+Each workload uses only its measured samples. A missing host measurement
+breaks the host line and its fill. Stream gaps break the traces.
 Hover, the live counters and overshoot flags still use the original readings. Six colors distinguish
 workloads. Additional groups share a neutral color. CPU, disk and network share a
 15-minute axis. The live edge moves at one chart width per minute and slows
@@ -218,20 +219,25 @@ width changes. Quit the test instance when finished.
 
 ## Native design review
 
-The Debug build accepts a private fixture directory and screen number. The
-reference directory is excluded from Git locally. It is never bundled.
+To preview a busy 96-CPU host without starting a pool, paste this from the
+`app` directory on a Mac with full Xcode. The Debug build generates the data
+for scene 37 in memory. The `-fixture` flag enables preview mode.
 
 ```sh
 xcodebuild -project Ripsaw.xcodeproj -scheme Ripsaw -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath "$PWD/DerivedData" build
+  -destination 'platform=macOS' -derivedDataPath "$PWD/DerivedData" build &&
 open -n DerivedData/Build/Products/Debug/Ripsaw.app --args \
-  -ApplePersistenceIgnoreState YES -fixture "$PWD/../docs/design/Fixtures" \
-  -scene 27 -appearance Light -size 2
+  -ApplePersistenceIgnoreState YES -fixture "$PWD" -cpuChartStyle stacked \
+  -scene 37 -appearance Light -size 2
 ```
 
-Scene 36 is the workload progress example with synthetic counts and timings.
-Use Dark for the second appearance. Capture the native window without shadow on
-a 2× display. Screen 35 hosts the same Tray view in an isolated window for review.
+Use `-scene 36` for a still example or `-appearance Dark` for dark mode. Both
+progress scenes show synthetic workload counts and timings in Stacked view.
+They do not generate per-CPU readings for the heatmap. Other design scenes
+such as 27, 32 and 34 need a separate fixture directory passed to `-fixture`.
+Those private reference files are excluded from Git and the app bundle.
+Capture the native window without shadow on a 2× display. Screen 35 hosts
+the same Tray view in an isolated window for review.
 
 | Design screens | Implementation and review status |
 | --- | --- |

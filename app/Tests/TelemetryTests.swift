@@ -400,13 +400,11 @@ extension TelemetryTests {
         let trend = CPUTrend(history:h,width:760,scale:ChartTimeScale())
         XCTAssertEqual(trend.points.filter { $0.startsRun }.count,2)
         XCTAssertFalse(trend.points.contains { $0.age > 1 && $0.age < 1.25 })
-        XCTAssertTrue(trend.points.contains { $0.partial })
         XCTAssertTrue(trend.points.allSatisfy { $0.host == nil })
         XCTAssertEqual(try XCTUnwrap(trend.points.first).bands[0],4,accuracy:1e-6)
         XCTAssertEqual(try XCTUnwrap(trend.points.last).bands[0],4,accuracy:1e-6)
         let idle = try XCTUnwrap(trend.points.last(where:{ $0.age >= 1.25 }))
         XCTAssertLessThan(idle.bands[0],1)
-        XCTAssertFalse(idle.partial)
         XCTAssertNil(h.values[1].used)
         XCTAssertEqual(h.values[3].used,0)
     }
@@ -658,15 +656,35 @@ final class PlotRasterTests: XCTestCase {
         XCTAssertTrue(raster.ranges.isEmpty)
     }
 
-    func testPartialHostUsesOnlyUncoveredHeightAndTime() throws {
-        let host = PlotSegment(a:SIMD4(1,0.5,0,0),b:SIMD4(0,1,0,0))
-        XCTAssertNil(host.partialHost(left:nil,right:nil))
-        let right = try XCTUnwrap(host.partialHost(left:nil,right:0.2))
-        XCTAssertEqual(right.a,SIMD4(0.5,0.75,0.2,0))
-        XCTAssertEqual(right.b,SIMD4(0,1,0.2,0))
-        let both = try XCTUnwrap(host.partialHost(left:0.8,right:0))
-        XCTAssertEqual(both.a.z,both.a.y)
-        XCTAssertEqual(both.b.z,0)
+    func testHostFillStopsAtTheStackEvenWhenPoolExceedsHost() throws {
+        var bands = SIMD8<Double>.zero
+        bands[0] = 4
+        let point = CPUTrend.Point(age:2,host:3,bands:bands,startsRun:false)
+        XCTAssertEqual(point.hostVertex(ceiling:10),SIMD4(2,0.3,0.3,0))
+    }
+
+    func testHostFillRemainsContinuousAsPartialReadingsAge() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:2,live:2,queued:0,starts:nil)
+        var history = History()
+        let system = Metrics(host:Host(cpus:10,busy:8,idle:2))
+        for i in 0...384 {
+            // One incomplete measurement every three seconds used to leave
+            // white strips between shaded windows until the axis compressed.
+            let groups = [Group(label:"a",cpus:4),Group(label:"b",cpus:i % 12 == 0 ? nil : 1)]
+            _ = history.add(Reading(stream:"test",seq:i,stamp:i*250,pool:pool,groups:groups,system:system),uptime:Double(i)/4)
+            guard i == 192 || i == 384 else { continue }
+            for percent in [20.0,46.4,80.0] {
+                let trend = CPUTrend(history:history,width:700,scale:ChartTimeScale(percent:percent))
+                XCTAssertGreaterThan(trend.points.count,10)
+                for point in trend.points {
+                    let vertex = try XCTUnwrap(point.hostVertex(ceiling:10))
+                    XCTAssertEqual(vertex.y,0.8,accuracy:1e-6)
+                    XCTAssertEqual(vertex.z,0.5,accuracy:1e-6)
+                }
+            }
+            XCTAssertNil(history.values.last?.used)
+            XCTAssertEqual(history.values[i-1].used,5)
+        }
     }
 
     func testFilterUsesBackingPixelsAndKeepsLiveMotion() throws {
@@ -800,7 +818,7 @@ extension TelemetryTests {
                 XCTAssertEqual(busy,5,accuracy:0.15)
                 XCTAssertEqual(p.bands[0]*2,busy,accuracy:1e-6)
                 XCTAssertEqual(p.bands[1],1,accuracy:1e-6)
-                XCTAssertFalse(p.partial)
+                XCTAssertEqual(try XCTUnwrap(p.hostVertex(ceiling:10)).z,Float((busy/2+1)/10),accuracy:1e-6)
             }
         }
         XCTAssertEqual(history.values.count,1201)
@@ -820,7 +838,9 @@ extension TelemetryTests {
         XCTAssertEqual(trend.points.filter { $0.startsRun }.count,3)
         XCTAssertTrue(trend.points.contains { $0.host == nil })
         for p in trend.points {
-            XCTAssertTrue(p.partial)
+            let vertex = p.hostVertex(ceiling:10)
+            if p.host == nil { XCTAssertNil(vertex) }
+            else { XCTAssertEqual(try XCTUnwrap(vertex).z,0.7,accuracy:1e-6) }
             XCTAssertEqual(p.bands.sum(),7,accuracy:1e-6)
         }
     }

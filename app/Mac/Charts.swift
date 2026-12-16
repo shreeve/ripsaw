@@ -283,14 +283,11 @@ struct Plot: View {
 
     private func cpuTracks(_ trend: CPUTrend, ceiling: Double) -> [PlotTrack] {
         var host = PlotTrack(color:style == .heatmap ? Ink.link : Ink.muted,isBand:false,heatmapLine:style == .heatmap)
-        var partial = PlotTrack(color:Ink.muted,isBand:false,partialHost:true)
         let count = style == .stacked ? 7 : 0
         var layers = (0..<count).map { PlotTrack(color:workloadColor($0),isBand:true) }
         func normalized(_ v:Double) -> Float { Float(min(1,max(0,v/ceiling))) }
         var lastHost: SIMD4<Float>?
         var lastBands = [SIMD4<Float>](repeating:.zero,count:count)
-        var lastPartial = false
-        var lastSubtotal: Float = 0
         for p in trend.points {
             if p.startsRun { host.tail.removeAll(keepingCapacity:true) }
             var base = 0.0
@@ -305,26 +302,16 @@ struct Plot: View {
                 lastBands[i] = v
                 base = top
             }
-            if let busy = p.host {
-                let v = SIMD4<Float>(p.age,normalized(busy),0,0)
+            if let v = p.hostVertex(ceiling:ceiling) {
                 if !p.startsRun, let a = lastHost {
-                    let segment = PlotSegment(a:a,b:v)
-                    host.segments.append(segment)
-                    if style == .stacked, lastPartial || p.partial {
-                        if let shade = segment.partialHost(left:lastPartial ? lastSubtotal : nil,right:p.partial ? normalized(base) : nil) {
-                            partial.segments.append(shade)
-                        }
-                    }
+                    host.segments.append(PlotSegment(a:a,b:v))
                 }
                 host.peak = max(host.peak,v.y)
                 if p.age < 2.5 { host.tail.append(CGPoint(x:Double(p.age),y:Double(v.y))) }
                 lastHost = v
             }
-            lastSubtotal = normalized(base)
-            lastPartial = p.partial
         }
-        partial.peak = host.peak
-        return [partial] + layers.reversed() + [host]
+        return layers.reversed() + [host]
     }
 
     private func rateTracks(_ points:[Reading],ceiling:Double,end:Int) -> [PlotTrack] {

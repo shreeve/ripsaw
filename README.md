@@ -12,7 +12,8 @@
 <p align="center">
   <a href="https://shreeve.github.io/ripsaw/">Website</a> ·
   <a href="#install-or-update">Install</a> ·
-  <a href="#try-it">Quick start</a> ·
+  <a href="#mac-quick-start">Mac quick start</a> ·
+  <a href="#try-it">Try it</a> ·
   <a href="RUNNERS.md">Agent guide</a> ·
   <a href="#commands">CLI reference</a> ·
   <a href="https://github.com/shreeve/ripsaw/releases/latest">Releases</a>
@@ -35,7 +36,34 @@ The first submission starts a shared pool for your user on that host. Other term
 
 ## Install or update
 
+### Mac quick start
+
+On macOS 14 or newer, paste this whole block into Terminal (zsh or bash). It installs the CLI and [dashboard](#mac-dashboard), starts your local pool, opens Ripsaw and runs a short demo. No Go, Xcode or project checkout required.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+(
+  set -eo pipefail
+  curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
+  ripsaw update --app
+  ripsaw
+  open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
+  ripsaw run -l demo:batch -n 12 --max 2 --progress -- sleep 2
+)
+```
+
+Watch **demo:batch** run up to two tasks at a time. The bar advances as tasks finish. Sleeping tasks use almost no CPU. Keep the terminal open until the demo finishes, then try your own build with `ripsaw run -- make` in a project that uses Make.
+
+**Already installed?** Quit the dashboard before updating. With CLI v0.1.3 or newer, paste this to update both components, start or join the pool and reopen the window. For v0.1.1 or v0.1.2, run `~/.local/bin/ripsaw update` first.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+ripsaw update --app && ripsaw && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
+```
+
 ### First install
+
+**CLI only on Linux or macOS.** Skip this step if you used the Mac quick start.
 
 Run this once on each host as the user who runs jobs. The [installer](install.sh) picks the native ARM64 or x86-64 release and installs it in `~/.local/bin`. No Go toolchain or sudo required.
 
@@ -109,12 +137,13 @@ ripsaw watch --jsonl    # read-only event stream, Ctrl-C to leave
 
 ## Mac dashboard
 
-On macOS 14 or newer, install the [native dashboard](app/README.md) once with
+Use the [Mac quick start](#mac-quick-start) for installation. For everyday use, start or join the local pool and open the dashboard with one command.
 
 ```sh
-ripsaw update --app
-open /Applications/Ripsaw.app
+"$HOME/.local/bin/ripsaw" && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
 ```
+
+Opening the app alone only observes existing pools. An idle pool normally exits after one minute. Your next `ripsaw run` starts it again.
 
 If you have a v0.1.1 or v0.1.2 CLI, run `ripsaw update` first to get
 the command that understands `--app`. Once the app is installed, plain
@@ -132,9 +161,20 @@ Use the same account for installation and updates. If you cannot write to
 installing and updating. Open the app from that folder. To remove just
 the dashboard, quit it and move Ripsaw.app to the Trash.
 
-Switch between a stacked workload chart and a heatmap of each logical CPU. Follow progress, recent results, elapsed time, storage and memory pressure. The heatmap covers the whole host. Use the stacked view for workload attribution.
+### Read the dashboard
 
-Add a verified SSH alias in the host picker to observe another machine. Install the CLI at `~/.local/bin/ripsaw` on that host first. Linux heatmaps also need Python 3. Active targets collect up to 15 minutes of history in memory. The dashboard can submit detached jobs locally. Remote observation is read-only. See [Mac setup and keyboard shortcuts](app/README.md).
+- **Stacked** shows measured CPU use by workload. The line tracks the whole host, including programs outside the pool. Gray shows the space between measured workloads and host usage. Hover to inspect a sample. If a task is still waiting for its first CPU measurement or a reading is missing, the pool total can be unavailable even while the host line continues.
+- **Heatmap** shows one row per logical CPU across all applications. Hover to see how busy it was. A blank means no measurement. The heatmap cannot identify which job ran on a processor.
+- **Time scale** gives the latest minute 20–80% of the chart width while keeping 15 minutes in view. The dashed line marks the pool budget, which can differ from the logical CPU count.
+- **Job rows** group submissions with the same label. A job is one submission, a task is one input, and a worker runs an attempt at that task. `12/12 started` means all tasks have begun. The bar tracks finishes. Select a row for details.
+
+### Watch other hosts
+
+Run the [CLI install](#first-install) on each Linux host. In a terminal on that host, run `~/.local/bin/ripsaw` to start or join its pool. Linux heatmaps also need Python 3. On the Mac, use an SSH alias with a verified host key and working key or agent authentication.
+
+Open the host picker, choose **+** and enter the alias. Use **⌘1** through **⌘9** to switch hosts. Each active host collects up to 15 minutes of history in memory, even with the window closed. Pause telemetry in the picker without stopping work. Quit the app to stop all observers.
+
+**⌘N** submits a detached job on this Mac. Remote observation is read-only. See the [Mac guide](app/README.md) for setup, keyboard shortcuts and chart behavior.
 
 ## Where to run it
 
@@ -336,7 +376,9 @@ Reproduce the busy-to-idle transition in a private test pool with Go. The test c
 go test -count=1 -v -run '^TestFanOut$' ./cmd/ripsaw
 ```
 
-For the [SwiftUI app](app/README.md#build-from-source), use full Xcode on a Mac. The [website](website/README.md) uses Rip and Tailwind. GitHub Pages publishes the committed static build independently of the native release workflow.
+For the [SwiftUI app](app/README.md#build-from-source), use full Xcode on a Mac. To see the dashboard without running jobs, [launch the built-in preview](app/README.md#native-design-review) with synthetic data.
+
+The [website](website/README.md) uses Rip and Tailwind. GitHub Pages publishes the committed static build independently of the native release workflow.
 
 For [release builds](.github/workflows/release.yml), a `vX.Y.Z` tag runs
 the test suite and builds and tests four native archives before publishing

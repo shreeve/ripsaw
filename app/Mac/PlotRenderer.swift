@@ -4,7 +4,6 @@ import MetalKit
 struct PlotTrack {
     let color: Color
     let isBand: Bool
-    var partialHost = false
     var heatmapLine = false
     var segments: [PlotSegment] = []
     var peak: Float = 0
@@ -43,8 +42,7 @@ final class PlotMesh {
     var rangeOpacity: Float { cpu ? 0.63 : 0.19 }
 
     func opacity(_ track:PlotTrack) -> (Float,Float) {
-        if track.partialHost { return (0.24,0.42) }
-        return track.isBand ? (0.36,0.78) : cpu ? (0.01,0.06) : (0.13,0.13)
+        return track.isBand ? (0.36,0.78) : cpu ? (0.14,0.30) : (0.13,0.13)
     }
 }
 
@@ -209,13 +207,11 @@ private struct MetalPlot: NSViewRepresentable {
                     encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:range.count)
                 }
                 if !track.heatmapLine { draw(span.0,0,mesh.opacity(track)) }
-                if !track.partialHost {
-                    draw(span.1,0,(mesh.rangeOpacity,mesh.rangeOpacity))
-                    if track.heatmapLine {
-                        draw(span.0,mesh.outlineWidth/2,(1,1),color:SIMD4(repeating:1))
-                    }
-                    draw(span.0,mesh.strokeWidth/2,(1,1))
+                draw(span.1,0,(mesh.rangeOpacity,mesh.rangeOpacity))
+                if track.heatmapLine {
+                    draw(span.0,mesh.outlineWidth/2,(1,1),color:SIMD4(repeating:1))
                 }
+                draw(span.0,mesh.strokeWidth/2,(1,1))
             }
         }
         encoder.endEncoding()
@@ -260,8 +256,8 @@ struct ProjectedTraces: View {
                     }
                     let alpha = mesh.opacity(track)
                     if track.heatmapLine { paint(raster.ranges,mesh.rangeOpacity,stroke:false) }
-                    paint(raster.lines,(alpha.0+alpha.1)/2,stroke:!track.partialHost)
-                    if !track.partialHost && !track.heatmapLine { paint(raster.ranges,mesh.rangeOpacity,stroke:false) }
+                    paint(raster.lines,(alpha.0+alpha.1)/2,stroke:true)
+                    if !track.heatmapLine { paint(raster.ranges,mesh.rangeOpacity,stroke:false) }
                 }
             }
         }

@@ -338,8 +338,15 @@ struct CPUTrend {
         let age: Float
         let host: Double?
         let bands: SIMD8<Double>
-        let partial: Bool
         let startsRun: Bool
+
+        // Shade the space above measured work whenever the host is known.
+        // The two meters can disagree, so never draw a negative band.
+        func hostVertex(ceiling:Double) -> SIMD4<Float>? {
+            guard let host else { return nil }
+            let top = min(1,max(0,host/ceiling))
+            return SIMD4(age,Float(top),Float(min(top,bands.sum()/ceiling)),0)
+        }
     }
 
     private struct Sample {
@@ -347,7 +354,6 @@ struct CPUTrend {
         let host: Double?
         var rates = SIMD8<Double>.zero
         var support = SIMD8<Double>(repeating:1)
-        var partial = false
 
         init(_ reading: Reading, x: Double) {
             self.x = x
@@ -355,10 +361,7 @@ struct CPUTrend {
             for group in reading.groups {
                 let band = group.band ?? 6
                 if let rate = group.cpus { rates[band] += max(0,rate) }
-                else {
-                    partial = true
-                    support[band] = 0
-                }
+                else { support[band] = 0 }
             }
             // Several overflow workloads can share a band. Keep a measured
             // subtotal even if a sibling is missing from the same sample.
@@ -409,7 +412,7 @@ struct CPUTrend {
                     i == end-1 ? distance(i) : (distance(i)+distance(i+1))/2
                 }
                 while left+1 < end && rightEdge(left) <= -1 { left += 1 }
-                var weight = 0.0, busy = 0.0, partial = false
+                var weight = 0.0, busy = 0.0
                 var total = SIMD8<Double>.zero, support = SIMD8<Double>.zero
                 var prior = integral(left == first ? distance(first) : rightEdge(left-1))
                 for i in left..<end {
@@ -422,7 +425,6 @@ struct CPUTrend {
                     busy += (sample.host ?? 0) * w
                     total += sample.rates * w
                     support += sample.support * w
-                    if w > 0 && sample.partial { partial = true }
                     if edge >= 1 { break }
                 }
                 if weight > 0 {
@@ -433,7 +435,7 @@ struct CPUTrend {
                     }
                     let host = samples[first].host == nil ? nil : busy/weight
                     points.append(Point(age:Float(age),host:host,bands:rates,
-                                        partial:partial,startsRun:x == startX))
+                                        startsRun:x == startX))
                 }
                 if x >= endX { break }
                 if age <= 1.5 {
@@ -456,18 +458,6 @@ struct CPUTrend {
 /// for the peak shading. Keep absolute timestamps out of Float.
 struct PlotSegment {
     let a, b: SIMD4<Float>
-
-    // A non-nil subtotal marks incomplete coverage on that side. Bound the
-    // shading by host usage, even when host and pool windows disagree.
-    func partialHost(left:Float?, right:Float?) -> PlotSegment? {
-        guard let bottomA = left ?? right, let bottomB = right ?? left else { return nil }
-        let mid = (a+b)*0.5
-        var start = left == nil ? mid : a
-        var end = right == nil ? mid : b
-        start.z = min(start.y,bottomA)
-        end.z = min(end.y,bottomB)
-        return PlotSegment(a:start,b:end)
-    }
 }
 
 /// Disk and network counters can repeat for several frames between updates.
