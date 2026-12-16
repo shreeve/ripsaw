@@ -159,6 +159,14 @@ An unreadable root, a changed root identity, a missing live member or a
 backwards individual counter invalidates the interval and breaks confirmation.
 Delegated Linux accounting uses the kernel’s cumulative counter directly.
 
+The process list is read one member at a time. If a nested parent collects
+a worker already read in this scan, the worker's lifetime can appear twice.
+When a parent's inherited CPU increases, check earlier members that could
+have been its children. If one is already gone, discard the ambiguous scan
+before it changes the accounting baseline. The next good sample spans
+the missed interval. A concurrent unrelated exit can also cost a sample.
+The root is always read first and needs no such check.
+
 For a valid scan, the new total must cover both the reported family sum
 plus previous corrections and the previous total plus directly observed
 process work. The latter excludes child time inherited through `wait`.

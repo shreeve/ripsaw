@@ -34,6 +34,16 @@ late transfers and PID reuse](internal/meter/session_test.go) and
 [delayed collection](internal/meter/session_live_test.go). Require another
 burst and recovery with the same live parent and no status traffic.
 
+## A worker counted twice
+
+A live worker was read before its parent. The parent collected it during
+the scan and reported the same CPU time as inherited work. In a controlled
+test, 12 CPU-seconds appeared again in one scan, equivalent to 120 CPUs
+over 100 ms. The following drop even looked like a permanent loss.
+The [nested wait test](internal/meter/session_test.go) checks that a mixed
+scan cannot change the baseline and that real work from a different child
+still counts. A chart limit alone leaves admission and fairness affected.
+
 ## A chain of short measurements
 
 A whole-pool timing run used about one CPU on a 22-CPU host. Twelve ordinary submissions

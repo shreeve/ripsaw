@@ -10,7 +10,7 @@ func TestSessionStat(t *testing.T) {
 	raw := "17 (job ) name\n) S 1 17 44 0 0 0 0 0 0 0 3 4 5 6 0 0 0 0 777 0"
 	sid, cpu, ok := stat(raw)
 	unit := time.Second / time.Duration(ticks)
-	if !ok || sid != 44 || cpu != (usage{777, 7 * unit, 11 * unit}) {
+	if !ok || sid != 44 || cpu != (usage{start: 777, self: 7 * unit, children: 11 * unit}) {
 		t.Fatal(sid, cpu, ok)
 	}
 	for _, invalid := range []string{

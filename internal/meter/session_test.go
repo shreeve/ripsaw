@@ -11,6 +11,73 @@ type sessionStep struct {
 	rebases uint64
 }
 
+// A live grandchild can be read first, then reaped before we collect
+// its parent's counters. The mixed scan includes its lifetime CPU twice.
+func TestSessionNestedWait(t *testing.T) {
+	const work = 12 * time.Second
+	root := usage{start: 1}
+	parent := usage{start: 2}
+	worker := usage{start: 3, self: work}
+	var s Session
+	exited := false
+	read := func(members ...usage) (time.Duration, bool) {
+		r := Reading{CPU: make(map[int]time.Duration), sessions: make(map[int]family)}
+		for _, u := range members {
+			r.addCPU(1, int(u.start), u)
+		}
+		return s.read(1, r.sessions[1], r.CPU[1], func(pid int, start uint64) bool {
+			return pid == 3 && start == worker.start && exited
+		})
+	}
+	if v, ok := read(root, worker, parent); !ok || v != work {
+		t.Fatal(v, ok)
+	}
+	exited = true
+	parent.children = work + time.Millisecond
+	if v, ok := read(root, worker, parent); ok {
+		t.Fatalf("accepted mixed scan: %s of CPU growth over 100ms", v-work)
+	}
+	for range 3 {
+		if v, ok := read(root, parent); !ok || v != parent.children || s.Rebases != 0 {
+			t.Fatalf("failed to recover: total %s valid %v rebases %d", v, ok, s.Rebases)
+		}
+	}
+	if got := s.Final(parent.children); got != parent.children {
+		t.Fatal(got)
+	}
+}
+
+func TestSessionNestedWaitWithLiveSibling(t *testing.T) {
+	// New CPU from an unseen child belongs in the total. A live sibling
+	// sampled before the parent does not imply that work was duplicated.
+	var s Session
+	var checks int
+	gone := func(pid int, start uint64) bool {
+		checks++
+		if pid != 3 || start != 3 {
+			t.Fatalf("unnecessary recheck for PID %d", pid)
+		}
+		return false
+	}
+	root := usage{start: 1}
+	parent := usage{start: 2, children: time.Second}
+	sibling := usage{start: 3, self: time.Second}
+	for i, order := range [][]usage{
+		{root, parent, sibling},
+		{root, sibling, parent},
+		{root, sibling, {start: 2, children: 2 * time.Second}},
+	} {
+		r := Reading{CPU: make(map[int]time.Duration), sessions: make(map[int]family)}
+		for _, u := range order {
+			r.addCPU(1, int(u.start), u)
+		}
+		v, ok := s.read(1, r.sessions[1], r.CPU[1], gone)
+		if !ok || v != r.CPU[1] || checks != []int{0, 0, 1}[i] {
+			t.Fatalf("step %d total %s valid %v rechecks %d", i, v, ok, checks)
+		}
+	}
+}
+
 func TestSessionFinal(t *testing.T) {
 	var s Session
 	s.reconcile(120, 120) // root 20, worker 100
@@ -31,7 +98,7 @@ func TestSessionCPU(t *testing.T) {
 	// Units are arbitrary. Reaped CPU appears under the process that
 	// waited. The root is always PID 1. Process start times identify reuse.
 	u := func(start uint64, self, children time.Duration) usage {
-		return usage{start, self, children}
+		return usage{start: start, self: self, children: children}
 	}
 	const miss = -1
 	for _, tc := range []struct {

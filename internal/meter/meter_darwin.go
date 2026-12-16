@@ -138,7 +138,7 @@ func (r *Reading) add(sid, pid int) {
 	var info C.cpu_sample
 	version := C.cpu_ns(C.int(pid), &info)
 	if version != 0 {
-		r.addCPU(sid, pid, usage{uint64(info.start), time.Duration(info.self), time.Duration(info.children)})
+		r.addCPU(sid, pid, usage{start: uint64(info.start), self: time.Duration(info.self), children: time.Duration(info.children)})
 	} else if pid != sid && C.gone(C.int(pid)) == 0 {
 		// A live member with unreadable CPU invalidates this scan.
 		r.sessions[sid][pid] = usage{}

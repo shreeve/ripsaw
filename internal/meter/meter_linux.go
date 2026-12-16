@@ -61,7 +61,7 @@ func stat(line string) (int, usage, bool) {
 		}
 		cpu[i] = time.Duration(v) * (time.Second / time.Duration(ticks))
 	}
-	return sid, usage{start, cpu[0] + cpu[1], cpu[2] + cpu[3]}, true
+	return sid, usage{start: start, self: cpu[0] + cpu[1], children: cpu[2] + cpu[3]}, true
 }
 
 // A missed PID lookup during a process scan is not proof of an exit.
