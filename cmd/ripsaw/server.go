@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -116,8 +117,9 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		return
 	}
 	go func() {
-		var b [1]byte
-		conn.Read(b[:])
+		// A JSON request's trailing newline may arrive after Decode returns.
+		// Wait for EOF or a read error before treating the client as gone.
+		io.Copy(io.Discard, conn)
 		s.post(gone{c})
 	}()
 	for msg := range c.out {
