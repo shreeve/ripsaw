@@ -77,6 +77,13 @@ type deadline struct {
 }
 
 func startBackground(path string) error {
+	service, err := systemdAutostart()
+	if err != nil {
+		return err
+	}
+	if service {
+		return startUserService("/usr/bin/systemctl")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err

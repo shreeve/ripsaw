@@ -1,0 +1,15 @@
+[Unit]
+Description=Ripsaw shared task pool
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/ripsaw serve --cgroup required --idle 0
+Delegate=yes
+DelegateSubgroup=ripsaw-manager
+OOMPolicy=continue
+Restart=on-failure
+RestartSec=2
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

@@ -13,21 +13,25 @@ Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, it
 Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for the native CPU meter. No third-party Go modules.
 
 ```sh
-go build -o bin/ripsaw ./cmd/ripsaw
-bin/ripsaw run -- go build ./...
-bin/ripsaw run -l demo:batch -n 12 --progress -- sh -c 'echo "$RIPSAW_INDEX of $RIPSAW_COUNT"'
-bin/ripsaw status
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/ripsaw" ./cmd/ripsaw
+export PATH="$HOME/.local/bin:$PATH"
+ripsaw run -- go build ./...
+ripsaw run -l demo:batch -n 12 --progress -- sh -c 'echo "$RIPSAW_INDEX of $RIPSAW_COUNT"'
+ripsaw status
 ```
 
 The first run starts a pool for your user. Other shells and agents join it automatically. Use `ripsaw run -- command` without estimating parallelism. Use `-n` only to submit multiple independent tasks. Bare `ripsaw` connects or starts the pool and prints its status. The background pool exits after one idle minute.
 
+Put `~/.local/bin` on your shell's PATH to use the same executable from other terminals. Linux operators can also [enable a delegated user service](PLATFORMS.md#use-a-persistent-linux-user-service).
+
 Try this from a second terminal to see idle tasks give back their tokens.
 
 ```sh
-bin/ripsaw run -l app:wait -n 8 -- sleep 10 &
+ripsaw run -l app:wait -n 8 -- sleep 10 &
 sleep 1
-bin/ripsaw status
-bin/ripsaw run -- echo 'This can run while all eight are asleep.'
+ripsaw status
+ripsaw run -- echo 'This can run while all eight are asleep.'
 wait
 ```
 
@@ -36,23 +40,23 @@ wait
 The defaults follow measured CPU use. If you want to change a limit while work is running, use the same binary from any terminal.
 
 ```sh
-bin/ripsaw set --cpus 4       # set the pool budget to four CPU equivalents
-bin/ripsaw set --cpus auto    # resume automatic sizing without restarting workers
-bin/ripsaw set --max 12       # allow at most twelve live commands across jobs
-bin/ripsaw set --max 0        # return to automatic concurrency
-bin/ripsaw status --json
+ripsaw set --cpus 4       # set the pool budget to four CPU equivalents
+ripsaw set --cpus auto    # resume automatic sizing without restarting workers
+ripsaw set --max 12       # allow at most twelve live commands across jobs
+ripsaw set --max 0        # return to automatic concurrency
+ripsaw status --json
 ```
 
 `set` starts a pool if needed. Only supplied fields change, together in one operation. Lowering a limit pauses new starts as needed. Running tasks keep their PIDs and the queue keeps its place. Raising a limit can release queued work immediately. CPU measurement stays active even with a fixed concurrency limit.
 
-Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `bin/ripsaw serve --trace` when no pool is running.
+Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `ripsaw serve --trace` when no pool is running.
 
 ## Give a benchmark the pool
 
 Ordinary jobs start as soon as capacity permits. For measurements that need a quiet pool, request a solo run explicitly.
 
 ```sh
-bin/ripsaw run --solo -l perf:timing -- go test -run '^$' -bench . ./...
+ripsaw run --solo -l perf:timing -- go test -run '^$' -bench . ./...
 ```
 
 A solo request **pauses new starts for other jobs**. Running tasks finish naturally, even if they're asleep. Once they have all exited, the solo job gets the pool through its last attempt. A solo batch can use several CPUs. Add `--max 1` to run its tasks one at a time.

@@ -9,7 +9,7 @@ build without knowing how many compilers it will start.
 From the project directory, wrap the command you would normally run. For example,
 
 ```sh
-"$HOME/Data/Code/ripsaw/bin/ripsaw" run -l app:tests -- make test
+"$HOME/.local/bin/ripsaw" run -l app:tests -- make test
 ```
 
 - **Use the existing build flags.** Ripsaw needs no estimate of threads or memory.
@@ -41,23 +41,28 @@ the wait. Report the exit code, elapsed time, verified results, failures and log
 
 ## Find the executable
 
-Use the installed `ripsaw` or an existing checkout. These shell examples use
-`RS` for the absolute path. Set it in each terminal you use.
+Use the installed `ripsaw` on the host where the job will run. These examples
+use `RS` for the absolute path. Set it in each terminal you use.
 
 ```sh
-RS="$HOME/Data/Code/ripsaw/bin/ripsaw"
+RS="$HOME/.local/bin/ripsaw"
 "$RS" help
 ```
 
-If installed on `PATH`, use `RS=$(command -v ripsaw)` instead. To build from
-source on Linux or macOS, use Go 1.24+ and, on macOS, the Command Line Tools.
-Lean is optional. Skip the clone if the checkout already exists.
+If your installation lives elsewhere, use `RS=$(command -v ripsaw)`. Keep the
+client, working directory and shared pool under the submitting user. If the
+workload needs a temporary `HOME`, set it **after** `--` with `env HOME=...`.
+
+For a first installation from source, use Go 1.24+ and, on macOS, the
+Command Line Tools. Lean is optional. Skip the clone if you have a checkout.
+Coordinate upgrades with the pool owner and let active jobs finish first.
 
 ```sh
 repo="$HOME/Data/Code/ripsaw"
 [ -d "$repo" ] || git clone https://github.com/shreeve/ripsaw.git "$repo"
-(cd "$repo" && go build -o bin/ripsaw ./cmd/ripsaw)
-RS="$repo/bin/ripsaw"
+mkdir -p "$HOME/.local/bin"
+RS="$HOME/.local/bin/ripsaw"
+(cd "$repo" && go build -o "$RS" ./cmd/ripsaw)
 "$RS" run -h
 ```
 
@@ -68,6 +73,11 @@ Local changes add `+modified`. A build without version information reports
 Rebuilding the client leaves a running pool on its original version. The
 `version` command never starts one. The same values are available in
 `status --json` as `client_version` and `pool_version` when reported.
+
+On a [managed Linux installation](PLATFORMS.md#use-a-persistent-linux-user-service),
+the first submission asks systemd to start the delegated service. Report a
+startup failure to the operator. Keep production submissions on the default
+pool. Setting `RIPSAW_HOME` selects an independent pool for tests.
 
 ## Check a new installation in isolation
 

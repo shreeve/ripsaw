@@ -89,6 +89,51 @@ unset RIPSAW_HOME
 
 The [Linux cgroup v2 interfaces](https://docs.kernel.org/admin-guide/cgroup-v2.html) must expose the CPU controller, `cpu.stat`, `cgroup.events` and `cgroup.kill`. The server tries [atomic placement](https://man7.org/linux/man-pages/man2/clone.2.html) in a disposable group before accepting work. Hosts without the required controller, permissions or system calls use sessions in auto mode. `cgroup_fallback` gives the reason. Explicit kernel controls require a working backend and fail at startup if unavailable.
 
+## Use a persistent Linux user service
+
+Use the [sample unit](contrib/systemd/ripsaw.service) when a shared host
+requires delegated accounting even after logout or a pool restart. Install
+the [native executable](RUNNERS.md#find-the-executable) at
+`~/.local/bin/ripsaw`. Both the CLI and the service run that file.
+The example assumes systemd 254 or newer, a user manager, a unified cgroup
+v2 hierarchy and the default user cache and configuration directories.
+
+For a new installation, first check `ripsaw version`. If there is already a
+pool, arrange a handoff with its owner and let its work drain before stopping
+it. Run these commands from the checkout as the submitting user, outside any
+task, with `RIPSAW_HOME` unset. Keep any existing site-specific unit and
+limits for review.
+
+```sh
+(
+  set -euC
+  mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/ripsaw"
+  cat contrib/systemd/ripsaw.service > "$HOME/.config/systemd/user/ripsaw.service"
+  systemctl --user daemon-reload
+  printf '%s\n' systemd > "$HOME/.config/ripsaw/autostart"
+  systemctl --user enable --now ripsaw.service
+)
+ripsaw status --json
+```
+
+Check that `accounting` is `cgroup-v2` and that the pool PID matches
+`systemctl --user show ripsaw.service -p MainPID --value`. The service
+stays alive when idle. For work that must outlive the last login, ask the
+host operator to verify that the user manager stays running after logout.
+
+The optional `autostart` file under `$XDG_CONFIG_HOME/ripsaw` (normally
+`~/.config/ripsaw`) must be a regular file containing `systemd`. When the
+default socket is unavailable, bare `ripsaw`, `run` and `set` then ask
+`/usr/bin/systemctl --user start ripsaw.service` to start the pool. Startup
+errors are reported to the caller. Inspect `journalctl --user -u ripsaw.service`
+if it fails. Existing connections, explicit `serve`, `status` and `version`
+do not use this setting. An explicit `RIPSAW_HOME` keeps the usual independent
+startup behavior.
+
+To return to built-in startup, pause submissions, wait for an empty pool,
+then disable and stop the user service and move the `autostart` file aside.
+Leaving that file in place requests the service again on the next cold start.
+
 ## Linux pool controls
 
 These are **server startup options**. Leave them unset for ordinary runs.

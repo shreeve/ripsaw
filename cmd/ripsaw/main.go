@@ -178,9 +178,10 @@ func cli(args []string) int {
 	if err != nil {
 		return fail(1, err)
 	}
-	c, err := connect(path, bare || r.Op == "run" || r.Op == "set")
+	auto := bare || r.Op == "run" || r.Op == "set"
+	c, err := connect(path, auto)
 	if err != nil {
-		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		if !auto && (errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)) {
 			if r.Op == "version" {
 				fmt.Println("Pool   not running")
 				return 0

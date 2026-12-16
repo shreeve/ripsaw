@@ -112,7 +112,7 @@ func connect(path string, auto bool) (*net.UnixConn, error) {
 			return conn, nil
 		}
 	}
-	return nil, fmt.Errorf("pool did not start, try ripsaw serve: %w", err)
+	return nil, fmt.Errorf("pool did not start at %s: %w", path, err)
 }
 
 const protocol = 1
