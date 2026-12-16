@@ -172,7 +172,35 @@ for ((i=0;i<100;i++)); do [[ ! -f "$tmp/next" ]] || break; sleep 0.05; done
 [[ -f "$tmp/next" ]]
 "$dest" version | grep "switching to $tag"
 "$dest" set --sample 80ms >/dev/null
+# An operator can give a pending update a bounded window, even with
+# detached work running. Killing only the private updater releases its lock.
+wait_drain() {
+  for ((i=0;i<100;i++)); do
+    if "$dest" status --json | grep -q '"update_draining":true'; then return 0; fi
+    sleep 0.05
+  done
+  fail "drain never active"
+}
+reject "$dest" update --drain=-1s
+"$dest" update --drain 15s &
+drainer=$!
+wait_drain
+kill -TERM "$drainer"
+wait "$drainer" || true
+"$dest" version | grep "switching to $tag"
+"$dest" update --drain 15s &
+drainer=$!
+wait_drain
+"$dest" version | grep "draining for $tag"
+"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' > "$tmp/late.id" 2>"$tmp/late.notice" &
+late=$!
+for ((i=0;i<100;i++)); do [[ ! -s "$tmp/late.notice" ]] || break; sleep 0.05; done
+grep -q 'before submitting' "$tmp/late.notice"
+[[ ! -s "$tmp/late.id" ]]
 touch "$tmp/second"
+wait "$drainer"
+wait "$late"
+[[ $(<"$tmp/late.id") == 3 ]]
 for ((i=0;i<100;i++)); do
   if state=$("$dest" status --json 2>/dev/null) && [[ $state == *"\"pool_release\":\"$tag\""* ]]; then break; fi
   sleep 0.05
@@ -180,8 +208,8 @@ done
 [[ $state == *"\"pool_release\":\"$tag\""* && $state == *'"sample_ms":80'* && $state == *'"max_live":1'* && $state == *'"budget":1'* ]]
 [[ $(<"$receipt/stdout") == once && $(<"$receipt/result.json") == *'"code":0'* ]]
 "$dest" version | grep "PID $server)"
-[[ $state == *'"starts":2'* ]]
-"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' | grep -x 3
+[[ $state == *'"starts":3'* ]]
+"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' | grep -x 4
 "$dest" update | grep 'current'
 "$dest" stop
 wait "$server"

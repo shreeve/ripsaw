@@ -57,6 +57,7 @@ type snapshot struct {
 	ClientVersion  string  `json:"client_version,omitempty"`
 	PoolRelease    string  `json:"pool_release,omitempty"`
 	PendingRelease string  `json:"pending_release,omitempty"`
+	Draining       bool    `json:"update_draining,omitempty"`
 	ClientRelease  string  `json:"client_release,omitempty"`
 
 	Solo        *soloView         `json:"solo,omitempty"`
@@ -226,7 +227,9 @@ func (v *snapshot) write(w io.Writer) {
 			fmt.Fprintf(w, "Pool memory.high %d bytes   •   %d high events\n", *r.MemoryHigh, r.MemoryEvents["high"])
 		}
 	}
-	if v.PendingRelease != "" {
+	if v.Draining {
+		fmt.Fprintln(w, "Updating to", v.PendingRelease, "• new submissions waiting outside the pool while accepted jobs finish")
+	} else if v.PendingRelease != "" {
 		fmt.Fprintln(w, "Update pending • switching to", v.PendingRelease, "when idle")
 	}
 	if v.Solo != nil {

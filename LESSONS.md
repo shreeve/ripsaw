@@ -96,6 +96,17 @@ Check pressure before the first dispatch and independently of the CPU scan.
 [Memory pressure](DESIGN.md#memory-pressure) describes the platform mapping,
 status fields and release conditions.
 
+## Pending updates under continuous submissions
+
+During a rolling upgrade, two busy Linux pools still served the previous
+binary more than 25 minutes after accepting a new target. Both had zero
+queued tasks but still owned running children. A pause inside dispatch
+would strand accepted work and prevent the very condition needed to switch.
+An optional [bounded drain](DESIGN.md#updating-a-busy-pool) waits before
+submission instead. Test it with a connected job, an accepted batch, a
+late detached caller and a real process handoff. Also check timeout and
+updater exit so a failed upgrade cannot leave a stale admission lock.
+
 ## How to recognize a regression
 
 Start with one question. **Which queued command could safely run right now,

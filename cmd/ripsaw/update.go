@@ -158,7 +158,7 @@ func installLatest(exe string, app, cliOnly bool) (string, string, error) {
 	return tag, rev, nil
 }
 
-func update(app, cliOnly bool) error {
+func update(app, cliOnly bool, drain time.Duration) error {
 	if os.Getenv("RIPSAW_ACTIVE") == "1" {
 		return errors.New("run update outside a Ripsaw task")
 	}
@@ -218,28 +218,38 @@ func update(app, cliOnly bool) error {
 		return errors.New(msg.Error)
 	}
 	if msg.Pending {
+		if drain > 0 {
+			return drainUpdate(path, tag, rev, drain)
+		}
 		fmt.Printf("Pool update to %s pending. It will switch automatically when all jobs finish.\n", tag)
 		return nil
 	}
 	if msg.Reload {
 		// The inherited listener queues this probe until the new server is ready.
-		conn, err := connect(path, false)
-		if err != nil {
+		if err := verifyPool(path, tag, rev); err != nil {
 			return err
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(12 * time.Second))
-		if err = send(conn, request{Op: "status"}); err != nil {
-			return err
-		}
-		var probe reply
-		if err = json.NewDecoder(conn).Decode(&probe); err != nil {
-			return err
-		}
-		if probe.Status == nil || probe.Status.PoolVersion != rev || probe.Status.PoolRelease != tag {
-			return errors.New("could not verify the new pool, check ripsaw version")
 		}
 	}
 	fmt.Println("Client and pool current:", tag)
+	return nil
+}
+
+func verifyPool(path, tag, rev string) error {
+	conn, err := connect(path, false)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(12 * time.Second))
+	if err = send(conn, request{Op: "status"}); err != nil {
+		return err
+	}
+	var probe reply
+	if err = json.NewDecoder(conn).Decode(&probe); err != nil {
+		return err
+	}
+	if probe.Status == nil || probe.Status.PoolVersion != rev || probe.Status.PoolRelease != tag {
+		return errors.New("could not verify the new pool, check ripsaw version")
+	}
 	return nil
 }

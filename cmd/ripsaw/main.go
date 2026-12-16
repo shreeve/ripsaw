@@ -25,7 +25,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
-  ripsaw update [--app | --cli-only]
+  ripsaw update [--app | --cli-only] [--drain DURATION]
   ripsaw cancel ID
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
@@ -64,7 +64,8 @@ func cli(args []string) int {
 	var asJSON bool
 	switch r.Op {
 	case "update":
-		const updateUsage = "usage: ripsaw update [--app | --cli-only]"
+		const updateUsage = "usage: ripsaw update [--app | --cli-only] [--drain DURATION]"
+		drain := f.Duration("drain", 0, "wait this long for accepted jobs while new callers defer submission (e.g. 2m)")
 		app := f.Bool("app", false, "install Ripsaw.app on macOS even if absent")
 		cliOnly := f.Bool("cli-only", false, "skip the Mac app")
 		f.Usage = func() {
@@ -74,10 +75,10 @@ func cli(args []string) int {
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
-		if f.NArg() != 0 || (*app && *cliOnly) {
+		if f.NArg() != 0 || (*app && *cliOnly) || *drain < 0 {
 			return fail(2, updateUsage)
 		}
-		if err := update(*app, *cliOnly); err != nil {
+		if err := update(*app, *cliOnly, *drain); err != nil {
 			return fail(1, err)
 		}
 		return 0
@@ -208,6 +209,9 @@ func cli(args []string) int {
 	if err != nil {
 		return fail(1, err)
 	}
+	if r.Op == "run" {
+		waitForDrain(path)
+	}
 	auto := bare || r.Op == "run" || r.Op == "set"
 	c, err := connect(path, auto)
 	if err != nil {
@@ -336,6 +340,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			return 0
 		}
 		if v := msg.Status; v != nil {
+			if v.PendingRelease != "" {
+				v.Draining = activeDrain(c.RemoteAddr().String())
+			}
 			if version {
 				fmt.Println(v.versionLine())
 				return msg.Code

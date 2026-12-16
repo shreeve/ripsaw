@@ -43,7 +43,9 @@ func (v *snapshot) versionLine() string {
 		pool = "unreported"
 	}
 	line := fmt.Sprintf("Pool   %s (PID %d)", pool, v.PID)
-	if v.PendingRelease != "" {
+	if v.Draining {
+		line += " · draining for " + v.PendingRelease + " (new submissions waiting)"
+	} else if v.PendingRelease != "" {
 		line += " · switching to " + v.PendingRelease + " when idle"
 	}
 	return line

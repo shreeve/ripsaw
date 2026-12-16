@@ -128,6 +128,32 @@ The pool checks these inputs at startup and roughly once a second on the existin
 
 The same event loop serializes submissions, completions, readings and settings. Each settings request carries only the supplied keys. The pool validates the whole change before applying it. A new CPU budget changes the balance immediately, using the same two readings. A new sample period updates outstanding provisional charges so that reconciling them cannot add or lose service. An explicit live limit stays fixed when the budget changes. An automatic limit follows the new budget.
 
+## Updating a busy pool
+
+An idle handoff needs zero outstanding jobs. A run of overlapping submissions
+can keep a pending upgrade waiting even if no single job runs very long.
+CPU balance and an empty task queue alone are insufficient. The old process
+still owns child exit statuses, open pipes, retries and detached results.
+
+The optional `ripsaw update --drain 2m` uses a cooperative wait in the
+submitting CLI. After the installed binary is verified and the pool accepts a
+pending upgrade, the updater observes the old pool and takes an exclusive
+advisory lock in its private directory. New top-level runs from participating
+clients wait before connecting. They print the reason to stderr and have no
+job ID yet. This includes detached submissions. Work already inside the pool
+continues normally, including unstarted tasks in an accepted batch. Status,
+cancellation and inline nested commands remain available. A submission that
+already passed the check can still enter the old pool.
+
+The updater waits in the foreground. The lock releases on stream closure,
+timeout or updater exit. The command verifies the serving revision separately
+after releasing callers. A timeout leaves the normal idle handoff pending.
+Check `ripsaw version` or `status --json` for `pending_release` and
+`update_draining`. Older clients can bypass the wait. Avoid draining when an
+active job depends on a separate new submission. Interrupting the updater
+lets those submissions through. A job that never exits still prevents a
+safe switch. The normal `update` keeps accepting work without a pause.
+
 ## Several agents on one machine
 
 Two agents can run the same command in the same project. Each submission is a job, so the pool can recognize a new caller without a distinct label or a guessed CPU count.
