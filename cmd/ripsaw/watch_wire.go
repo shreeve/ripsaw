@@ -48,8 +48,11 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 	host, _ := os.Hostname()
 	hello := watchEvent{Type: "hello", Time: initial.Time, watchHello: &watchHello{
 		Version: buildVersion(), Release: releaseTag, Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
-		Capabilities: []string{"overview", "solo", "job_finished", "gap"},
+		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress"},
 	}}
+	if hello.OS == "linux" {
+		hello.Capabilities = append(hello.Capabilities, "rates")
+	}
 	frame := watchFrame{V: 1, Pool: s.watch.id}
 	batch := []watchEvent{hello, initial}
 	for {

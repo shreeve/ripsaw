@@ -75,6 +75,70 @@ a solo release from a gap or disconnect.
   `disk` have the same meaning as in status. Disk reports at most eight
   contributors and gives `omitted_contributors` if more matched.
 
+### Progress for an exact label
+
+With the `group_progress` capability, each visible group can include this
+optional `progress` object. For example, a group with 45 running and 482
+waiting could show **317 of 844 done**.
+
+```json
+{"total":844,"done":317,"failed":0,"withdrawn":0,"job_id":27}
+```
+
+Count each input once. `done` counts successes and `failed` counts final
+nonzero exits, including stopped attempts that end in failure. An input
+waiting to retry still counts as waiting. During cancellation, `withdrawn`
+counts inputs removed from the queue, including queued retries.
+
+```text
+total = done + failed + withdrawn + running + waiting
+```
+
+Show `done + failed` as resolved, distinguishing failures from successes.
+Use running and waiting alone if progress is absent. Only a single outstanding
+submission has a `job_id`. Pair it with `pool_id` for a stable identity and use
+`job_finished` for the final result. A label can be reused.
+
+Each overview replaces the prior counts. Overlapping submissions with the
+same label share a live total. When one finishes its inputs leave that total,
+so the fraction can move backward. Never add historical completions to it.
+Project totals across multiple labels may be incomplete when groups are omitted.
+
+### Elapsed time for one submission
+
+Single-job `progress` and the terminal `job_finished.job` can carry two
+optional Unix timestamps in milliseconds from the pool's clock. A group
+with multiple jobs omits both timestamps.
+
+- `submitted_ms` records when the pool accepted the submission.
+- `first_start_ms` records when the pool confirmed the first successful
+  process launch. It stays fixed across later inputs and retries. A job
+  that never starts has no such field.
+
+For elapsed time, subtract `first_start_ms` from the same frame's `ts_ms`.
+This includes delays between attempts and excludes the initial queue wait.
+While waiting to start, use `ts_ms - submitted_ms` for queue age. Clamp
+negative results to zero if the source clock changes. A remote viewer's
+local wall clock may differ from the pool's.
+
+### Optional Linux host rates
+
+When `hello.capabilities` includes `rates`, an overview may contain a
+`rates` object. These are host totals in integer bytes per second, including
+work outside Ripsaw. They have no effect on admission.
+
+| Fields | Source |
+| --- | --- |
+| `disk_read_bps`, `disk_write_bps` | [Whole disk counters](https://docs.kernel.org/block/stat.html) from device-backed entries in `/sys/block`. |
+| `net_rx_bps`, `net_tx_bps` | [Network byte counters](https://docs.kernel.org/networking/statistics.html) from device-backed interfaces in `/sys/class/net`. |
+
+The first observer starts a shared sampler. Allow two readings about a
+second apart. Faster streams can repeat the latest rates. Missing fields
+mean unavailable. Zero is a measured rate. A counter reset, device change
+or incomplete scan invalidates the affected pair until two readings agree
+on the device set. Readings expire after two seconds. A host exposing only
+virtual interfaces such as loopback and bridges may have no network rates.
+
 ## Bounds
 
 One shared producer serves up to eight observers. It stops when the last

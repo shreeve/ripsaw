@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,83 @@ func TestWatchOverview(t *testing.T) {
 	g = v.Groups[0]
 	if g.Jobs != 2 || g.Held != "" || g.Holds["job limit"] != 19999 || g.Waiting != 20001 {
 		t.Fatal("mixed holds", g)
+	}
+}
+
+func TestWatchProgress(t *testing.T) {
+	s := observationPool(2)
+	now := time.Now()
+	p := s.pool
+	j := p.Add(pool.Spec{Label: "demo:batch", Count: 4, Retries: 1})
+	w := newWatcher(watchFast)
+	s.subscribe(w)
+	defer s.watch.stop()
+	original := (<-w.initial).Groups[0].Progress
+	check := func(expected watchProgress) {
+		t.Helper()
+		g := s.overview(now).Groups[0]
+		if g.Progress == nil || *g.Progress != expected ||
+			g.Running+g.Waiting+expected.Done+expected.Failed+expected.Withdrawn != expected.Total {
+			t.Fatalf("group %+v, progress %+v, want %+v", g, g.Progress, expected)
+		}
+	}
+	p.Finish(p.Next(now), 1, time.Millisecond) // queued retry
+	check(watchProgress{Total: 4, JobID: j.ID})
+	p.Finish(p.Next(now), 0, time.Millisecond)
+	live := p.Next(now)
+	check(watchProgress{Total: 4, Done: 1, JobID: j.ID})
+	p.Cancel(j) // withdraw a fresh input and one retry
+	check(watchProgress{Total: 4, Done: 1, Withdrawn: 2, JobID: j.ID})
+	k := p.Add(pool.Spec{Label: j.Label, Count: 3})
+	p.Finish(p.Next(now), 1, time.Millisecond)
+	check(watchProgress{Total: 7, Done: 1, Failed: 1, Withdrawn: 2})
+	if b, err := json.Marshal(s.overview(now).Groups[0]); err != nil || bytes.Contains(b, []byte(`"job_id"`)) {
+		t.Fatal("multiple submissions must not carry a single identity", string(b), err)
+	}
+	p.Finish(live, 130, time.Millisecond)
+	check(watchProgress{Total: 3, Failed: 1, JobID: k.ID})
+	if original == nil || *original != (watchProgress{Total: 4, JobID: j.ID}) {
+		t.Fatal("mutated previous overview", original)
+	}
+}
+
+func TestWatchProgressTimes(t *testing.T) {
+	s := observationPool(1)
+	now := time.Now()
+	j := s.pool.Add(pool.Spec{Label: "demo:queue", Count: 2})
+	s.jobs[j] = &batch{submittedMS: 10}
+	w := newWatcher(watchFast)
+	s.subscribe(w)
+	defer s.watch.stop()
+	before := (<-w.initial).Groups[0].Progress
+	if before.SubmittedMS != 10 || before.FirstStartMS != 0 {
+		t.Fatal("queued job", before)
+	}
+	t1 := s.pool.Next(now)
+	s.jobs[j].firstStartMS = 25
+	started := s.overview(now).Groups[0].Progress
+	s.pool.Finish(t1, 0, time.Millisecond)
+	k := s.pool.Add(j.Spec)
+	s.jobs[k] = &batch{submittedMS: 40}
+	mixed := s.overview(now).Groups[0].Progress
+	if mixed.JobID != 0 || mixed.watchTimes != (watchTimes{}) {
+		t.Fatal("mixed submission times", mixed)
+	}
+	s.pool.Cancel(k)
+	after := s.overview(now).Groups[0].Progress
+	if after.JobID != j.ID || after.watchTimes != (watchTimes{SubmittedMS: 10, FirstStartMS: 25}) ||
+		started.watchTimes != after.watchTimes || before.FirstStartMS != 0 {
+		t.Fatal(before, started, after)
+	}
+}
+
+func TestWatchProgressOverflow(t *testing.T) {
+	g := watchGroup{}
+	for _, n := range []int{math.MaxInt, 1, 1} {
+		g.add(&pool.Job{Spec: pool.Spec{Count: n}, Cancelled: true})
+	}
+	if g.Progress != nil {
+		t.Fatal("partial total after overflow", g.Progress)
 	}
 }
 

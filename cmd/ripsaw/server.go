@@ -58,6 +58,7 @@ type server struct {
 }
 type batch struct {
 	submittedMS  int64
+	firstStartMS int64
 	diskNotified bool
 	solo         *soloView
 	client       *client
@@ -271,11 +272,7 @@ func serveListener(l *net.UnixListener, lock *os.File, cfg config, readPressure 
 }
 
 func (s *server) loop(readPressure func() pressure.Reading) error {
-	defer func() {
-		if s.watch.ticker != nil {
-			s.watch.ticker.Stop()
-		}
-	}()
+	defer s.watch.stop()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -525,6 +522,9 @@ func (s *server) start(t *pool.Task) {
 		return
 	}
 	pid := cmd.Process.Pid
+	if b.firstStartMS == 0 {
+		b.firstStartMS = time.Now().UnixMilli()
+	}
 	s.starts++
 	r := &process{pid: pid, group: group, probe: meter.NewProbe()}
 	s.procs[t] = r
@@ -620,7 +620,7 @@ func (s *server) finished(e exit) {
 
 func (s *server) complete(j *pool.Job) {
 	if j.Complete() {
-		s.watch.finished(j, s.jobs[j].result)
+		s.watch.finished(j, s.jobs[j])
 	}
 	if j.Solo || s.pool.Solo() != nil {
 		s.notifySolo()

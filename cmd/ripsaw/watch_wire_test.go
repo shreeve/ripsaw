@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,14 +79,17 @@ func TestWatchDoesNotStartOrKeepPoolAlive(t *testing.T) {
 }
 
 type watchReceipt struct {
-	Type     string          `json:"type"`
-	Pool     string          `json:"pool_id"`
-	Seq      int             `json:"seq"`
-	Interval int             `json:"interval_ms"`
-	Job      *watchJob       `json:"job"`
-	Solo     json.RawMessage `json:"solo"`
-	Counts   watchCounts     `json:"counts"`
-	Omitted  watchRemainder  `json:"omitted"`
+	Time         int64           `json:"ts_ms"`
+	Groups       []*watchGroup   `json:"groups"`
+	Capabilities []string        `json:"capabilities"`
+	Type         string          `json:"type"`
+	Pool         string          `json:"pool_id"`
+	Seq          int             `json:"seq"`
+	Interval     int             `json:"interval_ms"`
+	Job          *watchJob       `json:"job"`
+	Solo         json.RawMessage `json:"solo"`
+	Counts       watchCounts     `json:"counts"`
+	Omitted      watchRemainder  `json:"omitted"`
 }
 
 func watchTestConn(t *testing.T) (*net.UnixConn, func(string) watchReceipt) {
@@ -137,6 +142,12 @@ func TestWatchRealJobs(t *testing.T) {
 	startPool(t, 1)
 	c, read := watchTestConn(t)
 	hello := read("hello")
+	if !slices.Contains(hello.Capabilities, "group_progress") {
+		t.Fatal(hello.Capabilities)
+	}
+	if slices.Contains(hello.Capabilities, "rates") != (runtime.GOOS == "linux") {
+		t.Fatal(hello.Capabilities)
+	}
 	if hello.Interval != 1000 || string(read("overview").Solo) != "null" {
 		t.Fatal(hello)
 	}
@@ -168,6 +179,14 @@ func TestWatchRealJobs(t *testing.T) {
 		t.Fatal("pool identity changed")
 	}
 	state := next("overview")
+	if len(state.Groups) != 1 || state.Groups[0].Progress == nil {
+		t.Fatal("lost progress on reconnect", state)
+	}
+	progress := state.Groups[0].Progress
+	if progress.Total != 1 || progress.JobID != 3 || progress.SubmittedMS <= 0 ||
+		progress.FirstStartMS < progress.SubmittedMS || progress.FirstStartMS > state.Time {
+		t.Fatal("invalid launch time on reconnect", progress, state.Time)
+	}
 	if state.Counts.Running != 1 || state.Omitted.Groups != 0 || !bytes.Contains(state.Solo, []byte(`"id":3`)) {
 		t.Fatal(state)
 	}
@@ -175,7 +194,7 @@ func TestWatchRealJobs(t *testing.T) {
 	if e := next("solo"); !bytes.Contains(e.Solo, []byte(`"state":"ending"`)) {
 		t.Fatal(string(e.Solo))
 	}
-	if j := next("job_finished").Job; j.Result != "cancelled" || j.Code != 130 {
+	if j := next("job_finished").Job; j.Result != "cancelled" || j.Code != 130 || j.watchTimes != progress.watchTimes {
 		t.Fatal(j)
 	}
 	if e := next("solo"); string(e.Solo) != "null" {

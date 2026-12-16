@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"runtime"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/pool"
@@ -28,7 +29,20 @@ type watchSolo struct {
 	Solo *soloView `json:"solo"` // explicit null means shared
 }
 
+type watchTimes struct {
+	SubmittedMS  int64 `json:"submitted_ms,omitempty"`
+	FirstStartMS int64 `json:"first_start_ms,omitempty"`
+}
+
+func (b *batch) watchTimes() watchTimes {
+	if b == nil {
+		return watchTimes{}
+	}
+	return watchTimes{SubmittedMS: b.submittedMS, FirstStartMS: b.firstStartMS}
+}
+
 type watchJob struct {
+	watchTimes
 	ID     int    `json:"id"`
 	Label  string `json:"label"`
 	Total  int    `json:"total"`
@@ -49,6 +63,7 @@ type watchEvent struct {
 }
 
 type watchHub struct {
+	rates   *rateFeed
 	id      string
 	clients map[*watcher]bool
 	labels  map[string]int // outstanding submissions by exact label, only while observed
@@ -116,6 +131,9 @@ func (s *server) subscribe(w *watcher) {
 			h.labels[j.Label]++
 		}
 		h.ticker = time.NewTicker(watchFast)
+		if runtime.GOOS == "linux" {
+			h.rates = startRates()
+		}
 		h.tick = h.ticker.C
 		h.phase = 0
 		h.last = s.soloStatus()
@@ -126,10 +144,20 @@ func (s *server) subscribe(w *watcher) {
 
 func (h *watchHub) leave(w *watcher) {
 	delete(h.clients, w)
-	if len(h.clients) == 0 && h.ticker != nil {
+	if len(h.clients) == 0 {
+		h.stop()
+	}
+}
+
+func (h *watchHub) stop() {
+	if h.ticker != nil {
 		h.ticker.Stop()
 		h.ticker, h.tick, h.last = nil, nil, nil
 		h.labels = nil
+	}
+	if h.rates != nil {
+		close(h.rates.stop)
+		h.rates = nil
 	}
 }
 
@@ -164,7 +192,7 @@ func (h *watchHub) solo(next *soloView) {
 	}
 }
 
-func (h *watchHub) finished(j *pool.Job, result reply) {
+func (h *watchHub) finished(j *pool.Job, b *batch) {
 	if len(h.clients) == 0 {
 		return
 	}
@@ -173,13 +201,15 @@ func (h *watchHub) finished(j *pool.Job, result reply) {
 		delete(h.labels, j.Label)
 	}
 	status := "success"
+	result := b.result
 	if j.Cancelled && result.Code == 130 {
 		status = "cancelled"
 	} else if result.Code != 0 || result.Error != "" || j.Failed != 0 {
 		status = "failure"
 	}
 	e := watchEvent{Type: "job_finished", Time: time.Now().UnixMilli(), Job: &watchJob{
-		ID: j.ID, Label: j.Label, Total: j.Count, Done: j.Done, Failed: j.Failed, Result: status, Code: result.Code,
+		watchTimes: b.watchTimes(),
+		ID:         j.ID, Label: j.Label, Total: j.Count, Done: j.Done, Failed: j.Failed, Result: status, Code: result.Code,
 	}}
 	for w := range h.clients {
 		w.offer(e)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"time"
 
@@ -23,9 +24,44 @@ type watchCounts struct {
 type watchGroup struct {
 	Label string `json:"label"`
 	watchCounts
-	CPUs  *float64       `json:"cpus"`
-	Held  string         `json:"held,omitempty"`
-	Holds map[string]int `json:"holds"`
+	Progress *watchProgress `json:"progress,omitempty"`
+	CPUs     *float64       `json:"cpus"`
+	Held     string         `json:"held,omitempty"`
+	Holds    map[string]int `json:"holds"`
+}
+
+// Input outcomes for the submissions still present at this snapshot.
+// A retry stays in waiting/running until it has a terminal outcome.
+type watchProgress struct {
+	watchTimes
+	Total     int `json:"total"`
+	Done      int `json:"done"`
+	Failed    int `json:"failed"`
+	Withdrawn int `json:"withdrawn"`
+	JobID     int `json:"job_id,omitempty"`
+}
+
+func (g *watchGroup) add(j *pool.Job) {
+	g.watchCounts.add(j)
+	if g.Jobs == 1 {
+		g.Progress = &watchProgress{JobID: j.ID}
+	}
+	p := g.Progress
+	if p == nil || j.Count > math.MaxInt-p.Total {
+		// Never publish a partial or wrapped progress fraction.
+		g.Progress = nil
+		return
+	}
+	if g.Jobs > 1 {
+		p.JobID = 0
+		p.watchTimes = watchTimes{}
+	}
+	p.Total += j.Count
+	p.Done += j.Done
+	p.Failed += j.Failed
+	if j.Cancelled {
+		p.Withdrawn += j.Count - j.Done - j.Failed - j.Running
+	}
 }
 
 type watchRemainder struct {
@@ -50,6 +86,7 @@ type watchOverview struct {
 	Memory     pressure.Reading `json:"memory"`
 	Pressure   bool             `json:"memory_pressure"`
 	Disk       *watchDisk       `json:"disk"`
+	Rates      *watchRates      `json:"rates,omitempty"`
 	Counts     watchCounts      `json:"counts"`
 	Groups     []*watchGroup    `json:"groups"`
 	Omitted    watchRemainder   `json:"omitted"`
@@ -72,6 +109,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 		Groups: make([]*watchGroup, 0, min(watchGroupLimit, len(p.Jobs))),
 	}
 	v.Accounting, _ = s.groups.Accounting()
+	v.Rates = s.watch.rates.current(now)
 	byLabel := make(map[string]*watchGroup, watchGroupLimit)
 	add := func(label string) *watchGroup {
 		g, seen := byLabel[label]
@@ -110,7 +148,10 @@ func (s *server) overview(now time.Time) *watchOverview {
 				continue
 			}
 		} else {
-			g.watchCounts.add(j)
+			g.add(j)
+			if g.Jobs == 1 && g.Progress != nil {
+				g.Progress.watchTimes = s.jobs[j].watchTimes()
+			}
 		}
 		if j.Waiting() == 0 {
 			continue
