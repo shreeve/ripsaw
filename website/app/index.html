@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#06090e">
+    <title>Ripsaw — One CPU budget for all your agents</title>
+    <meta name="description" content="Coordinate builds and tests across AI coding agents and terminals. Ripsaw measures actual CPU use and starts work as capacity returns on macOS and Linux.">
+    <link rel="canonical" href="https://shreeve.github.io/ripsaw/">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Ripsaw — Many agents. One machine.">
+    <meta property="og:description" content="Share one CPU budget across your builds, tests and coding agents on macOS and Linux.">
+    <meta property="og:url" content="https://shreeve.github.io/ripsaw/">
+    <meta property="og:image" content="https://shreeve.github.io/ripsaw/assets/processor.webp">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="icon.png">
+    <link rel="apple-touch-icon" href="icon.png">
+    <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="assets/processor.webp" as="image">
+    <link rel="stylesheet" href="index.css">
+    <script src="@rip/tailwind.min.js"></script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="fallback" class="wrap">
+      <h1>Ripsaw</h1>
+      <p>Share a CPU budget across your builds, tests and AI coding agents on macOS and Linux.</p>
+      <a href="https://github.com/shreeve/ripsaw#install-or-update">Installation and developer guide →</a>
+    </div>
+    <script type="module">
+      import { bootApp } from './@rip/rip.min.js'
+      const base = location.pathname.endsWith('/ripsaw/') ? '/ripsaw' : ''
+      await bootApp({ url: new URL('bundle.json', document.baseURI).href, base })
+      document.getElementById('fallback').remove()
+      if (location.hash) {
+        await document.fonts.ready
+        requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: 'instant' }))
+      }
+    </script>
+  </body>
+</html>

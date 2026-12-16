@@ -1,0 +1,129 @@
+import { Icon } from './ui.rip'
+
+# Same 10-CPU host and soft budget as DESIGN.md. A new check arrives
+# after the burst. Keep the first and second quiet readings distinct.
+STEPS =! [
+  { name: 'Build starts', x: 100, build: 1, check: 0, balance: '+3', title: 'One command starts.', note: 'Four tests use four CPUs. A build borrows one CPU token at launch. Its compiler can still start multiple workers.' }
+  { name: 'CPU burst', x: 236, build: 6, check: 0, balance: '−2', title: 'The build fans out.', note: 'The build and its children now use six CPUs. The pool is two over budget. Running work continues, but a new check waits.' }
+  { name: 'First reading', x: 353, build: 0, check: 0, balance: '−2', title: 'The build waits for I/O.', note: 'CPU use drops to four. Ripsaw uses the higher of two recent readings, so one quiet sample keeps the check waiting.' }
+  { name: 'Second reading', x: 435, build: 0, check: 0, balance: '+4', title: 'Four tokens return.', note: 'A second quiet reading confirms the drop. The build is still alive, but it now costs zero CPUs. The check can start.' }
+  { name: 'Check starts', x: 600, build: 0, check: 1, balance: '+3', title: 'The check gets a turn.', note: 'The new check takes one token while the build is still waiting on I/O. If the build wakes up, Ripsaw measures it again.' }
+]
+
+# The chart is a schematic. Its horizontal axis follows events, not wall time.
+Plot = component
+  @position: number
+  render
+    svg class: 'curve', viewBox: '0 0 600 164', preserveAspectRatio: 'none', aria-hidden: 'true'
+      defs
+        linearGradient id: 'aqua', x1: 0, y1: 0, x2: 0, y2: 1
+          stop offset: '0%', stop-color: '#13efc2', stop-opacity: 0.46
+          stop offset: '100%', stop-color: '#13efc2', stop-opacity: 0.04
+        linearGradient id: 'sky', x1: 0, y1: 0, x2: 0, y2: 1
+          stop offset: '0%', stop-color: '#439bff', stop-opacity: 0.62
+          stop offset: '100%', stop-color: '#308aff', stop-opacity: 0.11
+        linearGradient id: 'violet', x1: 0, y1: 0, x2: 0, y2: 1
+          stop offset: '0%', stop-color: '#af8bff', stop-opacity: 0.66
+          stop offset: '100%', stop-color: '#9878ff', stop-opacity: 0.22
+        clipPath id: 'seen'
+          rect x: 0, y: 0, width: position, height: 164
+        g id: 'traces'
+          path d: 'M0 104H600V164H0Z', fill: 'url(#aqua)'
+          path d: 'M26 104L35 89H116C145 89 146 61 164 61S193 14 220 14H284C304 14 309 104 341 104Z', fill: 'url(#sky)'
+          path d: 'M26 104L35 89H116C145 89 146 61 164 61S193 14 220 14H284C304 14 309 104 341 104', fill: 'none', stroke: '#539fff', stroke-width: 2
+          path d: 'M455 104L467 89H600V104Z', fill: 'url(#violet)'
+          path d: 'M455 104L467 89H600', stroke: '#b190ff', stroke-width: 2, fill: 'none'
+          path d: 'M0 104H600', stroke: '#22e4bd', stroke-width: 2
+      path d: 'M0 14H600M0 74H600M0 134H600M0 163H600', stroke: '#ffffff13'
+      use href: '#traces', opacity: 0.22
+      g clip-path: 'url(#seen)'
+        use href: '#traces'
+      path d: 'M0 44H600', stroke: '#bed0db', stroke-dasharray: '4 5', opacity: 0.74
+      line x1: position, x2: position, y1: 3, y2: 164, stroke: '#ffffffa0'
+      circle cx: position, cy: (if position is 236 then 14 else if position is 100 or position is 600 then 89 else 104), r: 4, fill: 'white', stroke: '#0d1722', stroke-width: 2
+
+export Pool = component
+  index := 4
+  step ~= STEPS[index]
+  timer := 0
+
+  # Let the hero start this example without creating a second timer.
+  start: ->
+    play() unless timer
+
+  mounted: -> window.addEventListener('ripsaw:demo', start)
+
+  stop: ->
+    clearInterval(timer)
+    timer = 0
+
+  choose: (n) ->
+    stop()
+    index = n
+
+  play: ->
+    if timer
+      stop()
+      return
+    index = 0 if index is STEPS.length - 1
+    timer = window.setInterval((->
+      index += 1
+      stop() if index is STEPS.length - 1
+    ), 4200)
+
+  beforeUnmount: ->
+    stop()
+    window.removeEventListener('ripsaw:demo', start)
+
+  render
+    section class: 'wrap demo', id: 'demo', aria-label: 'Interactive CPU scheduling example'
+      div class: 'flex justify-between items-center gap-2'
+        div class: 'flex items-center gap-3'
+          Icon name: 'pulse', class: 'mint size-6'
+          h2
+            span class: 'hidden sm:inline', 'Shared CPU pool'
+            span class: 'sm:hidden', 'CPU pool demo'
+          span class: 'tag', 'Simulation'
+        button type: 'button', class: 'control flex items-center gap-2', @click: play
+          Icon name: (if timer then 'pause' else 'play'), class: 'size-3.5'
+          span (if timer then 'Pause' else if index is 4 then 'Play example' else 'Continue')
+      div class: 'demo-grid'
+        div class: 'stats'
+          div class: 'flex items-center justify-between'
+            span 'CPU budget'
+            strong '8 of 10 CPUs'
+          div
+            span
+              i class: 'dot tests'
+              'Tests'
+            strong '4 CPUs'
+          div
+            span
+              i class: 'dot build'
+              'Build'
+              if index >= 2
+                small 'Waiting for I/O'
+            strong "#{step.build} CPU#{if step.build is 1 then '' else 's'}"
+          div
+            span
+              i class: 'dot check'
+              'Check'
+              if index is 1 or index is 2
+                small 'Waiting for CPU'
+              if index is 3
+                small 'Ready'
+            strong (if step.check then '1 CPU' else '—')
+          div class: 'balance'
+            span 'Token balance'
+            strong class: (if index is 1 or index is 2 then 'amber' else 'mint'), step.balance
+        div class: 'plot'
+          Plot position: step.x
+          span class: 'limit', '8 budget'
+          div class: 'steps'
+            for item, n in STEPS
+              button type: 'button', aria-label: item.name, aria-pressed: (if index is n then 'true' else 'false'), @click: (-> choose(n))
+                span class: 'step-name', item.name
+                span class: 'step-number', "0#{n+1}"
+      div class: 'explain', aria-live: 'polite'
+        strong step.title
+        span step.note

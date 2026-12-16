@@ -1,0 +1,103 @@
+import { Icon, Snippet } from '../components/ui.rip'
+import { Pool } from '../components/pool.rip'
+import { Tour } from '../components/tour.rip'
+
+REPO =! 'https://github.com/shreeve/ripsaw'
+INSTALL =! 'curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash'
+AGENTS =! 'Use the shared Ripsaw pool for builds and tests. Wrap the usual foreground command once with ripsaw run -- and keep its flags. Use -n only for independent inputs. If blocked, inspect ripsaw status --json and report the hold reason. Leave pool limits alone, stay connected and report the exit code.'
+
+Brand = component
+  render
+    a class: 'brand inline-flex items-center gap-2.5', href: '#top'
+      img src: 'icon.png', width: 38, height: 38, alt: ''
+      'Ripsaw'
+
+export Home = component
+  render
+    div id: 'top'
+      header class: 'wrap flex items-center justify-between'
+        Brand
+        nav class: 'flex items-center', aria-label: 'Main'
+          a class: 'optional', href: '#demo', 'How it works'
+          a class: 'optional', href: '#dashboard', 'Mac app'
+          a class: 'inline-flex items-center gap-1', href: "#{REPO}#readme"
+            'Docs'
+            Icon name: 'exit', class: 'size-3.5'
+          a href: REPO, class: 'github inline-flex items-center gap-2'
+            Icon name: 'github', class: 'size-[18px]'
+            'GitHub'
+      main
+        section class: 'hero'
+          div class: 'wrap relative'
+            img class: 'chip', src: 'assets/processor.webp', alt: '', fetchpriority: 'high'
+            div class: 'pitch relative'
+              div class: 'eyebrow flex items-center gap-2.5'
+                Icon name: 'pulse', class: 'size-5'
+                'Adaptive CPU scheduler'
+              h1
+                'Many agents.'
+                span class: 'gradient block', 'One machine.'
+              p 'Ripsaw gives your AI agents, builds, and tests one shared CPU budget. It measures real usage and starts the next job when there’s room.'
+              div class: 'actions flex items-center gap-3'
+                a href: '#install', class: 'action primary'
+                  Icon name: 'terminal', class: 'size-5'
+                  'Install Ripsaw'
+                a href: '#demo', class: 'action secondary', @click: (-> window.dispatchEvent(Event.new('ripsaw:demo')))
+                  Icon name: 'play', class: 'size-4'
+                  'Try the demo'
+              p class: 'platforms', 'macOS & Linux   ·   ARM64 & x86-64'
+        Pool
+        section class: 'wrap chapter agents', id: 'agents'
+          div
+            p class: 'eyebrow', 'For coding agents'
+            h2 'Every agent thinks it has the machine to itself.'
+            p class: 'bodycopy', 'Open three worktrees. Ask one agent to build, another to test, and a third to lint. Each tool can decide to use all your cores. None of them knows what the other two just started.'
+            p class: 'bodycopy', 'Wrap each command once. The first starts a pool. The others join it automatically under the same user on that host.'
+            a href: "#{REPO}/blob/main/RUNNERS.md", class: 'link'
+              'Read the agent guide'
+              Icon name: 'arrow', class: 'size-4'
+          div class: 'examples'
+            p class: 'smallcap', 'One command per worktree'
+            Snippet label: 'command examples', text: "ripsaw run -l api:build -- make build\nripsaw run -l web:tests -- npm test\nripsaw run -l app:lint -- make lint"
+            p class: 'smallcap', 'Add to AGENTS.md'
+            Snippet label: 'agent instructions', text: AGENTS
+        Tour
+        section class: 'wrap chapter install', id: 'install'
+          div class: 'get'
+            p class: 'eyebrow', 'Get started'
+            h2 'Run your first job.'
+            p class: 'bodycopy', 'Install once per user on each Mac or Linux host. The installer picks the right binary for ARM64 or x86-64 and checks its SHA-256 digest.'
+            div class: 'flex flex-wrap gap-x-6'
+              a href: "#{REPO}/blob/main/install.sh", class: 'link'
+                'Inspect installer'
+                Icon name: 'exit', class: 'size-4'
+              a href: "#{REPO}/releases/latest", class: 'link'
+                'Latest release'
+                Icon name: 'exit', class: 'size-4'
+          div class: 'questions'
+            details
+              summary 'Will it slow down a running build?'
+              p 'By default, Ripsaw controls when new commands start. Running tools keep their own parallelism and can exceed the budget. Unrelated programs still compete for CPU.'
+            details
+              summary 'Where should I run it?'
+              p
+                'Install it wherever your commands run. Each user has a separate pool on each host by default. Linux builders can also use delegated cgroup v2 for project weights and stronger process cleanup. '
+                a href: "#{REPO}/blob/main/PLATFORMS.md", 'Compare platforms →'
+            details
+              summary 'Can I run a batch of inputs?'
+              p 'Yes. Use -n 12 to run a command twelve times. Each task gets its own RIPSAW_INDEX from 1 to 12. For one build with many compiler threads, submit just once.'
+          div class: 'examples'
+            p class: 'smallcap', '01   Install the CLI'
+            Snippet label: 'installer', text: INSTALL
+            p class: 'smallcap', '02   Try it in this shell'
+            Snippet label: 'first run', text: "export PATH=\"$HOME/.local/bin:$PATH\"\nripsaw run -- echo 'Hello from Ripsaw'"
+            p class: 'smallcap', 'Optional   ·   Mac dashboard'
+            Snippet label: 'Mac app installation', text: "ripsaw update --app\nopen /Applications/Ripsaw.app"
+            p class: 'footnote', 'macOS 14 or later. The app is ad hoc signed and has no Apple notarization. Run ripsaw update on each host to keep installations current.'
+      footer class: 'wrap flex flex-wrap items-center justify-between gap-6'
+        Brand
+        div class: 'flex items-center flex-wrap gap-6'
+          a href: "#{REPO}#readme", 'Documentation'
+          a href: "#{REPO}/releases", 'Releases'
+          a href: "#{REPO}/issues", 'Issues'
+          a href: 'https://github.com/shreeve/rip', 'Built with Rip'

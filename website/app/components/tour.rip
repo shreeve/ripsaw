@@ -1,0 +1,32 @@
+import { Icon } from './ui.rip'
+
+VIEWS =! [
+  { name: 'Stacked', image: 'progress', alt: '96-CPU Mac dashboard with three workloads, their progress bars, and stacked CPU use over fifteen minutes.', text: 'Follow each workload by color. Switch to Heatmap to see the same moment across all 96 logical CPUs.' }
+  { name: 'Heatmap', image: 'heatmap', alt: 'Heatmap of 96 logical CPUs, one per row, with a blue line for whole-machine usage.', text: 'Each row follows one logical CPU. Brighter cells show busier processors across all programs. The blue line tracks total host usage.' }
+  { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool and the waiting jobs name the Solo owner.', text: 'Give a benchmark the pool with --solo. Running tasks finish first. Everyone waiting can see who holds the pool and why.' }
+  { name: 'Job details', image: 'details', alt: 'The job inspector lists individual compiler jobs and their CPU holds.', text: 'Open a local workload to inspect individual jobs. See which have started and what’s holding the rest.' }
+]
+
+export Tour = component
+  current := 0
+  view ~= VIEWS[current]
+  render
+    section id: 'dashboard', class: 'tour'
+      div class: 'wrap'
+        div class: 'text-center'
+          p class: 'eyebrow', 'Native Mac app'
+          h2 'See what runs. Know what waits.'
+          p class: 'bodycopy mx-auto', 'Switch between your Mac and Linux builders over SSH. The app keeps up to 15 minutes of history for every active host, even in the menu bar.'
+        div class: 'switcher flex mx-auto'
+          for item, n in VIEWS
+            button type: 'button', aria-pressed: (if n is current then 'true' else 'false'), @click: (-> current = n), item.name
+        button class: 'shot mx-auto block relative w-full', type: 'button', aria-label: 'Enlarge dashboard', @click: (-> document.getElementById('zoom').showModal())
+          img src: "assets/#{view.image}.webp", width: 2480, height: 1584, alt: view.alt
+          span
+            Icon name: 'expand', class: 'size-5'
+        p class: 'caption', aria-live: 'polite', view.text
+        p class: 'footnote text-center', 'Native screenshots with sample data'
+        dialog id: 'zoom', aria-label: 'Dashboard screenshot', @click: (-> document.getElementById('zoom').close())
+          button type: 'button', aria-label: 'Close screenshot'
+            Icon name: 'close', class: 'size-5'
+          img src: "assets/#{view.image}.webp", alt: view.alt, loading: 'lazy'
