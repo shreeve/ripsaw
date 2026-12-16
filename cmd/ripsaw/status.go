@@ -29,6 +29,7 @@ type jobView struct {
 	MaxLabel  int    `json:"max_label,omitempty"`
 	MemoryMax int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir string `json:"output_dir,omitempty"`
+	Affinity  string `json:"affinity,omitempty"`
 }
 type taskView struct {
 	Job       int           `json:"job"`
@@ -110,6 +111,7 @@ func (s *server) status() *snapshot {
 		if b := s.jobs[j]; b != nil {
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
+			row.Affinity = b.client.Affinity
 		}
 		if row.Waiting > 0 {
 			row.Held = p.JobBlocked(j)

@@ -20,7 +20,7 @@ import (
 const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
-             [-r retries] [-t duration] [--weight n] [--memory-max size]
+             [-r retries] [-t duration] [--weight n] [--memory-max size] [--on cpus]
              [--solo [--why reason]] [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw version
@@ -61,6 +61,11 @@ func cli(args []string) int {
 	f := flag.NewFlagSet(r.Op, flag.ContinueOnError)
 	var asJSON bool
 	switch r.Op {
+	case "_exec-on":
+		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
+			return fail(2, "use ripsaw run --on")
+		}
+		return fail(126, execOn(args[1], args[2], args[3:]))
 	case "serve", "set":
 		cfg, code := settings(f, args[1:], &r, &asJSON)
 		if code >= 0 {
@@ -78,6 +83,14 @@ func cli(args []string) int {
 		}
 	case "run":
 		s := &r.Spec
+		var on string
+		f.Func("on", "Linux CPU list or named group for this command, e.g. 6 or 0-3", func(value string) error {
+			if strings.TrimSpace(value) == "" {
+				return errors.New("expected a CPU list or group name")
+			}
+			on = value
+			return nil
+		})
 		f.StringVar(&s.Label, "l", "", "project:job")
 		f.IntVar(&s.Count, "n", 1, "number of tasks")
 		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this job (zero for no limit)")
@@ -122,7 +135,15 @@ func cli(args []string) int {
 		}
 		r.Env = os.Environ()
 		if os.Getenv("RIPSAW_ACTIVE") == "1" {
+			if on != "" {
+				return fail(2, "request --on on the outermost run")
+			}
 			return nested(r)
+		}
+		if on != "" {
+			if err := place(&r, on); err != nil {
+				return fail(2, err)
+			}
 		}
 	case "version", "--version":
 		if len(args) != 1 {

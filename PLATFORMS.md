@@ -31,6 +31,37 @@ Linux checks affinity, effective CPU sets and finite `cpu.max` values up to the 
 
 The pool refreshes its inputs roughly once a second. On Linux it follows both shrinkage and expansion of the allowed CPU set. A server started with an explicit `GOMAXPROCS` still respects that ceiling in automatic mode. An explicit `set --cpus 2` fixes the soft budget even when the quota changes. Use `set --cpus auto` to resume automatic sizing. A lower budget can make the balance negative while existing workers continue.
 
+## Linux CPU placement
+
+Use placement for measurements or tools that require particular logical CPUs.
+For instance, on a host where CPU 6 is available, run
+
+```sh
+ripsaw run -l perf:latency --solo --why "compare latency on CPU 6" --on 6 -t 5m -- ./benchmark
+```
+
+Use a sorted list of disjoint ranges such as `0-1,3,6` for a larger set.
+To name sets, put a JSON object in `~/.config/ripsaw/cpus.json`, or under
+`$XDG_CONFIG_HOME/ripsaw` when set. Choose names that start with a letter.
+For example, on a machine with eight logical CPUs, the file might contain
+
+```json
+{"timing":"0,2","other":"1,3-7"}
+```
+
+`--on timing` applies that set to each attempt. The client resolves the name
+on the machine where it submits the job. The worker checks the inherited set,
+applies the mask and reads it back before executing the program. Its children
+inherit the mask. The program sees the list in `RIPSAW_CPUS`. Status reports
+the request in `jobs[].affinity`. CPU IDs from 0 through 8191 are supported.
+
+A bad name, malformed list or macOS request fails at submission. If the
+requested CPUs are unavailable at launch, the attempt fails with 126 without
+running the program. Both Linux accounting modes support placement. No CPUs
+are reserved, and a program can change its own affinity later. Several tasks
+with the same mask can share those CPUs. Use `--solo` separately when other
+jobs in the pool must wait.
+
 ## Start a delegated Linux pool
 
 Ordinary shell invocations can use session accounting without setup. For kernel sharing, give a foreground server a dedicated [delegated cgroup v2 subtree](https://systemd.io/CGROUP_DELEGATION/). Ripsaw recognizes a manager leaf named `ripsaw-manager`. Its parent must be a writable, dedicated delegation below the visible mount root. Ripsaw never moves other processes into or out of that tree.

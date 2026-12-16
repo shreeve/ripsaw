@@ -76,3 +76,10 @@ func TestMemorySize(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectEmptyCPUSelection(t *testing.T) {
+	private(t)
+	check(t, 2, "run", "--on", "", "--", "true")
+	t.Setenv("RIPSAW_ACTIVE", "1")
+	check(t, 2, "run", "--on", "0", "--", "true")
+}

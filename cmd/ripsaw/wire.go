@@ -26,6 +26,7 @@ type request struct {
 	Timeout   time.Duration
 	MemoryMax int64  `json:",omitempty"`
 	Why       string `json:",omitempty"`
+	Affinity  string `json:",omitempty"` // requested CPU list for status, applied by the worker
 	Detach    bool   `json:",omitempty"`
 	Progress  bool
 	Notices   bool // understands intermediate notices without progress updates
