@@ -5,6 +5,7 @@ package meter
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -27,6 +28,26 @@ static int host_ticks(uint64_t *busy, uint64_t *idle) {
  return count;
 }
 
+// A zombie has no getsid result on Darwin. It still has readable CPU
+// time until wait transfers that time to its parent. Count it once.
+static int family_id(int pid) {
+ int sid = getsid(pid);
+ if (sid >= 0) return sid;
+ struct proc_bsdshortinfo info = {0};
+ if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 1, &info, sizeof(info)) == sizeof(info)
+     && info.pbsi_status == SZOMB && info.pbsi_ppid > 1) {
+   return getsid(info.pbsi_ppid);
+ }
+ return -1;
+}
+
+static int gone(int pid) {
+ struct kinfo_proc info = {0};
+ int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+ size_t size = sizeof(info);
+ return sysctl(name, 4, &info, &size, NULL, 0) == 0 && size == 0;
+}
+
 static int pressure(void) {
  int level = 0;
  size_t size = sizeof(level);
@@ -36,7 +57,7 @@ static int pressure(void) {
 }
 
 typedef struct {
- uint64_t family, self, runnable, start, rd, wr;
+ uint64_t children, self, runnable, start, rd, wr;
 } cpu_sample;
 
 // V4 adds runnable time for live threads. Older systems can still bill CPU
@@ -54,15 +75,18 @@ static int cpu_ns(int pid, cpu_sample *out) {
   out->start = v4.ri_proc_start_abstime;
   out->rd=v4.ri_diskio_bytesread;
   out->wr=v4.ri_diskio_byteswritten;
-  ticks += v4.ri_child_user_time + v4.ri_child_system_time;
-  out->family = (__uint128_t)ticks * scale.numer / scale.denom;
-  return 1;
+  ticks = v4.ri_child_user_time + v4.ri_child_system_time;
+  out->children = (__uint128_t)ticks * scale.numer / scale.denom;
+  return 4;
  }
  #endif
  struct rusage_info_v1 v1 = {0};
  if (proc_pid_rusage(pid, RUSAGE_INFO_V1, (rusage_info_t *)&v1)) return 0;
- ticks = v1.ri_user_time + v1.ri_system_time + v1.ri_child_user_time + v1.ri_child_system_time;
- out->family = (__uint128_t)ticks * scale.numer / scale.denom;
+ out->start = v1.ri_proc_start_abstime;
+ ticks = v1.ri_user_time + v1.ri_system_time;
+ out->self = (__uint128_t)ticks * scale.numer / scale.denom;
+ ticks = v1.ri_child_user_time + v1.ri_child_system_time;
+ out->children = (__uint128_t)ticks * scale.numer / scale.denom;
  return 1;
 }
 */
@@ -77,6 +101,14 @@ import (
 	"github.com/shreeve/ripsaw/internal/pressure"
 	"github.com/shreeve/ripsaw/internal/storage"
 )
+
+func departed(pid int, start uint64) bool {
+	if C.gone(C.int(pid)) != 0 {
+		return true
+	}
+	var info C.cpu_sample
+	return C.cpu_ns(C.int(pid), &info) != 0 && info.start != 0 && uint64(info.start) != start
+}
 
 func ReadPressure() pressure.Reading {
 	return pressure.Darwin(int(C.pressure()))
@@ -104,11 +136,19 @@ func CoreClasses() []CoreClass {
 
 func (r *Reading) add(sid, pid int) {
 	var info C.cpu_sample
-	if C.cpu_ns(C.int(pid), &info) != 0 {
-		r.CPU[sid] += time.Duration(info.family)
+	version := C.cpu_ns(C.int(pid), &info)
+	if version != 0 {
+		r.addCPU(sid, pid, usage{uint64(info.start), time.Duration(info.self), time.Duration(info.children)})
+	} else if pid != sid && C.gone(C.int(pid)) == 0 {
+		// A live member with unreadable CPU invalidates this scan.
+		r.sessions[sid][pid] = usage{}
 	}
 	if r.live[sid] == nil {
 		r.live[sid] = make(map[int]activity)
+	}
+	if version != 4 {
+		r.live[sid][pid] = activity{}
+		return
 	}
 	if r.IO != nil && info.start != 0 {
 		task := r.IO[sid]
@@ -137,6 +177,7 @@ func read(roots []int, withIO bool) (Reading, error) {
 	}
 	ids := targets(roots)
 	r.live = make(map[int]map[int]activity, len(roots))
+	r.sessions = make(map[int]family, len(roots))
 	n := int(C.proc_listallpids(nil, 0))
 	if n <= 0 {
 		return r, errors.New("cannot size process list")
@@ -154,7 +195,7 @@ func read(roots []int, withIO bool) (Reading, error) {
 		if pid <= 1 || ids[int(pid)] {
 			continue
 		}
-		sid := int(C.getsid(pid))
+		sid := int(C.family_id(pid))
 		if _, ok := r.CPU[sid]; !ok {
 			continue
 		}

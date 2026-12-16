@@ -270,6 +270,13 @@ On Linux, `cgroup_fallback` explains why the pool is using sessions. Look at
 `capacity.quota_cpus` for a visible Linux quota and compare `host.idle` with
 `balance`. A full machine can still have spare pool tokens.
 
+In session mode, a worker may outlive an intermediate helper and get
+collected outside the family. A first drop can show up in `missed_samples`.
+The optional `tasks[].session_rebases` counts confirmed corrections during
+this attempt. A past correction does not by itself hold a job. Check the
+current `held` and `warning` fields. The pool trace records `miss`, `rebase`
+and `fallback` events.
+
 If a live task shows low CPU use, take two snapshots a second apart. High
 `demand.waiting_threads` suggests contention. Low usage and little wait are
 consistent with sleeping or blocking on I/O. Missing or partial readings are

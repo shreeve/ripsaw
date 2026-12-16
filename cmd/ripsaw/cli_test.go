@@ -44,10 +44,11 @@ func private(t *testing.T) string {
 	return dir
 }
 
-func startPool(t *testing.T, n int) *exec.Cmd {
+func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	t.Helper()
 	private(t)
-	cmd := command("serve", "--sample", "50ms", "--cpus", strconv.Itoa(n))
+	args := []string{"serve", "--sample", "50ms", "--cpus", strconv.Itoa(n)}
+	cmd := command(append(args, flags...)...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -178,15 +179,30 @@ func TestClientDeath(t *testing.T) {
 // The policy test covers exact negative balances independent of the host.
 func TestFanOut(t *testing.T) {
 	startPool(t, 1)
-	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
-	script := `
+	runBursts(t, `
  busy() { while [ ! -f "$1" ]; do :; done; }
  for phase in 1 2; do
    busy "$1.$phase" &
    busy "$1.$phase" &
    wait
    read -r next || exit 1
- done`
+ done`)
+}
+
+// The helper exits first. Its worker stays in the same session, but its CPU
+// time can disappear from the family sum when another process reaps it.
+func TestSessionOrphan(t *testing.T) {
+	startPool(t, 1, "--cgroup=off")
+	runBursts(t, `
+ for phase in 1 2; do
+   sh -c 'while [ ! -f "$1" ]; do :; done &' helper "$1.$phase"
+   read -r next || exit 1
+ done`)
+}
+
+func runBursts(t *testing.T, script string) {
+	t.Helper()
+	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
 	root := command("run", "-l", "a:build", "-t", "30s", "--", "sh", "-c", script, "build", release)
 	input, err := root.StdinPipe()
 	if err != nil {

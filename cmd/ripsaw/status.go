@@ -41,6 +41,7 @@ type taskView struct {
 	PID       int           `json:"pid"`
 	Seconds   float64       `json:"seconds"`
 	CPU       float64       `json:"cpus"`
+	Rebases   uint64        `json:"session_rebases,omitempty"`
 	Misses    int           `json:"missed_samples,omitempty"`
 	Pending   bool          `json:"pending"`
 	Resources *cgroup.Stats `json:"resources,omitempty"`
@@ -155,7 +156,7 @@ func (s *server) status() *snapshot {
 		v.Tasks = append(v.Tasks, taskView{
 			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
 			StartedMS: t.Started.UnixMilli(), Seconds: now.Sub(t.Started).Seconds(), CPU: t.Rate,
-			Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
+			Rebases: r.session.Rebases, Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
 			probe: r.probe, members: r.members,
 		})
 	}

@@ -19,6 +19,21 @@ work they were meant to describe. [DESIGN.md](DESIGN.md) describes the current r
 | Ripsaw yielded after eight starts, then waited for another event despite capacity. Polling status could hide this. | Check events between starts and keep dispatching while eligible work remains. [Test without polling](cmd/ripsaw/refill_test.go). |
 | A monitor grouped different memory waits under one label, or treated repeated job reports as distinct incidents. | Identify the check that prevented a start. Separate snapshots, jobs, attempts and elapsed time. A gap between snapshots can hide both a stall and its recovery. |
 
+## A missing child can strand a token
+
+With a one-CPU budget, a helper started a busy worker and exited first.
+The worker finished in the original session. Its CPU time disappeared
+from the family sum. The meter kept reporting a decrease and the fallback
+charged a sleeping parent one CPU until it exited. An unrelated command
+waited the entire five seconds of the [regression test](cmd/ripsaw/cli_test.go).
+The same workload passed when the helper waited for its child.
+
+Carrying the old sum forward alone lost time from busy siblings during
+staggered exits. Preserve their observed work. Check [consecutive losses,
+late transfers and PID reuse](internal/meter/session_test.go) and
+[delayed collection](internal/meter/session_live_test.go). Require another
+burst and recovery with the same live parent and no status traffic.
+
 ## A chain of short measurements
 
 A whole-pool timing run used about one CPU on a 22-CPU host. Twelve ordinary submissions

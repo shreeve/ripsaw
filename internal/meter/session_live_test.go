@@ -1,0 +1,172 @@
+//go:build darwin || linux
+
+package meter
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// One dedicated session, one root, and one CPU-bound descendant. Commands
+// synchronize through markers, so the ordering does not depend on machine load.
+func memberProcess(dir, role string) *exec.Cmd {
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestMeterMemberHelper$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RIPSAW_TEST_MEMBER="+role, "GORACE=atexit_sleep_ms=0")
+	cmd.Stderr = os.Stderr
+	return cmd
+}
+
+func untilFile(t *testing.T, name string) {
+	t.Helper()
+	end := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(name); err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("timeout waiting for %s", name)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func touchFile(t *testing.T, name string) {
+	t.Helper()
+	if err := os.WriteFile(name, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMeterMemberHelper(t *testing.T) {
+	role := os.Getenv("RIPSAW_TEST_MEMBER")
+	if role == "" {
+		return
+	}
+	child := memberProcess(".", "worker")
+	switch role {
+	case "orphan":
+		if err := memberProcess(".", "helper").Run(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "root-ready")
+		untilFile(t, "finish")
+	case "helper":
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// Deliberately exit first. The worker continues in the same session.
+	case "wait":
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "root-ready")
+		untilFile(t, "reap")
+		if err := child.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "reaped")
+		untilFile(t, "finish")
+	case "worker":
+		for {
+			var r syscall.Rusage
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.Utime.Nano()+r.Stime.Nano() > int64(150*time.Millisecond) {
+				break
+			}
+			for i := 0; i < 10000; i++ {
+			}
+		}
+		touchFile(t, "ready")
+		untilFile(t, "release")
+		touchFile(t, "leaving")
+	default:
+		t.Fatalf("unknown helper %q", role)
+	}
+	os.Exit(0)
+}
+
+func TestLiveSessionCounters(t *testing.T) {
+	for _, role := range []string{"wait", "orphan"} {
+		t.Run(role, func(t *testing.T) {
+			d := t.TempDir()
+			mark := func(name string) { touchFile(t, filepath.Join(d, name)) }
+			wait := func(name string) { untilFile(t, filepath.Join(d, name)) }
+			cmd := memberProcess(d, role)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				for _, k := range []string{"release", "reap", "finish"} {
+					mark(k)
+				}
+				if err := cmd.Wait(); err != nil {
+					t.Error(err)
+				}
+			}()
+			wait("root-ready")
+			wait("ready")
+			root := cmd.Process.Pid
+			var s Session
+			read := func() (time.Duration, bool) {
+				t.Helper()
+				r, err := Read([]int{root})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s.Read(r, root)
+			}
+			initial, ok := read()
+			if !ok || initial < 100*time.Millisecond {
+				t.Fatalf("missed CPU-bound member: %s", initial)
+			}
+			mark("release")
+			wait("leaving")
+			if role == "wait" {
+				// Delay wait until several scans have had a chance to see a zombie.
+				for i := 0; i < 5; i++ {
+					time.Sleep(15 * time.Millisecond)
+					if v, ok := read(); !ok || v < initial || s.Rebases != 0 {
+						t.Fatalf("lost child before wait: before=%s now=%s adjustments=%d", initial, v, s.Rebases)
+					}
+				}
+				mark("reap")
+				wait("reaped")
+			}
+			end := time.Now().Add(2 * time.Second)
+			var current time.Duration
+			for valid := 0; valid < 4; {
+				time.Sleep(15 * time.Millisecond)
+				if time.Now().After(end) {
+					t.Fatalf("counter failed to recover: before=%s now=%s adjustments=%d", initial, current, s.Rebases)
+				}
+				// The first drop is a miss. An init process that leaves a
+				// zombie visible may preserve its CPU without a drop.
+				current, ok = read()
+				if ok {
+					valid++
+				} else {
+					valid = 0
+				}
+			}
+			if s.Rebases > 1 || role == "wait" && s.Rebases != 0 {
+				t.Fatalf("unexpected adjustments after %s: %d", role, s.Rebases)
+			}
+			if current < initial || current > initial+100*time.Millisecond {
+				t.Fatalf("implausible total: before=%s after=%s", initial, current)
+			}
+		})
+	}
+}

@@ -59,6 +59,7 @@ type batch struct {
 type process struct {
 	pid     int
 	group   *cgroup.Attempt
+	session meter.Session
 	last    meter.Observation
 	demand  *meter.Demand
 	probe   meter.Probe
@@ -486,6 +487,8 @@ func (s *server) finished(e exit) {
 			e.code = 125
 			b.result = reply{Error: "cgroup cleanup failed: " + err.Error(), Code: e.code}
 		}
+	} else {
+		e.cpu = r.session.Final(e.cpu)
 	}
 	delete(s.procs, t)
 	measured := max(t.CPU, e.cpu)
@@ -558,17 +561,25 @@ func (s *server) sample() {
 		read = meter.ReadForIO
 	}
 	reading, err := read(ids)
+	if err != nil {
+		reading = meter.Reading{}
+	}
 	if due {
 		s.startDisk(now, reading.IO)
 	}
 	s.scanErr = err
 	totals := make(map[*pool.Task]time.Duration, len(s.procs))
 	for t, r := range s.procs {
-		cpu, ok := reading.CPU[r.pid]
+		var cpu time.Duration
+		var ok bool
 		if r.group != nil {
 			cpu, ok = r.group.CPU()
-		} else if err != nil {
-			ok = false
+		} else {
+			past := r.session.Rebases
+			cpu, ok = r.session.Read(reading, r.pid)
+			if s.cfg.trace && r.session.Rebases != past {
+				s.record("rebase", t, 0, fmt.Sprintf(" count=%d", r.session.Rebases))
+			}
 		}
 		if ok {
 			totals[t] = cpu
@@ -587,7 +598,7 @@ func (s *server) sample() {
 			reason := "missing"
 			if err != nil && r.group == nil {
 				reason = "scan"
-			} else if _, ok := totals[t]; ok {
+			} else if _, ok := totals[t]; ok || r.session.Confirming() {
 				reason = "decrease"
 			}
 			s.record("miss", t, 0, fmt.Sprintf(" misses=%d reason=%s", t.Misses, reason))

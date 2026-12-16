@@ -45,3 +45,4 @@ jobs:
           use-github-cache: false
       - run: test -z "$(gofmt -l lean/*.go)"
       - run: go test -tags=lean -count=1 -v ./lean
+      - run: go test -tags=lean -count=1 -v -run '^TestSessionAgainstLean$' ./internal/meter

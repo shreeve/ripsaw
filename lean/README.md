@@ -7,6 +7,7 @@ From the repository root, with Elan and Go installed, run
 ```sh
 (cd lean && lake build && lake env leanchecker)
 go test -tags=lean -count=1 -v ./lean
+go test -tags=lean -count=1 -v -run '^TestSessionAgainstLean$' ./internal/meter
 ```
 
 Lake uses the version in [lean-toolchain](lean-toolchain). All proofs use the standard library. The Go test runs only when the `lean` build tag is present.
@@ -15,6 +16,7 @@ Lake uses the version in [lean-toolchain](lean-toolchain). All proofs use the st
 
 | Model | Guarantee | Assumptions |
 | --- | --- | --- |
+| [Session](Ripsaw/Session.lean) | Directly observed CPU survives a disappearing worker. A first drop makes no permanent correction. A transfer that catches up is counted once. With a stable sum and no new CPU, the second scan yields a usable, fixed total. | The meter supplies valid family sums and direct increments within Go’s duration range. These checks begin after process identity and exit checks. |
 | [Capacity](Ripsaw/Capacity.lean) | A positive quota keeps at least one launch token. The budget stays within the existing ceiling and is the smallest whole count covering the quota when that ceiling allows it. Applying ancestor limits in either order gives the same budget. | The starting bound, quota and period are positive integers. The OS reports every relevant limit. |
 | [Accounting](Ripsaw/Accounting.lean) | Each new launch debits exactly one token across two windows. A permitted launch alone cannot cause debt. Removing an attempt cannot reduce the free balance. A fully idle exit has no second refund. | Nonnegative CPU rates already rounded to millionths of a CPU. Each window has its own provisional count. |
 | [Recovery](Ripsaw/Recovery.lean) | Two fitting readings open the CPU gate. No rule using only observed history can admit earlier while always respecting the latest bill and rejecting every isolated single-reading opening. | A fixed budget and fully measured, unchanged set of tasks. Work may immediately return to its previous rate. Other admission checks are separate. |
@@ -34,6 +36,11 @@ Imagine one CPU and a busy command. Its next reading is zero. At that instant a 
 This is a conditional result. It leaves open whether rejecting every such dip is worth the delay, how often to measure, and what happens when work resumes after two quiet readings. It gives no wall-clock bound and makes no throughput claim.
 
 ## Does the Go code agree?
+
+[SessionCases.lean](SessionCases.lean) exercises 1,080 combinations of prior
+time, previous corrections, pending loss, directly measured time and the family
+sum. [The comparison](../internal/meter/session_lean_test.go) checks the total,
+correction, remaining deficit and whether to publish the sample.
 
 [HandoffCases.lean](HandoffCases.lean) generates 1,820 handoffs with up to 12 waiting jobs, cancellations, intervening starts and live counts. [The comparison](handoff_test.go) checks outstanding turns, admission and the next Go dispatch after a late arrival.
 

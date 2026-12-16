@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/pressure"
@@ -34,29 +35,47 @@ var ticks = ticksPerSecond()
 
 func CoreClasses() []CoreClass { return nil }
 
-func stat(line string) (int, time.Duration, bool) {
+func stat(line string) (int, usage, bool) {
 	// The command name can contain spaces, newlines and closing parentheses.
 	i := strings.LastIndexByte(line, ')')
 	if i < 0 {
-		return 0, 0, false
+		return 0, usage{}, false
 	}
 	fields := strings.Fields(line[i+1:])
-	if len(fields) < 15 {
-		return 0, 0, false
+	if len(fields) < 20 {
+		return 0, usage{}, false
 	}
 	sid, err := strconv.Atoi(fields[3])
 	if err != nil {
-		return 0, 0, false
+		return 0, usage{}, false
 	}
-	var total int64
-	for _, s := range fields[11:15] {
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil || start == 0 {
+		return 0, usage{}, false
+	}
+	var cpu [4]time.Duration
+	for i, s := range fields[11:15] {
 		v, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || v < 0 {
-			return 0, 0, false
+			return 0, usage{}, false
 		}
-		total += v
+		cpu[i] = time.Duration(v) * (time.Second / time.Duration(ticks))
 	}
-	return sid, time.Duration(total) * (time.Second / time.Duration(ticks)), true
+	return sid, usage{start, cpu[0] + cpu[1], cpu[2] + cpu[3]}, true
+}
+
+// A missed PID lookup during a process scan is not proof of an exit.
+func departed(pid int, start uint64) bool {
+	_, err := syscall.Getpgid(pid)
+	if err == syscall.ESRCH {
+		return true
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	_, u, ok := stat(string(data))
+	return ok && u.start != start
 }
 
 func ReadPressure() pressure.Reading {
@@ -84,6 +103,7 @@ func Read(roots []int) (Reading, error) {
 	}
 	ids := targets(roots)
 	r.Members = make(map[int][]int, len(roots))
+	r.sessions = make(map[int]family, len(roots))
 	read := func(name string, pid int, root bool) {
 		b, err := os.ReadFile("/proc/" + name + "/stat")
 		if err != nil {
@@ -100,7 +120,7 @@ func Read(roots []int) (Reading, error) {
 		} else if _, ok := r.CPU[sid]; !ok {
 			return
 		}
-		r.CPU[sid] += cpu
+		r.addCPU(sid, pid, cpu)
 		r.Members[sid] = append(r.Members[sid], pid)
 	}
 	for _, pid := range roots {

@@ -10,10 +10,11 @@ import (
 
 // Reading omits a session on a failed read, rather than manufacturing idle time.
 type Reading struct {
-	CPU     map[int]time.Duration
-	live    map[int]map[int]activity
-	IO      map[int]storage.Task
-	Members map[int][]int // session membership for optional Linux diagnostics
+	CPU      map[int]time.Duration
+	sessions map[int]family
+	live     map[int]map[int]activity
+	IO       map[int]storage.Task
+	Members  map[int][]int // session membership for optional Linux diagnostics
 }
 
 func targets(roots []int) map[int]bool {

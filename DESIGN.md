@@ -144,13 +144,38 @@ Project weights always influence the next eligible start. In a delegated Linux p
 
 The host line in status shows activity across the whole machine. It provides a cross-check against the pool's readings. Using host load as an additional debit would risk charging the same work twice.
 
-An unreadable or decreasing task counter preserves the last charge through two misses. The third miss changes the charge to one estimated token and paces further launches from that job. A returning cumulative counter is measured from the last good reading. This compromise can undercharge parallel work during a meter failure. The independent live limit still applies.
+An unreadable task counter preserves the last charge through two misses. The third miss changes the charge to one estimated token and paces further launches from that job. A returning cumulative counter is measured from the last good reading. This compromise can undercharge parallel work during a meter failure. The independent live limit still applies.
+
+### When a child outlives its parent
+
+A session total can shrink. A helper exits first, its worker finishes later,
+and a process outside the session collects the worker’s CPU time. The
+original command may still be alive. A normal `wait` can also briefly make
+the sum look low if it happens between two process reads.
+
+The [session meter](internal/meter/session.go) compares process IDs and start
+times. It checks that a missing process has exited or its PID has been reused.
+An unreadable root, a changed root identity, a missing live member or a
+backwards individual counter invalidates the interval and breaks confirmation.
+Delegated Linux accounting uses the kernel’s cumulative counter directly.
+
+For a valid scan, the new total must cover both the reported family sum
+plus previous corrections and the previous total plus directly observed
+process work. The latter excludes child time inherited through `wait`.
+Take the larger value. If the reported sum falls short, treat the first
+drop as a miss. On the next complete scan carry forward only the deficit
+common to both scans. A normal transfer that catches up needs no correction.
+A stable sleeper now recovers on its own. The two CPU windows still apply.
+
+Session samples can miss CPU between the last sighting of a worker and
+its exit outside the family. Unrelated child transfers can also mask a loss.
+The [Lean checks](lean/Ripsaw/Session.lean) assume valid measurements.
 
 ## How to check it
 
 ```sh
 go test -race ./...
-go test -v -run 'TestFanOut|TestSleepersAndCancellation|TestAgentBehindSleepers|TestSolo' ./cmd/ripsaw
+go test -v -run 'TestFanOut|TestSessionOrphan|TestSleepersAndCancellation|TestAgentBehindSleepers|TestSolo' ./cmd/ripsaw
 go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
 go test -v -run 'Pressure|Memory|DarwinLevels' ./internal/... ./cmd/ripsaw
 ```
