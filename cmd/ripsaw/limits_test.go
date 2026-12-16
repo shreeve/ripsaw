@@ -8,7 +8,10 @@ import (
 )
 
 func TestCrossSubmissionLimit(t *testing.T) {
-	startPool(t, 4)
+	// Two tokens would allow both clients to launch even before a CPU
+	// reading. A shared limit is the only reason the second one must wait.
+	const budget = 2
+	startPool(t, budget)
 	first := command("run", "-l", "app:unit", "--max-label", "1", "--", "sh", "-c",
 		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
 	if err := first.Start(); err != nil {
@@ -32,7 +35,7 @@ func TestCrossSubmissionLimit(t *testing.T) {
 	if err := second.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == 4 })
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == budget })
 }
 
 func TestRefuseUnsupportedLimit(t *testing.T) {
