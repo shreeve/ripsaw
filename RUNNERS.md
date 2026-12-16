@@ -210,9 +210,11 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
 | `--progress` | Print finished, live and failed counts and throughput to stderr. |
 | `--weight 2` | Give the project twice the default weight for new starts. On delegated Linux pools it also affects running projects under contention. The first active job sets the weight until the project drains. Coordinate before changing it. |
-| `--solo --why "compare build timings"` | For an explicitly requested quiet measurement. It pauses new starts for every other job in the pool. The optional reason appears in status and notices. Keep it short and free of private details. |
+| `--solo --why "compare build timings"` | For an explicitly requested quiet measurement. Once it takes its turn it pauses new starts for every other job in the pool. The optional reason appears in status and notices. Keep it short and free of private details. |
 
-Solo requests take turns in arrival order. All other live commands, even sleepers,
+Solo requests take turns in arrival order. After each solo, every ordinary job
+already waiting gets one start under the usual rules before the next solo.
+Further submissions cannot extend that turn. All other live commands, even sleepers,
 must finish before the solo job starts. It keeps the pool through its final attempt.
 Use `--solo --max 1` to serialize a solo batch. Programs outside the pool can still
 affect timings.
@@ -267,7 +269,8 @@ inconclusive. These estimates never change a task's charge. The
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |
 | `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |
-| `solo job N` or `draining other tasks` | Check `solo` for the owner. Other tasks must drain before it runs. Other jobs wait until the solo requests clear. |
+| `waiting for ordinary jobs` | The next solo yields to waiting jobs. `solo.ordinary_turns` counts the remaining starts. |
+| `solo job N` or `draining other tasks` | Check `solo` for the owner. Other tasks must drain before it runs. Keep timing intervals short. |
 
 With a CPU budget of N, automatic mode allows 4N ordinary live commands and up
 to N extra behind confirmed sleepers in other jobs. `max_live` is the upper bound.

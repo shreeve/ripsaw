@@ -66,9 +66,11 @@ Under critical or high pressure, existing tasks continue. A lower valid reading 
 
 ## Solo admission
 
-A solo request is a barrier for new starts. The first outstanding solo job owns the barrier. If any live task belongs to another job, nothing starts. At zero outside tasks, only the owner can launch. The usual budget, measurement, memory and concurrency checks still apply. CPU accounting alone cannot provide this guarantee because an idle task can wake at any time.
+A solo request is a barrier for new starts. The oldest outstanding solo job takes the barrier after any ordinary turns left by a previous solo. If any live task belongs to another job, nothing starts. At zero outside tasks, only the owner can launch. The usual budget, measurement, memory and concurrency checks still apply. CPU accounting alone cannot provide this guarantee because an idle task can wake at any time.
 
-Keep ownership through retries, cancellation and timeout until the owner's last running attempt exits. A cancelled request with no live tasks releases immediately. The next waiting solo request takes ownership in arrival order. Once none remain, the normal fairness rule uses the existing jobs and their remaining work. No process is suspended or restarted. A nested request for solo access is rejected because it would have to wait for its own outer command.
+Keep ownership through retries, cancellation and timeout until the owner's last running attempt exits. A cancelled request with no live tasks releases immediately. A solo that ran snapshots the waiting ordinary jobs on release. Each receives one turn before the next solo takes ownership in arrival order. New arrivals cannot extend this set. Starting one attempt or cancelling a waiting job removes its entry. Retries and the rest of a batch get no additional turns in that interval. When no solo is pending, normal scheduling continues and starts still discharge turns.
+
+With a second solo pending, status shows `waiting` and `ordinary_turns` until those turns clear. CPU, label, concurrency and pressure rules apply to each start. The last turn begins the drain. A running attempt, including a sleeping one, can still delay that drain indefinitely. No process is suspended or restarted. A nested request for solo access is rejected because it would have to wait for its own outer command.
 
 ## Live changes
 

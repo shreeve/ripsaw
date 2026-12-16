@@ -56,12 +56,12 @@ Settings last for the life of that pool. Use `set --idle 0` to keep it alive unt
 Ordinary jobs start as soon as capacity permits. For measurements that need a quiet pool, request a solo run explicitly.
 
 ```sh
-ripsaw run --solo -l perf:timing -- go test -run '^$' -bench . ./...
+ripsaw run --solo --why "compare timings" -t 5m -l perf:timing -- go test -run '^$' -bench . ./...
 ```
 
-A solo request **pauses new starts for other jobs**. Running tasks finish naturally, even if they're asleep. Once they have all exited, the solo job gets the pool through its last attempt. A solo batch can use several CPUs. Add `--max 1` to run its tasks one at a time.
+When a solo request takes its turn, it **pauses new starts for other jobs**. Running tasks finish naturally, even if they're asleep. Once they have all exited, the solo job gets the pool through its last attempt. A solo batch can use several CPUs. Add `--max 1` to run its tasks one at a time.
 
-Connected callers waiting behind it get notices on stderr, even without `--progress`. The command's stdout stays clean. `status` names the job holding the pool and shows whether it is draining or active. Include `--why "compare compiler timings"` to explain the pause in notices and status.
+Connected callers waiting behind it get notices on stderr, even without `--progress`. The command's stdout stays clean. `status` names the job holding the pool and shows whether it is waiting, draining or active. Include `--why "compare compiler timings"` to explain the pause in notices and status.
 
 ```text
 ripsaw: SOLO job 7 (perf:timing) draining. New starts paused until 2 running tasks finish.
@@ -69,7 +69,7 @@ ripsaw: SOLO job 7 (perf:timing) active. Only this job may start tasks.
 ripsaw: SOLO job 7 (perf:timing) ended. Normal scheduling resumed.
 ```
 
-Solo requests run in arrival order. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
+Solo requests run in arrival order. When one ends, every ordinary job waiting at that moment gets a chance to launch one attempt before the next solo takes over. New arrivals cannot extend that turn. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
 
 ## How it works
 

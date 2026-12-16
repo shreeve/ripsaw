@@ -6,6 +6,7 @@ type soloView struct {
 	ID       int    `json:"id"`
 	Label    string `json:"label"`
 	State    string `json:"state"`
+	Turns    int    `json:"ordinary_turns,omitempty"`
 	Draining int    `json:"draining,omitempty"`
 	Why      string `json:"why,omitempty"`
 }
@@ -19,7 +20,9 @@ func (s *server) soloStatus() *soloView {
 	if b := s.jobs[j]; b != nil {
 		v.Why = b.client.Why
 	}
-	if j.Cancelled {
+	if n := s.pool.Turns(); n > 0 {
+		v.State, v.Turns, v.Draining = "waiting", n, 0
+	} else if j.Cancelled {
 		v.State = "ending"
 	} else if v.Draining > 0 {
 		v.State = "draining"
@@ -37,6 +40,8 @@ func (v *soloView) title() string {
 
 func (v *soloView) message() string {
 	switch v.State {
+	case "waiting":
+		return fmt.Sprintf("%s waiting. Remaining ordinary starts before draining: %d.", v.title(), v.Turns)
 	case "draining":
 		if v.Draining == 1 {
 			return v.title() + " draining. New starts paused until the last running task finishes."

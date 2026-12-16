@@ -74,6 +74,7 @@ type Pool struct {
 	projects        map[string]*project
 	labelLimits     map[string]int
 	solo            *Job
+	turn            map[*Job]bool // ordinary jobs still owed a start after a solo
 	nextID          int
 	lastSample      time.Time
 }
@@ -125,9 +126,18 @@ func (p *Pool) Add(s Spec) *Job {
 	return j
 }
 
-// Solo is the oldest outstanding solo request. It keeps its place until
-// its last attempt exits, including when cancellation is still in progress.
+// Solo is the oldest outstanding solo request. A request first yields to
+// any outstanding ordinary turns, then drains other work and runs alone.
+// Once started it keeps ownership until the last attempt actually exits.
 func (p *Pool) Solo() *Job { return p.solo }
+
+// Turns counts ordinary submissions entitled to a start ahead of this solo.
+func (p *Pool) Turns() int {
+	if p.solo == nil {
+		return 0
+	}
+	return len(p.turn)
+}
 
 func (j *Job) Waiting() int {
 	if j.Cancelled {
@@ -224,6 +234,10 @@ func (j *Job) Blocked() string {
 func (p *Pool) JobBlocked(j *Job) string {
 	if owner := p.solo; owner != nil {
 		switch {
+		case len(p.turn) != 0 && j == owner:
+			return "waiting for ordinary jobs"
+		case len(p.turn) != 0 && p.turn[j]:
+			// Apply the usual gates below to each job in this finite set.
 		case j != owner:
 			return "solo job " + strconv.Itoa(owner.ID)
 		case len(p.Live) != j.Running:
@@ -279,7 +293,7 @@ func (p *Pool) JobBlocked(j *Job) string {
 // Within that project compare jobs. Provisional launches are charged a
 // period so a fast fill cannot give all of a wave to the first submission.
 func (p *Pool) pick() *Job {
-	if j := p.solo; j != nil {
+	if j := p.solo; j != nil && len(p.turn) == 0 {
 		if j.Waiting() > 0 && p.JobBlocked(j) == "" {
 			return j
 		}
@@ -328,6 +342,7 @@ func (p *Pool) Next(now time.Time) *Task {
 	}
 	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: 1, Rate: 1}
 	p.Live[x] = struct{}{}
+	delete(p.turn, j)
 	j.Running++
 	j.pending++
 	j.account(p.Period.Seconds())
@@ -443,6 +458,7 @@ func (p *Pool) remove(j *Job) {
 		return
 	}
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
+	delete(p.turn, j)
 	if j.MaxLabel > 0 && p.LabelLimit(j.Label) == j.MaxLabel {
 		delete(p.labelLimits, j.Label)
 		for _, other := range p.Jobs {
@@ -453,10 +469,20 @@ func (p *Pool) remove(j *Job) {
 	}
 	if p.solo == j {
 		p.solo = nil
+		// Snapshot once, when a solo that actually ran releases the pool.
+		// Each waiting ordinary submission gets one attempt before another
+		// solo can take over. Further arrivals cannot extend the handoff.
+		// Keep those turns even if the next solo arrives just after release.
 		for _, other := range p.Jobs {
 			if other.Solo {
-				p.solo = other
-				break
+				if p.solo == nil {
+					p.solo = other
+				}
+			} else if j.next > 0 && other.Waiting() > 0 {
+				if p.turn == nil {
+					p.turn = make(map[*Job]bool)
+				}
+				p.turn[other] = true
 			}
 		}
 	}

@@ -19,6 +19,19 @@ work they were meant to describe. [DESIGN.md](DESIGN.md) describes the current r
 | Ripsaw yielded after eight starts, then waited for another event despite capacity. Polling status could hide this. | Check events between starts and keep dispatching while eligible work remains. [Test without polling](cmd/ripsaw/refill_test.go). |
 | A monitor grouped different memory waits under one label, or treated repeated job reports as distinct incidents. | Identify the check that prevented a start. Separate snapshots, jobs, attempts and elapsed time. A gap between snapshots can hide both a stall and its recovery. |
 
+## A chain of short measurements
+
+A whole-pool timing run used about one CPU on a 22-CPU host. Twelve ordinary submissions
+waited through four consecutive solo owners. The oldest wait exceeded 25 minutes even
+though each individual interval had a timeout. The original isolation proof held
+throughout. It said nothing about who got the next turn.
+
+[The handoff test](internal/pool/turn_test.go) reproduces that order. Snapshot the
+ordinary jobs waiting at a solo exit and let each start once before a second solo.
+[The process test](cmd/ripsaw/turn_test.go) checks the intervening starts without a
+status request or timer wake-up. A single whole-pool measurement still excludes other
+tasks for its duration. Treat that request as an exception.
+
 ## A reproduced memory warning stall
 
 At [89ed7cf](https://github.com/shreeve/ripsaw/blob/89ed7cf/internal/meter/meter_darwin.go#L30-L34),

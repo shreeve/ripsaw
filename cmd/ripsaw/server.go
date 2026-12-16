@@ -275,8 +275,12 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			}
 			continue
 		}
+		turns := s.pool.Turns()
 		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
+			if turns == 1 && s.pool.Turns() == 0 {
+				s.notifySolo()
+			}
 			refill = ready
 		} else {
 			refill = nil
