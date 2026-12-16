@@ -92,6 +92,16 @@ func (s *server) diskReason(label string, now time.Time) string {
 }
 
 func (s *server) diskView(now time.Time, jobs []jobView) *diskView {
+	held := make(map[string]int)
+	for _, j := range jobs {
+		if j.Held == pool.DiskWait {
+			held[j.Label] += j.Waiting
+		}
+	}
+	return s.diskSummary(now, held)
+}
+
+func (s *server) diskSummary(now time.Time, held map[string]int) *diskView {
 	if s.cfg.disk == "" {
 		return nil
 	}
@@ -137,12 +147,8 @@ func (s *server) diskView(now time.Time, jobs []jobView) *diskView {
 	}
 	v.State = "pressure"
 	v.StallMS = max(0, d.at.Sub(d.since).Milliseconds()) + v.SampleMS
-	held := map[string]int{}
-	for _, j := range jobs {
-		if j.Held == pool.DiskWait {
-			held[j.Label] += j.Waiting
-			v.Waiting += j.Waiting
-		}
+	for _, n := range held {
+		v.Waiting += n
 	}
 	if v.Waiting > 0 {
 		v.Release = fmt.Sprintf("Release on recovery, missing evidence or last contributor exit. Allow one trial per matching label every %s even during pressure. Evidence expires in %dms.", pool.DiskTrial, max(0, pool.DiskExpiry.Milliseconds()-v.AgeMS))

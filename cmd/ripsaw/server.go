@@ -32,6 +32,7 @@ type config struct {
 }
 
 type server struct {
+	watch       watchHub
 	pool        *pool.Pool
 	jobs        map[*pool.Job]*batch
 	procs       map[*pool.Task]*process
@@ -123,6 +124,10 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		enc.Encode(reply{Error: err.Error(), Code: 2})
 		return
 	}
+	if c.Op == watchOp {
+		s.watchConn(conn, c.IntervalMS)
+		return
+	}
 	// Controller availability is fixed at startup. Refuse before a detached
 	// request creates any output files, and before the job enters the queue.
 	if c.Op == "run" && c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
@@ -207,6 +212,11 @@ func serveWithMeters(path string, cfg config, readPressure func() pressure.Readi
 }
 
 func (s *server) loop(readPressure func() pressure.Reading) error {
+	defer func() {
+		if s.watch.ticker != nil {
+			s.watch.ticker.Stop()
+		}
+	}()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -226,6 +236,9 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 	var refill <-chan struct{}
 	for {
 		select {
+		case <-s.watch.tick:
+			s.publish()
+			continue
 		case <-refill:
 			refill = nil
 		case <-signals:
@@ -245,6 +258,19 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 				return nil
 			}
 		case event := <-s.events:
+			// Observers neither reset idle expiry nor trigger a dispatch.
+			switch v := event.(type) {
+			case *watcher:
+				if stopping {
+					close(v.initial)
+				} else {
+					s.subscribe(v)
+				}
+				continue
+			case watchGone:
+				s.watch.leave(v.w)
+				continue
+			}
 			last = time.Now()
 			switch v := event.(type) {
 			case error:
@@ -292,6 +318,8 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			s.start(t)
 			if turns == 1 && s.pool.Turns() == 0 {
 				s.notifySolo()
+			} else if turns > 1 && len(s.watch.clients) > 0 {
+				s.watch.solo(s.soloStatus())
 			}
 			refill = ready
 		} else {
@@ -306,6 +334,9 @@ func (s *server) request(c *client) (stop bool) {
 	case "run":
 		dequeued := time.Now()
 		j := s.pool.Add(c.Spec)
+		if s.watch.labels != nil {
+			s.watch.labels[j.Label]++
+		}
 		if s.cfg.trace {
 			fmt.Fprintf(os.Stderr, "%d recv job=%d received_ms=%d read_us=%d post_us=%d\n",
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
@@ -518,6 +549,9 @@ func (s *server) finished(e exit) {
 }
 
 func (s *server) complete(j *pool.Job) {
+	if j.Complete() {
+		s.watch.finished(j, s.jobs[j].result)
+	}
 	if j.Solo || s.pool.Solo() != nil {
 		s.notifySolo()
 	}

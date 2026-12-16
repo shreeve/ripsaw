@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
+)
+
+func observationPool(n int) *server {
+	return &server{pool: pool.New(n, 0, time.Second), cfg: config{disk: "observe"}, jobs: make(map[*pool.Job]*batch)}
+}
+
+func TestWatchOverview(t *testing.T) {
+	s := observationPool(2)
+	now := time.Now()
+	j := s.pool.Add(pool.Spec{Label: "a:first", Count: 20000, Max: 1})
+	task := s.pool.Next(now)
+	w := newWatcher(watchFast)
+	s.subscribe(w)
+	defer s.watch.leave(w)
+	v := (<-w.initial).watchOverview
+	g := v.Groups[0]
+	if v.Counts != (watchCounts{1, 1, 19999}) || g.CPUs != nil || g.Held != "job limit" || g.Holds[g.Held] != 19999 {
+		t.Fatal(v, g)
+	}
+	s.pool.Sample(now.Add(time.Second), map[*pool.Task]time.Duration{task: 3 * time.Second})
+	v = s.overview(now.Add(time.Second))
+	if v.Balance != -1 || *v.Groups[0].CPUs != 3 || g.CPUs != nil {
+		t.Fatal("debt or immutable CPU snapshot", v)
+	}
+	s.pool.Sample(now.Add(2*time.Second), nil)
+	if s.overview(now).Groups[0].CPUs != nil {
+		t.Fatal("incomplete scan displayed zero")
+	}
+	s.pool.Sample(now.Add(3*time.Second), map[*pool.Task]time.Duration{task: 3 * time.Second})
+	if got := s.overview(now).Groups[0].CPUs; got == nil || *got != 0 {
+		t.Fatal("missing measured zero")
+	}
+	s.pool.Add(pool.Spec{Label: j.Label, Count: 2})
+	v = s.overview(now)
+	g = v.Groups[0]
+	if g.Jobs != 2 || g.Held != "" || g.Holds["job limit"] != 19999 || g.Waiting != 20001 {
+		t.Fatal("mixed holds", g)
+	}
+}
+
+func TestWatchBoundedAndPrivate(t *testing.T) {
+	s := observationPool(2)
+	now := time.Now()
+	for i := 0; i < 10000; i++ {
+		j := s.pool.Add(pool.Spec{Label: fmt.Sprintf("%05d:%s", i, strings.Repeat("&", 250)), Count: 2})
+		if i == 0 {
+			s.jobs[j] = &batch{client: &client{outputDir: "DO-NOT-PUBLISH", request: request{
+				Env: []string{"DO-NOT-PUBLISH"}, Args: []string{"DO-NOT-PUBLISH"}, Dir: "DO-NOT-PUBLISH",
+			}}}
+		}
+	}
+	if s.pool.Next(now) == nil {
+		t.Fatal("no live task")
+	}
+	owner := s.pool.Add(pool.Spec{Label: "z:measure", Count: 1, Solo: true})
+	s.jobs[owner] = &batch{client: &client{}}
+	w := newWatcher(watchFast)
+	s.subscribe(w)
+	defer s.watch.leave(w)
+	e := <-w.initial
+	if len(e.Groups) != watchGroupLimit || e.Groups[0].Label != owner.Label ||
+		e.Counts != (watchCounts{10001, 1, 20000}) || e.Omitted.Groups != 9985 ||
+		e.Omitted.Jobs != 9985 || e.Omitted.Waiting != 19970 || e.Omitted.Running != 0 {
+		t.Fatal(e.Counts, e.Omitted, e.Groups[0])
+	}
+	data, err := json.Marshal(watchFrame{V: 1, Pool: "abc", Seq: 1, watchEvent: e})
+	if err != nil || len(data) >= watchMaxLine || bytes.Contains(data, []byte("DO-NOT-PUBLISH")) ||
+		bytes.Contains(data, []byte(`"tasks":`)) {
+		t.Fatal(err, len(data))
+	}
+}
+
+func TestWatchBacklog(t *testing.T) {
+	w := newWatcher(watchFast)
+	event := func(kind string, n int64) { w.offer(watchEvent{Type: kind, Time: n}) }
+	event("overview", 1)
+	event("overview", 2)
+	event("solo", 3)
+	event("overview", 4)
+	event("overview", 5)
+	batch := <-w.queue
+	if len(batch) != 3 || batch[0].Time != 2 || batch[1].Time != 3 || batch[2].Time != 5 {
+		t.Fatal(batch)
+	}
+	for i := 0; i < watchBacklog+50; i++ {
+		event("job_finished", int64(i))
+	}
+	if !w.lost || len(w.queue) != 0 {
+		t.Fatal("overflow did not invalidate history")
+	}
+	event("solo", 201)
+	event("overview", 202)
+	event("solo", 203)
+	batch = <-w.queue
+	if len(batch) != 3 || batch[0].Type != "gap" || batch[1].Time != 202 || batch[2].Time != 203 || w.lost {
+		t.Fatal(batch)
+	}
+}
+
+func TestWatchHub(t *testing.T) {
+	s := observationPool(1)
+	var all []*watcher
+	for i := 0; i < watchClients; i++ {
+		interval := watchFast
+		if i == 1 {
+			interval = watchSlow
+		}
+		w := newWatcher(interval)
+		s.subscribe(w)
+		if initial := <-w.initial; initial.Type != "overview" {
+			t.Fatal(initial)
+		}
+		all = append(all, w)
+	}
+	id := s.watch.id
+	if id == "" {
+		t.Fatal("missing generation")
+	}
+	denied := newWatcher(watchFast)
+	s.subscribe(denied)
+	if _, ok := <-denied.initial; ok {
+		t.Fatal("accepted extra observer")
+	}
+	for i := 0; i < 4; i++ {
+		s.publish()
+		if i < 3 && len(all[1].queue) > 0 {
+			t.Fatal("unexpected slow update")
+		}
+	}
+	slow := (<-all[1].queue)[0]
+	fast := (<-all[0].queue)[0]
+	if slow.watchOverview != fast.watchOverview {
+		t.Fatal("redundant per-client overview")
+	}
+	for _, w := range all {
+		s.watch.leave(w)
+	}
+	if s.watch.tick != nil || s.watch.ticker != nil {
+		t.Fatal("clock survived last disconnect")
+	}
+	s.subscribe(all[0])
+	s.watch.leave(all[0])
+	if s.watch.id != id {
+		t.Fatal("observer reset pool generation")
+	}
+}
+
+func BenchmarkWatchOverview(b *testing.B) {
+	for _, labels := range []int{1, 6, 10000} {
+		b.Run(fmt.Sprint(labels), func(b *testing.B) {
+			s := observationPool(10)
+			for i := 0; i < 10000; i++ {
+				s.pool.Add(pool.Spec{Label: fmt.Sprintf("project:job-%d", i%labels), Count: 1})
+			}
+			now := time.Now()
+			s.pool.Next(now)
+			w := newWatcher(watchFast)
+			s.subscribe(w)
+			defer s.watch.leave(w)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				s.watchSnapshot(now)
+			}
+		})
+	}
+}

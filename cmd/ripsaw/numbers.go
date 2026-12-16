@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
+
+	"github.com/shreeve/ripsaw/internal/meter"
 )
 
 // Keep the wire format numeric. Round only copies prepared for display.
@@ -30,15 +32,20 @@ func balanceValue(x float64) float64 {
 	}
 	return y
 }
+func roundedHost(host *meter.Host) *meter.Host {
+	if host == nil {
+		return nil
+	}
+	h := *host
+	h.Busy = roundAt(h.Busy, 100)
+	h.Idle = roundAt(float64(h.CPUs)-h.Busy, 100)
+	return &h
+}
+
 func (v snapshot) MarshalJSON() ([]byte, error) {
 	type plain snapshot
 	v.Balance = balanceValue(v.Balance)
-	if v.Host != nil {
-		h := *v.Host
-		h.Busy = roundAt(h.Busy, 100)
-		h.Idle = roundAt(float64(h.CPUs)-h.Busy, 100)
-		v.Host = &h
-	}
+	v.Host = roundedHost(v.Host)
 	v.Tasks = slices.Clone(v.Tasks)
 	for i := range v.Tasks {
 		t := &v.Tasks[i]

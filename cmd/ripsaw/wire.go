@@ -17,19 +17,20 @@ import (
 // The socket lives in a private directory. Commands, environment, cwd and stdio
 // travel once per batch. The pool never spools the request to disk.
 type request struct {
-	Changes   changes
-	Op        string
-	ID        int
-	Spec      pool.Spec
-	Path, Dir string
-	Args, Env []string
-	Timeout   time.Duration
-	MemoryMax int64  `json:",omitempty"`
-	Why       string `json:",omitempty"`
-	Affinity  string `json:",omitempty"` // requested CPU list for status, applied by the worker
-	Detach    bool   `json:",omitempty"`
-	Progress  bool
-	Notices   bool // understands intermediate notices without progress updates
+	IntervalMS int64 `json:",omitempty"`
+	Changes    changes
+	Op         string
+	ID         int
+	Spec       pool.Spec
+	Path, Dir  string
+	Args, Env  []string
+	Timeout    time.Duration
+	MemoryMax  int64  `json:",omitempty"`
+	Why        string `json:",omitempty"`
+	Affinity   string `json:",omitempty"` // requested CPU list for status, applied by the worker
+	Detach     bool   `json:",omitempty"`
+	Progress   bool
+	Notices    bool // understands intermediate notices without progress updates
 }
 
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
@@ -44,7 +45,9 @@ type reply struct {
 	Update   *jobView  `json:"progress,omitempty"`
 }
 
-func endpoint() (string, error) {
+func endpoint() (string, error) { return poolEndpoint(true) }
+
+func poolEndpoint(create bool) (string, error) {
 	dir := os.Getenv("RIPSAW_HOME")
 	if dir == "" {
 		base, err := os.UserCacheDir()
@@ -57,8 +60,10 @@ func endpoint() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	if create {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
 	}
 	st, err := os.Lstat(dir)
 	if err != nil {

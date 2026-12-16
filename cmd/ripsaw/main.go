@@ -23,6 +23,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
              [-r retries] [-t duration] [--weight n] [--memory-max size] [--on cpus]
              [--solo [--why reason]] [--progress | --detach] -- command [args...]
   ripsaw status [--json]
+  ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
   ripsaw cancel ID
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
@@ -61,6 +62,8 @@ func cli(args []string) int {
 	f := flag.NewFlagSet(r.Op, flag.ContinueOnError)
 	var asJSON bool
 	switch r.Op {
+	case "watch":
+		return watchCLI(f, args[1:])
 	case "_exec-on":
 		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
 			return fail(2, "use ripsaw run --on")

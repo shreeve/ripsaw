@@ -59,6 +59,7 @@ func (v *soloView) message() string {
 // must never stall the dispatch loop.
 func (s *server) notifySolo() {
 	next := s.soloStatus()
+	s.watch.solo(next)
 	for j, b := range s.jobs {
 		if !b.client.Notices || j.Complete() || j.Cancelled || len(b.client.out) >= cap(b.client.out)-1 {
 			continue
