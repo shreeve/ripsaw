@@ -252,31 +252,7 @@ struct Dashboard: View {
                 let visible = first.contains(where:{ $0.alias == m.endpoint.alias }) ? first :
                     Array(first.dropLast()) + m.targets.filter { $0.alias == m.endpoint.alias }
                 ForEach(visible) { item in
-                    let index = m.targets.firstIndex(of:item) ?? 0
-                    let selected = m.endpoint.alias == item.alias
-                    Button {
-                        m.switchTo(item)
-                    } label: {
-                        HStack(spacing:8) {
-                            Image(systemName:item.paused ? "pause.circle" : item.local ? "desktopcomputer" : "server.rack")
-                                .font(.system(size:14,weight:.medium))
-                                .foregroundStyle(selected ? Ink.link : Ink.muted)
-                            Text(item.name).lineLimit(1).font(.system(size:13,weight:.semibold))
-                                .foregroundStyle(selected ? Ink.main : Ink.muted)
-                        }
-                        .frame(width:narrow ? 76 : 100,height:32)
-                        .background {
-                            if selected {
-                                Capsule().fill(scheme == .dark ? Color(red:0.28,green:0.33,blue:0.39) : .white)
-                                    .overlay { Capsule().strokeBorder(Color("RSEdge").opacity(0.85)) }
-                                    .shadow(color:.black.opacity(0.12),radius:1,y:1)
-                            }
-                        }
-                        .contentShape(Capsule())
-                    }
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .disabled(m.busy)
-                    .help("Switch to " + item.name + (item.paused ? " (telemetry paused)" : "") + (index < 9 ? "  ⌘" + String(index+1) : ""))
+                    targetButton(item, narrow:narrow)
                 }
                 TargetPicker(m:m)
             }
@@ -289,6 +265,42 @@ struct Dashboard: View {
             if #available(macOS 15, *) { Rectangle().fill(Ink.bar).gesture(WindowDragGesture()) }
             else { Ink.bar }
         }.overlay(alignment:.bottom) { Ink.line.frame(height:1) }
+    }
+
+    private func targetButton(_ item: SystemTarget, narrow: Bool) -> some View {
+        let index = m.targets.firstIndex(of:item) ?? 0
+        let selected = m.endpoint.alias == item.alias
+        var hint = "Switch to " + item.name
+        if item.paused { hint += " (telemetry paused)" }
+        if index < 9 { hint += "  ⌘" + String(index + 1) }
+        return Button {
+            m.switchTo(item)
+        } label: {
+            targetLabel(item, selected:selected, narrow:narrow)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(m.busy)
+        .help(hint)
+    }
+
+    private func targetLabel(_ item: SystemTarget, selected: Bool, narrow: Bool) -> some View {
+        let icon = item.paused ? "pause.circle" : (item.local ? "desktopcomputer" : "server.rack")
+        let fill: Color = scheme == .dark ? Color(red:0.28,green:0.33,blue:0.39) : .white
+        return HStack(spacing:8) {
+            Image(systemName:icon).font(.system(size:14,weight:.medium))
+                .foregroundStyle(selected ? Ink.link : Ink.muted)
+            Text(item.name).lineLimit(1).font(.system(size:13,weight:.semibold))
+                .foregroundStyle(selected ? Ink.main : Ink.muted)
+        }
+        .frame(width:narrow ? 76 : 100,height:32)
+        .background {
+            if selected {
+                Capsule().fill(fill)
+                    .overlay { Capsule().strokeBorder(Color("RSEdge").opacity(0.85)) }
+                    .shadow(color:.black.opacity(0.12),radius:1,y:1)
+            }
+        }
+        .contentShape(Capsule())
     }
 
     func footer(_ narrow: Bool) -> some View {
