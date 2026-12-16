@@ -37,6 +37,17 @@ go build -trimpath -buildvcs=true -ldflags "-X main.releaseTag=$tag" -o "$pkg/ri
 if [[ $platform == osx-* ]]; then
   codesign --force --sign - --identifier com.github.shreeve.ripsaw "$pkg/ripsaw"
   codesign --verify --strict "$pkg/ripsaw"
+  xcodebuild -quiet -project app/Ripsaw.xcodeproj -scheme Ripsaw -configuration Release \
+    -destination 'generic/platform=macOS' -derivedDataPath "$tmp/DerivedData" \
+    MARKETING_VERSION="${tag#v}" build
+  app="$pkg/Ripsaw.app"
+  ditto "$tmp/DerivedData/Build/Products/Release/Ripsaw.app" "$app"
+  plist="$app/Contents/Info.plist"
+  [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${tag#v}" ]] ||
+    fail "app version mismatch"
+  plutil -insert RipsawCommit -string "$rev" "$plist"
+  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  codesign --verify --strict --deep --all-architectures -R='identifier "com.shreeve.ripsaw"' "$app"
 fi
 info=$(RIPSAW_HOME="$tmp/pool" "$pkg/ripsaw" version)
 [[ $info == "$(printf 'Client %s\nPool   not running\nRelease %s' "$rev" "$tag")" ]] ||

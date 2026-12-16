@@ -1,0 +1,827 @@
+import XCTest
+@testable import RipsawCore
+
+final class TelemetryTests: XCTestCase {
+    let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250,"hostname":"build","os":"linux","version":"x","capabilities":["overview","gap","solo","job_finished"]}"#
+    let overview = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":101,"pid":3,"budget":1,"balance":-0.5,"max_live":4,"sample_ms":100,"starts":18446744073709551615,"accounting":"session","host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":{"id":1,"label":"demo:test","state":"active"},"counts":{"jobs":5,"running":1,"waiting":4},"groups":[{"label":"demo:test","jobs":1,"running":1,"waiting":0,"cpus":null,"holds":{}}],"omitted":{"groups":4,"jobs":4,"running":0,"waiting":4}}"#
+    func testStream() throws {
+        let lines = [hello,overview,
+            #"{"v":1,"seq":3,"type":"gap","pool_id":"p","ts_ms":102}"#,
+            overview.replacingOccurrences(of: "\"seq\":2", with: "\"seq\":4"),
+            #"{"v":1,"seq":5,"type":"job_finished","pool_id":"p","ts_ms":104,"job":{"id":1,"label":"demo:test","total":1,"done":1,"failed":0,"result":"success","code":0}}"#]
+        var f = Framer()
+        var count = 0
+        for b in (lines.joined(separator:"\n")+"\n").utf8 {
+            try f.append(Data([b])) { event in
+                count += 1
+                if case let .reading(r) = event {
+                    XCTAssertNil(r.used)
+                    XCTAssertEqual(r.pool.starts, String(UInt64.max))
+                    XCTAssertEqual(r.pool.charge, 1.5)
+                    XCTAssertEqual(r.groups.last?.queued, 4)
+                }
+                if case .solo = event { XCTFail("transition during gap") }
+            }
+        }
+        try f.finish()
+        XCTAssertEqual(count,5)
+    }
+
+    func testBadStream() throws {
+        for line in [String(repeating:"x",count:65536),overview.replacingOccurrences(of:"\"solo\":",with:"\"old\":"),
+                     overview.replacingOccurrences(of:"\"jobs\":5",with:"\"jobs\":6"),
+                     overview.replacingOccurrences(of:"\"v\":1",with:"\"v\":2")] {
+            var f = Framer()
+            XCTAssertThrowsError(try f.append(Data((hello+"\n"+line+"\n").utf8)) { _ in })
+        }
+        var f = Framer()
+        try f.append(Data(hello.utf8)) { _ in }
+        XCTAssertThrowsError(try f.finish())
+    }
+
+    func testInterruptedSolo() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var history = History()
+        _ = history.add(r,uptime:0)
+        XCTAssertEqual(history.observedSince, 101)
+        history.gap()
+        history.transition(nil, at: 120)
+        XCTAssertNil(history.released)
+    }
+
+    func testLocal() throws {
+        let data = Data(#"{"pid":1,"budget":2,"balance":2,"max_live":8,"sample_ms":100,"jobs":[{"id":42,"label":"dev:w","total":20000,"running":1,"waiting":19999,"done":0,"failed":0}],"tasks":[{"pid":14,"job":42,"index":1,"try":1,"seconds":2,"pending":false,"cpus":0}]}"#.utf8)
+        let s = try Snapshot.local(data,seq:1)
+        XCTAssertEqual(s.reading.pool.jobs,1)
+        XCTAssertEqual(s.reading.pool.live,1)
+        XCTAssertEqual(s.reading.pool.queued,19999)
+        XCTAssertEqual(s.reading.used,0)
+    }
+}
+
+extension TelemetryTests {
+    func testStrictSequenceAndGapRecovery() throws {
+        let gap = #"{"v":1,"seq":3,"type":"gap","pool_id":"p","ts_ms":104}"#
+        let solo = #"{"v":1,"seq":4,"type":"solo","pool_id":"p","ts_ms":105,"solo":null}"#
+        for records in [[hello,overview,solo],[hello,overview,gap,solo],
+            [hello,overview.replacingOccurrences(of:"\"p\"",with:"\"new\"")]] {
+            var framer = Framer()
+            XCTAssertThrowsError(try framer.append(Data((records.joined(separator:"\n")+"\n").utf8)) { _ in })
+        }
+    }
+
+    func testRapidTransitionsAndNoReleaseOnDisconnect() throws {
+        let sample = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var s = Session()
+        s.accept(.reading(sample),uptime:1)
+        s.accept(.solo(Solo(id:1,label:"demo:test",state:"ending"),106),uptime:1.01)
+        s.accept(.solo(Solo(id:2,label:"other",state:"active"),106),uptime:1.02)
+        XCTAssertEqual(s.history.phases.map(\.owner?.state),["active","ending","active"])
+        XCTAssertEqual(Set(s.history.phases.map(\.id)).count,3)
+        XCTAssertNil(s.history.released)
+        s.disconnect("lost")
+        XCTAssertEqual(s.solo?.id,2)
+        XCTAssertTrue(s.stale)
+        XCTAssertNil(s.history.released)
+        s.accept(.hello("otherPool","host",250),uptime:2)
+        XCTAssertNil(s.current)
+        XCTAssertTrue(s.history.phases.isEmpty)
+    }
+
+    func testEngineReplay() throws {
+        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let path = ProcessInfo.processInfo.environment["WATCH_TRACE"] ?? root.appendingPathComponent("cmd/ripsaw/testdata/watch-v1.jsonl").path
+        let bytes = try Data(contentsOf:URL(fileURLWithPath:path))
+        var framer = Framer()
+        var state = Session()
+        for offset in stride(from:0,to:bytes.count,by:1297) {
+            try framer.append(bytes.subdata(in:offset..<min(offset+1297,bytes.count))) {
+                state.accept($0,uptime:Double(offset)/1000)
+            }
+        }
+        try framer.finish()
+        XCTAssertTrue(state.connected)
+        XCTAssertTrue(state.history.phases.contains { $0.owner?.state == "ending" })
+        XCTAssertNil(state.solo)
+        XCTAssertTrue(state.outcomes.contains { $0.result == "cancelled" })
+        XCTAssertTrue(state.outcomes.contains { $0.result == "failure" })
+    }
+
+    func testLegacyReplayIsSeparate() throws {
+        let url = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/design/Protocol/overview-v1.jsonl")
+        guard FileManager.default.fileExists(atPath:url.path) else { throw XCTSkip("Private design replay unavailable") }
+        var valid = 0
+        for line in try Data(contentsOf:url).split(separator:10) {
+            let message = try JSONDecoder().decode(Envelope.self,from:Data(line))
+            if message.state == "live" { _ = try message.snapshot(); valid += 1 }
+            else { XCTAssertThrowsError(try message.snapshot()) }
+            var framer = Framer()
+            XCTAssertThrowsError(try framer.append(Data(line)+Data([10])) { _ in })
+        }
+        XCTAssertEqual(valid,12)
+    }
+
+    func testLargeJobSnapshot() throws {
+        let jobs = (1...3000).map { id in
+            #"{"id":\#(id),"label":"group-\#(id)","total":1,"running":0,"waiting":1,"done":0,"failed":0}"#
+        }.joined(separator:",")
+        let json = #"{"pid":1,"budget":2,"balance":2,"max_live":8,"sample_ms":100,"jobs":[\#(jobs)],"tasks":[]}"#
+        let snapshot = try Snapshot.local(Data(json.utf8),seq:1)
+        XCTAssertEqual(snapshot.reading.pool.jobs,3000)
+        XCTAssertEqual(snapshot.reading.groups.last?.jobs,2984)
+        XCTAssertEqual(snapshot.allGroups.count,3000)
+    }
+}
+
+extension TelemetryTests {
+    func testRemoteRatesAreOptionalAndScopedToEachReading() throws {
+        func frame(_ rates: String) throws -> Reading {
+            let json = overview.replacingOccurrences(of:"\"disk\":null",with:"\"rates\":" + rates)
+            return try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).overview()
+        }
+        let r = try frame(#"{"disk_read_bps":0,"disk_write_bps":4080,"net_rx_bps":null,"net_tx_bps":6600,"window_ms":1000}"#)
+        XCTAssertEqual(r.system.read_bytes_per_sec,0)
+        XCTAssertEqual(r.system.write_bytes_per_sec,4080)
+        XCTAssertNil(r.system.rx_bytes_per_sec)
+        XCTAssertEqual(r.system.tx_bytes_per_sec,6600)
+        XCTAssertEqual(r.system.io_sample_ms,1000)
+        var s = Session()
+        s.accept(.reading(r),uptime:0)
+        s.accept(.gap,uptime:1)
+        XCTAssertNil(s.current?.system.tx_bytes_per_sec)
+        s.accept(.reading(try frame("{}")),uptime:2)
+        XCTAssertNil(s.current?.system.read_bytes_per_sec)
+        XCTAssertNil(s.current?.system.write_bytes_per_sec)
+        XCTAssertThrowsError(try frame(#"{"net_tx_bps":-1}"#))
+    }
+
+    func testThroughputTracksAttemptsAndTerminalJobsSeparately() throws {
+        var s = Session()
+        s.accept(.hello("p","host",250),uptime:0)
+        for i in 0...4 {
+            let json = overview.replacingOccurrences(of:"18446744073709551615",with:i == 0 ? "1" : "5")
+            let sample = try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).overview()
+            s.accept(.reading(sample),uptime:Double(i)/4)
+        }
+        XCTAssertEqual(s.current?.pool.starts_per_sec,4)
+        XCTAssertEqual(s.finished,0)
+        for id in 1...105 {
+            s.accept(.finished(Completion(id:id,label:"example",total:1,done:1,failed:0,result:"success",code:0)),uptime:2)
+        }
+        XCTAssertEqual(s.finished,105)
+        XCTAssertEqual(s.outcomes.count,100)
+        s.accept(.gap,uptime:3)
+        let sample = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        s.accept(.reading(sample),uptime:4)
+        XCTAssertNil(s.current?.pool.starts_per_sec)
+        s.accept(.hello("next","host",250),uptime:5)
+        XCTAssertEqual(s.finished,0)
+    }
+}
+
+extension TelemetryTests {
+    func testScrollUsesMonotonicTimeAndIgnoresArrivalJitter() {
+        var clock = ChartClock()
+        clock.receive(stamp:1_000_000,uptime:10)
+        let first = clock.end(at:10.1)
+        XCTAssertEqual(clock.end(at:10.12) - first,20,accuracy:0.001)
+        let before = clock.end(at:10.29)
+        clock.receive(stamp:1_000_250,uptime:10.30)
+        XCTAssertEqual(clock.end(at:10.30)-before,10,accuracy:0.001)
+        XCTAssertEqual(clock.end(at:12),1_000_250)
+        clock.stop()
+        XCTAssertFalse(clock.running)
+        XCTAssertEqual(clock.end(at:22),1_000_250)
+        clock.receive(stamp:12_000,uptime:30)
+        XCTAssertEqual(clock.end(at:30.1),12_100-ChartClock.bufferMS,accuracy:0.001)
+    }
+
+    func testRatesCapabilityBeforeFirstMeasurement() throws {
+        let lines = hello.replacingOccurrences(of:"[\"overview\"",with:"[\"rates\",\"overview\"") + "\n" + overview + "\n"
+        var session = Session()
+        var frame = Framer()
+        try frame.append(Data(lines.utf8)) { session.accept($0,uptime:0) }
+        XCTAssertTrue(session.supportsRates)
+        XCTAssertNil(session.current?.system.read_bytes_per_sec)
+        session.accept(.hello("p2","host",250),uptime:1)
+        XCTAssertFalse(session.supportsRates)
+    }
+}
+
+extension TelemetryTests {
+    func testProgressIdentityTimingAndCompletion() throws {
+        var state = Session()
+        state.accept(.hello("a","host",250),uptime:0)
+        let sample = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        func push(_ tick:Int,_ id:Int?,_ done:Int) {
+            let progress = InputProgress(total:100,done:done,failed:0,withdrawn:0,job_id:id,first_start_ms:1000)
+            let group = Group(label:"one",jobs:id == nil ? 2 : 1,live:1,queued:99-done,cpus:1,progress:progress)
+            let r = Reading(stream:"a",seq:tick+2,stamp:1000+tick*1000,pool:sample.pool,groups:[group],system:sample.system)
+            state.accept(.reading(r),uptime:Double(tick))
+        }
+        for i in 0...10 { push(i,1,i) }
+        XCTAssertEqual(state.history.pace(for:state.current!.groups[0])?.eta,90)
+        XCTAssertEqual(state.history.timing(for:state.current!.groups[0]),"10s elapsed • 1.0 tasks/s • ~1m 30s left")
+        push(11,nil,11)
+        XCTAssertNil(state.history.pace(for:state.current!.groups[0]))
+        XCTAssertNil(state.history.timing(for:state.current!.groups[0]))
+        push(12,1,12)
+        XCTAssertNil(state.history.pace(for:state.current!.groups[0])?.eta)
+        state.accept(.gap,uptime:13)
+        push(14,1,14)
+        XCTAssertNil(state.history.pace(for:state.current!.groups[0])?.eta)
+        state.accept(.finished(Completion(id:1,label:"one",total:100,done:100,failed:0,result:"success",code:0)),uptime:15)
+        XCTAssertEqual(state.finishing.first?.group.progress?.done,100)
+        push(16,2,0)
+        XCTAssertTrue(state.finishing.isEmpty)
+        XCTAssertEqual(state.outcomes.first?.id,1)
+    }
+
+    func testProgressWireAndOverlap() throws {
+        let field = #""progress":{"total":844,"done":317,"failed":0,"withdrawn":0,"job_id":27,"first_start_ms":77},"holds":{}"#
+        let json = overview.replacingOccurrences(of:#""running":1,"waiting":0,"cpus":null,"holds":{}"#,with:#""running":45,"waiting":482,"cpus":42,"# + field)
+        let row = try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).groups!.first!
+        let p = try XCTUnwrap(try row.group().progress)
+        XCTAssertEqual(p.done,317)
+        XCTAssertEqual(p.first_start_ms,77)
+        XCTAssertFalse(p.valid(jobs:2,live:45,waiting:482))
+        XCTAssertFalse(p.valid(jobs:1,live:44,waiting:482))
+        XCTAssertFalse(InputProgress(total:10,done:10,failed:1,withdrawn:0,job_id:1).valid(jobs:1,live:0,waiting:0))
+    }
+}
+
+extension TelemetryTests {
+    func testSoloTimerStartsAtGrantAndContinuesThroughCleanup() {
+        var history = History()
+        history.transition(Solo(id:1,label:"demo:test",state:"draining"),at:500)
+        XCTAssertNil(history.soloTimer)
+        history.transition(Solo(id:1,label:"demo:test",state:"active"),at:1000)
+        XCTAssertEqual(history.soloTimer?.banner(at:82_000),"Has been exclusive for 01:21")
+        history.transition(Solo(id:1,label:"demo:test",state:"ending"),at:83_000)
+        XCTAssertEqual(history.soloTimer?.clock(at:3_662_000),"1:01:01")
+        history.transition(Solo(id:2,label:"demo:test",state:"active"),at:3_663_000)
+        XCTAssertEqual(history.soloTimer?.clock(at:3_662_999),"00:00")
+        history.transition(nil,at:3_664_000)
+        XCTAssertNil(history.soloTimer)
+    }
+
+    func testSoloTimerJoiningMidJobUsesOnlyMatchingLaunch() throws {
+        var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var history = History()
+        _ = history.add(frame,uptime:0)
+        XCTAssertNil(history.soloTimer)
+        frame.groups[0].progress = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:2,first_start_ms:1)
+        _ = history.add(frame,uptime:0.1)
+        XCTAssertNil(history.soloTimer)
+        frame.groups[0].progress = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:1,first_start_ms:1)
+        _ = history.add(frame,uptime:0.2)
+        XCTAssertEqual(history.soloTimer?.banner(at:167_001),"Running solo for 02:47")
+        frame.groups[0].progress = nil
+        _ = history.add(frame,uptime:0.3)
+        XCTAssertEqual(history.soloTimer?.start,1)
+        history.gap()
+        _ = history.add(frame,uptime:0.4)
+        XCTAssertNil(history.soloTimer)
+    }
+
+    func testObservedSoloDurationStopsAtGapAndIncludesEnding() throws {
+        var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var history = History()
+        let first = history.add(frame,uptime:1)
+        frame.pool.solo = Solo(id:1,label:"demo:test",state:"ending")
+        func next(_ seq: Int, _ delay: Int) -> Reading {
+            Reading(stream:frame.stream,seq:seq,stamp:frame.stamp+delay,pool:frame.pool,groups:frame.groups,system:frame.system)
+        }
+        let ending = history.add(next(3,1000),uptime:2)
+        history.gap()
+        let resumed = history.add(next(4,1250),uptime:2.25)
+        history.transition(nil,at:resumed.stamp+500)
+        XCTAssertEqual(history.observedSoloDuration(for:first),1000)
+        XCTAssertEqual(history.observedSoloDuration(for:ending),1000)
+        XCTAssertEqual(history.observedSoloDuration(for:resumed),500)
+    }
+
+    func testPartialCPUChartPreservesMeasuredBands() {
+        let pool = Pool(pid:1,budget:10,balance:7,charge:3,max_live:40,sample_ms:100,jobs:3,live:3,queued:0,starts:nil)
+        var r = Reading(stream:"p",seq:2,stamp:100,pool:pool,groups:[
+            Group(label:"a",live:1,cpus:0.5,band:0),
+            Group(label:"b",live:1,cpus:nil,band:1),
+            Group(label:"c",live:1,cpus:1,band:2)
+        ],system:Metrics())
+        XCTAssertNil(r.used)
+        XCTAssertEqual(r.cpuBand(0),0...0.5)
+        XCTAssertNil(r.cpuBand(1))
+        XCTAssertEqual(r.cpuBand(2),0.5...1.5)
+        r.groups[1].cpus = 0
+        XCTAssertEqual(r.cpuBand(1),0.5...0.5)
+        XCTAssertEqual(r.used,1.5)
+        r.groups[1].cpus = 1
+        XCTAssertEqual(r.cpuBand(2),1.5...2.5)
+        XCTAssertEqual(r.used,2.5)
+    }
+
+    func testCPUAxisUsesDistinctPositiveWholeCounts() throws {
+        var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        for (cpus,expected) in [(1,[1]),(2,[1,2]),(3,[1,2,3]),(4,[1,2,3,4]),
+                                (5,[1,3,4,5]),(6,[1,2,3,5,6]),(10,[1,3,5,8,10]),
+                                (22,[1,6,11,17,22]),(96,[1,24,48,72,96])] {
+            frame.system.host = Host(cpus:cpus,busy:0,idle:Double(cpus))
+            var history = History()
+            _ = history.add(frame,uptime:1)
+            XCTAssertEqual(history.cpuTicks,expected)
+            if cpus > 5 { XCTAssertEqual(history.cpuGridTicks,Array(expected.dropFirst())) }
+        }
+    }
+
+    func testOutlierDoesNotRescaleOrDiscardRawCPU() throws {
+        var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        frame.system.host = Host(cpus:10,busy:5,idle:5)
+        frame.groups[0].cpus = 120
+        var history = History()
+        let sample = history.add(frame,uptime:1)
+        XCTAssertEqual(history.cpuScale,10)
+        XCTAssertEqual(sample.used,120)
+    }
+}
+
+extension TelemetryTests {
+    func testLabelWithoutProgressNeverDisplaysObservationTime() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        let g = Group(label:"build",jobs:1,live:2)
+        func push(_ t:Int,_ groups:[Group]) {
+            _ = h.add(Reading(stream:"p",seq:t,stamp:1000*t,pool:r.pool,groups:groups,system:r.system),uptime:Double(t))
+        }
+        push(1,[g])
+        push(3,[g])
+        XCTAssertNil(h.timing(for:g))
+        XCTAssertNil(h.pace(for:g))
+        h.gap()
+        push(4,[g])
+        XCTAssertNil(h.timing(for:g))
+        push(5,[])
+        push(6,[g])
+        XCTAssertNil(h.timing(for:g))
+    }
+
+    func testPaceIncludesFailuresAndWithholdsTailEstimate() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        for t in 0...30 {
+            let n = min(t,10)
+            let progress = InputProgress(total:12,done:n/2,failed:n-n/2,withdrawn:0,job_id:7)
+            let g = Group(label:"test",jobs:1,live:2,queued:10-n,progress:progress)
+            _ = h.add(Reading(stream:"p",seq:t,stamp:1000*t,pool:r.pool,groups:[g],system:r.system),uptime:Double(t))
+            if t == 9 || t == 30 { XCTAssertNil(h.pace(for:g)) }
+            if t == 10 {
+                XCTAssertEqual(h.pace(for:g)?.rate,1)
+                XCTAssertNil(h.pace(for:g)?.eta)
+            }
+        }
+    }
+}
+
+extension TelemetryTests {
+    func testCPUTrendExcludesMissingDataAndNeverBridgesBreaks() throws {
+        let base = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        func add(_ t:Int,_ cpu:Double?) {
+            let group = Group(label:"worker",jobs:1,live:1,cpus:cpu)
+            _ = h.add(Reading(stream:"p",seq:t,stamp:t,pool:base.pool,groups:[group],system:base.system),uptime:Double(t)/1000)
+        }
+        add(1000,4)
+        add(1250,nil)
+        add(1500,4)
+        add(2750,0)
+        h.gap()
+        add(3000,nil)
+        add(4000,4)
+        let trend = CPUTrend(history:h,width:760,scale:ChartTimeScale())
+        XCTAssertEqual(trend.points.filter { $0.startsRun }.count,2)
+        XCTAssertFalse(trend.points.contains { $0.age > 1 && $0.age < 1.25 })
+        XCTAssertTrue(trend.points.contains { $0.partial })
+        XCTAssertTrue(trend.points.allSatisfy { $0.host == nil })
+        XCTAssertEqual(try XCTUnwrap(trend.points.first).bands[0],4,accuracy:1e-6)
+        XCTAssertEqual(try XCTUnwrap(trend.points.last).bands[0],4,accuracy:1e-6)
+        let idle = try XCTUnwrap(trend.points.last(where:{ $0.age >= 1.25 }))
+        XCTAssertLessThan(idle.bands[0],1)
+        XCTAssertFalse(idle.partial)
+        XCTAssertNil(h.values[1].used)
+        XCTAssertEqual(h.values[3].used,0)
+    }
+}
+
+extension TelemetryTests {
+    func testUnknownStartsKeepRunningAndCompletedCounts() {
+        let p = InputProgress(total:2,done:0,failed:0,withdrawn:0,job_id:1)
+        let g = Group(label:"build",jobs:1,live:1,queued:1,progress:p)
+        XCTAssertNil(p.startedCount(live:g.live))
+        XCTAssertEqual(g.live,1)
+        XCTAssertEqual(g.taskSummary,"1/2 running")
+        XCTAssertEqual(p.fraction,0)
+    }
+
+    func testDistinctStartsMustNotCountRetryAttempts() throws {
+        let data = Data(#"{"total":44,"done":1,"failed":0,"withdrawn":0,"job_id":2,"started":4}"#.utf8)
+        var p = try JSONDecoder().decode(InputProgress.self,from:data)
+        XCTAssertTrue(p.valid(jobs:1,live:2,waiting:41))
+        XCTAssertEqual(p.startedCount(live:2),4) // one waiting input is a retry
+        p.started = nil
+        XCTAssertNil(p.startedCount(live:2))
+        XCTAssertEqual(p.startedCount(live:43),44)
+        p.started = 100
+        XCTAssertNil(p.startedCount(live:2))
+    }
+
+    func testSlowTaskPaceUsesSecondsPerTask() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        for t in 0...12 {
+            let progress = InputProgress(total:14,done:t/4,failed:0,withdrawn:0,job_id:1,first_start_ms:1000)
+            let g = Group(label:"batch",jobs:1,live:1,queued:13-t/4,progress:progress)
+            _ = h.add(Reading(stream:"p",seq:t,stamp:1000+t*1000,pool:r.pool,groups:[g],system:r.system),uptime:Double(t))
+            if t == 12 {
+                XCTAssertEqual(h.timing(for:g),"12s elapsed • 4.0s/task • ~44s left")
+            }
+        }
+    }
+}
+
+extension TelemetryTests {
+    func testSummarySwitchesFromStartsToFinishesWithoutFillingEarly() {
+        var g = Group(label:"batch",jobs:1,live:0,queued:5,
+                      progress:InputProgress(total:5,done:0,failed:0,withdrawn:0,job_id:1,started:0))
+        XCTAssertEqual(g.taskSummary,"0/5 tasks")
+        g.live = 1
+        g.queued = 4
+        g.progress?.started = 1
+        XCTAssertEqual(g.taskSummary,"1/5 started")
+        XCTAssertEqual(g.progress?.fraction,0)
+        g.live = 0
+        g.queued = 5
+        XCTAssertEqual(g.taskSummary,"1/5 started") // waiting for a retry
+        g.live = 4
+        g.queued = 0
+        g.progress = InputProgress(total:5,done:1,failed:0,withdrawn:0,job_id:1,started:5)
+        XCTAssertEqual(g.taskSummary,"1/5 finished")
+        XCTAssertEqual(g.progress?.percent,20)
+        g.progress = InputProgress(total:5,done:1,failed:1,withdrawn:0,job_id:1,started:4)
+        g.live = 3
+        XCTAssertEqual(g.taskSummary,"2/5 finished")
+        XCTAssertEqual(g.progress?.percent,40)
+    }
+
+    func testFullyRunningGroupsWithoutStartFieldShowStarts() {
+        for n in [1,2,5] {
+            let g = Group(label:"suite:review",jobs:n,live:n,queued:0,cpus:0,
+                          progress:InputProgress(total:n,done:0,failed:0,withdrawn:0,job_id:nil))
+            XCTAssertEqual(g.taskSummary,"\(n)/\(n) started")
+            XCTAssertEqual(g.progress?.fraction,0)
+        }
+    }
+
+    func testTaskSummaryAndFillExcludeRunningTasks() {
+        var p = InputProgress(total:7,done:2,failed:0,withdrawn:0,job_id:1,started:5)
+        var g = Group(label:"batch",jobs:1,live:3,queued:2,progress:p)
+        XCTAssertEqual(g.taskSummary,"2/7 finished")
+        XCTAssertEqual(p.percent,29)
+        XCTAssertEqual(p.fraction,2.0/7.0,accuracy:0.0001)
+        g.live = 5
+        g.queued = 0
+        XCTAssertEqual(g.taskSummary,"2/7 finished")
+        XCTAssertEqual(g.progress?.percent,29)
+        p = InputProgress(total:7,done:6,failed:1,withdrawn:0,job_id:1)
+        XCTAssertEqual(p.percent,100)
+        XCTAssertEqual(p.fraction,1)
+        let running = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:1,started:1)
+        XCTAssertEqual(running.fraction,0)
+    }
+
+    func testLegacyTaskSummaryDoesNotInventTotalsOrIncludeEmptyWaits() {
+        var g = Group(label:"older",jobs:1,live:2)
+        XCTAssertEqual(g.taskSummary,"2 tasks running")
+        g.queued = 5
+        XCTAssertEqual(g.taskSummary,"2 tasks running • 5 waiting")
+        g.live = 0
+        XCTAssertEqual(g.taskSummary,"5 tasks waiting")
+        g.queued = 0
+        g.live = 1
+        XCTAssertEqual(g.taskSummary,"1 task running")
+    }
+}
+
+extension TelemetryTests {
+    func testTimeScaleDragFollowsPointerAcrossReversals() {
+        let track = TimeScaleTrack(width:265)
+        let start = track.center(29)+7
+        let grab = track.grabOffset(at:start,percent:29)
+        XCTAssertEqual(grab,7,accuracy:1e-10)
+        for x in [start,245,41,155.25,155.0,155.1,36,223,start] {
+            let percent = track.percent(at:x,offset:grab)
+            XCTAssertEqual(track.center(percent)+grab,x,accuracy:1e-10)
+            XCTAssertEqual(1-ChartTimeScale(percent:percent).x(age:60),percent/100,accuracy:1e-10)
+        }
+        XCTAssertEqual(track.grabOffset(at:240,percent:29),0)
+        XCTAssertEqual(track.percent(at:-50,offset:grab),20)
+        XCTAssertEqual(track.percent(at:350,offset:grab),80)
+    }
+
+    func testChartTimeScaleIsSmoothInvertibleAndDecelerates() {
+        for percent in [0.0,20,25,35,40,48,48.1,50,60,70,79.9,80,100] {
+            let scale = ChartTimeScale(percent:percent)
+            XCTAssertEqual(scale.x(age:0),1)
+            XCTAssertEqual(scale.x(age:900),0)
+            XCTAssertEqual(1-scale.x(age:60),min(80,max(20,percent))/100,accuracy:1e-10)
+            XCTAssertEqual((1-scale.x(age:0.001))/0.001,1/60.0,accuracy:0.000002)
+            XCTAssertEqual(scale.x(age:-0.25),1+0.25/60.0,accuracy:1e-10)
+            var speed = Double.infinity
+            for i in 0..<3600 {
+                let t = Double(i)/4
+                let x = scale.x(age:t)
+                let delta = x-scale.x(age:t+0.25)
+                XCTAssertGreaterThan(delta,0)
+                XCTAssertLessThan(delta,speed)
+                XCTAssertEqual(scale.age(x:x),t,accuracy:0.000001)
+                speed = delta
+            }
+        }
+        XCTAssertEqual(ChartTimeScale().x(age:300),0.22,accuracy:0.002)
+        XCTAssertEqual(ChartTimeScale().x(age:60),0.536,accuracy:0.0001)
+    }
+
+    func testExpandedMinuteKeepsHistoryAndContinuousMotion() {
+        XCTAssertEqual(ChartTimeScale(percent:80).x(age:300),0.1,accuracy:1e-10)
+        let track = TimeScaleTrack(width:265)
+        for percent in stride(from:20.0,through:80,by:0.5) {
+            let scale = ChartTimeScale(percent:percent)
+            XCTAssertEqual(track.percent(at:track.center(percent),offset:0),percent,accuracy:1e-10)
+            XCTAssertEqual(1-scale.x(age:60),percent/100,accuracy:1e-10)
+            let step = 0.001
+            let before = (scale.x(age:60-step)-scale.x(age:60))/step
+            let after = (scale.x(age:60)-scale.x(age:60+step))/step
+            XCTAssertEqual(before,after,accuracy:1e-6)
+        }
+    }
+
+    func testAxisTicksFollowCurveWithoutCollisions() {
+        for percent in stride(from:20.0,through:80,by:1) {
+            let scale = ChartTimeScale(percent:percent)
+            for width in [520.0,675,760,1100] {
+                let ticks = scale.ticks(width:width)
+                XCTAssertEqual(ticks.first,900)
+                XCTAssertEqual(ticks.last,0)
+                XCTAssertTrue(ticks.contains(300) && ticks.contains(60))
+                for (a,b) in zip(ticks,ticks.dropFirst()) {
+                    XCTAssertGreaterThanOrEqual((scale.x(age:Double(b))-scale.x(age:Double(a)))*width,49)
+                }
+            }
+        }
+    }
+}
+
+final class PlotRasterTests: XCTestCase {
+    private let scale = ChartTimeScale()
+    private func at(_ x:Double,_ top:Float,_ base:Float = 0) -> SIMD4<Float> {
+        SIMD4(Float(scale.age(x:x/100)),top,base,0)
+    }
+    private func path(_ p:[SIMD4<Float>]) -> [PlotSegment] {
+        zip(p,p.dropFirst()).map { PlotSegment(a:$0,b:$1) }
+    }
+
+    func testRatesRoundStepsWithoutMovingSamplesOrOvershoot() {
+        let points = (0...24).map { i in
+            SIMD4<Float>(Float(24-i)/4, i < 12 ? 0 : 1, 0, 0)
+        }
+        let smooth = path(points).smoothedRates()
+        XCTAssertEqual(smooth.count, points.count-1)
+        XCTAssertEqual(smooth.first?.a.y, 0)
+        XCTAssertEqual(smooth.last?.b.y, 1)
+        XCTAssertGreaterThan(smooth[11].a.y, 0)
+        XCTAssertLessThan(smooth[11].b.y, 1)
+        for (i, segment) in smooth.enumerated() {
+            XCTAssertEqual(segment.a.x, points[i].x)
+            XCTAssertEqual(segment.a.w, points[i].y)
+            XCTAssertLessThanOrEqual(segment.a.y, segment.b.y)
+            if i > 0 { XCTAssertEqual(smooth[i-1].b, segment.a) }
+        }
+    }
+
+    func testRateSmoothingKeepsMissingIntervalsSeparateFromIdle() {
+        let busy = path([SIMD4(1,1,0,0), SIMD4(0.75,1,0,0)])
+        let idle = path([SIMD4(0.25,0,0,0), SIMD4(0,0,0,0)])
+        let smooth = (busy + idle).smoothedRates()
+        XCTAssertEqual(smooth.count, 2)
+        XCTAssertEqual(smooth[0].b, SIMD4(0.75,1,0,1))
+        XCTAssertEqual(smooth[1].a, SIMD4(0.25,0,0,0))
+        XCTAssertTrue([PlotSegment]().smoothedRates().isEmpty)
+    }
+
+    func testRateShadingPreservesMeasuredPeaksAtBothDensities() {
+        for age: Float in [1,600] {
+            let points = path([SIMD4(age+0.25,0,0,0),SIMD4(age,1,0,0),SIMD4(age-0.25,0,0,0)])
+            let smoothed = points.smoothedRates()
+            XCTAssertLessThan(smoothed[0].b.y, 1)
+            for percent in [20.0,80.0] {
+                let r = PlotRaster(smoothed,pixels:590,scale:ChartTimeScale(percent:percent),delay:0.35)
+                XCTAssertEqual(r.ranges.map { max($0.a.y,$0.b.y) }.max(), 1)
+            }
+        }
+    }
+
+    func testWeightedMeanKeepsBriefPeakAndStackBoundary() throws {
+        // A triangular pulse spans only a quarter of a pixel, with several
+        // extra samples near the peak. The average should remain 1/8.
+        let p = [at(20.1,0),at(20.2,1),at(20.21,0.9),at(20.3,0),at(20.9,0)]
+        let r = PlotRaster(path(p),pixels:100,scale:scale,delay:0)
+        XCTAssertEqual(r.lines.count,2)
+        let center = try XCTUnwrap(r.lines.first?.b)
+        XCTAssertEqual(center.x,20.5,accuracy:0.0001)
+        XCTAssertEqual(center.y,0.125,accuracy:0.0001)
+        XCTAssertEqual(r.ranges.first?.a.y,1)
+        XCTAssertEqual(r.ranges.first?.a.z,0)
+        let next = p.map { SIMD4($0.x,1,$0.y,0) }
+        let stacked = PlotRaster(path(next),pixels:100,scale:scale,delay:0)
+        XCTAssertEqual(stacked.lines.map { $0.b.z },r.lines.map { $0.b.y })
+    }
+
+    func testBreaksAndChangesOfCoverageWithinOnePixel() {
+        let a = path([at(20.1,1),at(20.3,1)])
+        let b = path([at(20.5,0),at(20.7,0)])
+        let c = path([at(20.7,0.8),at(20.9,0.8)])
+        let raster = PlotRaster(a+b+c,pixels:100,scale:scale,delay:0)
+        XCTAssertFalse(raster.lines.isEmpty)
+        for segment in raster.lines {
+            XCTAssertEqual(segment.a.y,segment.b.y,accuracy:0.0001)
+            XCTAssertTrue(segment.b.x < 20.4 || segment.a.x > 20.4)
+        }
+        XCTAssertTrue(raster.ranges.isEmpty)
+    }
+
+    func testPartialHostUsesOnlyUncoveredHeightAndTime() throws {
+        let host = PlotSegment(a:SIMD4(1,0.5,0,0),b:SIMD4(0,1,0,0))
+        XCTAssertNil(host.partialHost(left:nil,right:nil))
+        let right = try XCTUnwrap(host.partialHost(left:nil,right:0.2))
+        XCTAssertEqual(right.a,SIMD4(0.5,0.75,0.2,0))
+        XCTAssertEqual(right.b,SIMD4(0,1,0.2,0))
+        let both = try XCTUnwrap(host.partialHost(left:0.8,right:0))
+        XCTAssertEqual(both.a.z,both.a.y)
+        XCTAssertEqual(both.b.z,0)
+    }
+
+    func testFilterUsesBackingPixelsAndKeepsLiveMotion() throws {
+        let points = path([at(10.1,0),at(10.8,1),at(11.5,0)])
+        let retina = PlotRaster(points,pixels:200,scale:scale,delay:0)
+        XCTAssertEqual(retina.lines.count,2)
+        XCTAssertTrue(retina.ranges.isEmpty)
+        let normal = PlotRaster(points,pixels:100,scale:scale,delay:0)
+        XCTAssertEqual(normal.ranges.count,2)
+        XCTAssertEqual(normal.ranges.first?.b.x,11)
+        let live = path([at(96,0.7),at(100,0.8)])
+        let buffered = PlotRaster(live,pixels:200,scale:scale,delay:0.35)
+        let end = try XCTUnwrap(buffered.lines.last?.b.x)
+        XCTAssertEqual(end,200 * Float(scale.x(age:-0.35)),accuracy:0.0001)
+    }
+}
+
+final class ProcessorHistoryTests: XCTestCase {
+    func testProcessorDeltasDistinguishIdleUnavailableResetAndBusy() throws {
+        let a = CPUTicks(stamp:1000,busy:[1,2,3,4,5],idle:[1,1,2,2,2])
+        let b = CPUTicks(stamp:1250,busy:[1,7,3,3,6],idle:[7,1,2,8,5])
+        let row = try XCTUnwrap(b.interval(since:a))
+        XCTAssertEqual(row.loads[0],0)
+        XCTAssertEqual(row.loads[1],1)
+        XCTAssertTrue(row.loads[2].isNaN)
+        XCTAssertTrue(row.loads[3].isNaN)
+        XCTAssertEqual(row.loads[4],0.25)
+        XCTAssertNil(a.interval(since:b))
+        XCTAssertNil(CPUTicks(stamp:3000,busy:b.busy,idle:b.idle).interval(since:a))
+        XCTAssertNil(CPUTicks(stamp:1250,busy:[1],idle:[0]).interval(since:a))
+    }
+
+    func testHeatmapKeepsRowsAndGapsAcrossCompressedColumns() throws {
+        let rows = [CPUInterval(start:32000,end:32250,loads:[1,0,0]),
+                    CPUInterval(start:32250,end:33000,loads:[0,1,.nan]),
+                    CPUInterval(start:33100,end:33350,loads:[0,0,1])]
+        let bins = CPUInterval.columns(rows,latest:900000,ages:CPUInterval.gridAges(width:700,scale:ChartTimeScale()))
+        XCTAssertEqual(bins.count,2)
+        let first = try XCTUnwrap(bins.first)
+        XCTAssertEqual(first.loads[0],0.25)
+        XCTAssertEqual(first.loads[1],0.75)
+        XCTAssertTrue(first.loads[2].isNaN)
+        XCTAssertEqual(first.end,33000)
+        XCTAssertEqual(bins.last?.start,33100)
+        XCTAssertEqual(bins.last?.loads,[0,0,1])
+    }
+
+    func testMovingHeatmapAveragesUnderFixedDividers() {
+        let rows = [CPUInterval(start:1000000,end:1899500,loads:[0]),
+                    CPUInterval(start:1899500,end:1901000,loads:[1])]
+        for percent in [20.0,46.4,80.0] {
+            let ages = CPUInterval.gridAges(width:762,scale:ChartTimeScale(percent:percent))
+            let a = CPUInterval.columns(rows,latest:1900000,ages:ages)
+            let b = CPUInterval.columns(rows,latest:1900017,ages:ages)
+            XCTAssertEqual(a.count,ages.count-1)
+            XCTAssertEqual(a.map { $0.start+17 },b.map { $0.start })
+            XCTAssertEqual(a.map { $0.end+17 },b.map { $0.end })
+            guard let last = b.last else { return XCTFail("Missing live cell") }
+            XCTAssertEqual(last.loads[0],517/Float(last.end-last.start),accuracy:0.00001)
+        }
+    }
+
+    func testHeatmapWidthAndTimeCoverageAcrossWarp() throws {
+        let loads = [Float](repeating:0.25,count:96)
+        let samples = (0..<3600).map { i in CPUInterval(start:1000000+250*i,end:1000250+250*i,loads:loads) }
+        for percent in [20.0,46.4,80.0] {
+            let scale = ChartTimeScale(percent:percent)
+            let bins = CPUInterval.columns(samples,latest:1900000,ages:CPUInterval.gridAges(width:762,scale:scale))
+            var cursor = 1000000
+            for c in bins {
+                XCTAssertEqual(c.start,cursor)
+                XCTAssertGreaterThan(c.end,c.start)
+                XCTAssertEqual(c.loads,loads)
+                let dx = scale.x(age:Double(1900000-c.end)/1000)-scale.x(age:Double(1900000-c.start)/1000)
+                XCTAssertLessThanOrEqual(dx*762,14.01)
+                cursor = c.end
+            }
+            XCTAssertEqual(cursor,1900000)
+            XCTAssertLessThan(bins.count,140)
+        }
+    }
+}
+
+
+extension TelemetryTests {
+    func testNewReadingDoesNotMoveVisibleCPUCurveAtPacketBoundary() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:0,starts:nil)
+        var history = History()
+        for i in 0...18 {
+            let v = i < 15 ? 1.0 : 9.0
+            let system = Metrics(host:Host(cpus:10,busy:v,idle:10-v))
+            let row = Reading(stream:"test",seq:i,stamp:1000000+i*250,pool:pool,
+                              groups:[Group(label:"a",cpus:v)],system:system)
+            let previous = history
+            _ = history.add(row,uptime:Double(i)/4)
+            guard i >= 15 else { continue }
+            for percent in [20.0,46.4,80.0] {
+                let scale = ChartTimeScale(percent:percent)
+                let old = CPUTrend(history:previous,width:490,scale:scale)
+                let new = CPUTrend(history:history,width:490,scale:scale)
+                // The same two knots straddle the dot on both frames.
+                for offset in [0.0,50.0] {
+                    let ms = ChartClock.bufferMS - offset
+                    let p = try XCTUnwrap(old.points.first { abs(Double($0.age)*1000-(ms-250)) < 0.01 })
+                    let q = try XCTUnwrap(new.points.first { abs(Double($0.age)*1000-ms) < 0.01 })
+                    XCTAssertEqual(try XCTUnwrap(p.host),try XCTUnwrap(q.host),accuracy:0.001)
+                    XCTAssertEqual(p.bands[0],q.bands[0],accuracy:0.001)
+                }
+            }
+        }
+    }
+
+    func testCPUTrendSmoothsAlternatingLoadWithoutChangingRawSamples() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:2,live:2,queued:0,starts:nil)
+        var history = History()
+        for i in 0...1200 {
+            let value = i.isMultiple(of:2) ? 8.0 : 2.0
+            let groups = [Group(label:"a",cpus:value/2),Group(label:"b",cpus:1)]
+            let system = Metrics(host:Host(cpus:10,busy:value,idle:10-value))
+            _ = history.add(Reading(stream:"test",seq:i,stamp:i*250,pool:pool,groups:groups,system:system),uptime:Double(i)/4)
+        }
+        for percent in [20.0,46.4,80.0] {
+            let trend = CPUTrend(history:history,width:765,scale:ChartTimeScale(percent:percent))
+            // At most 30 additional knots for the final 1.5 seconds.
+            XCTAssertLessThanOrEqual(trend.points.count,512+30)
+            XCTAssertEqual(trend.points.last?.age,0)
+            let interior = trend.points.filter { $0.age > 2 && $0.age < 8 }
+            XCTAssertGreaterThan(interior.count,10)
+            for p in interior {
+                let busy = try XCTUnwrap(p.host)
+                XCTAssertEqual(busy,5,accuracy:0.15)
+                XCTAssertEqual(p.bands[0]*2,busy,accuracy:1e-6)
+                XCTAssertEqual(p.bands[1],1,accuracy:1e-6)
+                XCTAssertFalse(p.partial)
+            }
+        }
+        XCTAssertEqual(history.values.count,1201)
+        XCTAssertEqual(history.values.last?.system.host?.busy,8)
+        XCTAssertEqual(history.values[1199].system.host?.busy,2)
+    }
+
+    func testCPUTrendRespectsHostLossAndMixedOverflowBand() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:8,live:8,queued:0,starts:nil)
+        var history = History()
+        let groups = (0..<8).map { Group(label:String($0),cpus:$0 == 7 ? nil : 1) }
+        for i in 0..<12 {
+            let host = (4...7).contains(i) ? nil : Host(cpus:10,busy:9,idle:1)
+            _ = history.add(Reading(stream:"test",seq:i,stamp:i*250,pool:pool,groups:groups,system:Metrics(host:host)),uptime:Double(i)/4)
+        }
+        let trend = CPUTrend(history:history,width:765,scale:ChartTimeScale())
+        XCTAssertEqual(trend.points.filter { $0.startsRun }.count,3)
+        XCTAssertTrue(trend.points.contains { $0.host == nil })
+        for p in trend.points {
+            XCTAssertTrue(p.partial)
+            XCTAssertEqual(p.bands.sum(),7,accuracy:1e-6)
+        }
+    }
+}

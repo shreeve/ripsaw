@@ -1,0 +1,143 @@
+import Foundation
+
+enum Sheet: String, Identifiable {
+    case submit, pool, help, output, inspector, settings, jobs
+    var id: String { rawValue }
+}
+
+struct Session {
+    var generation = ""
+    var hostname = ""
+    var supportsRates = false
+    var current: Reading?
+    var detail: Snapshot?
+    var history = History()
+    var outcomes: [Completion] = []
+    struct FinishedRow {
+        var group: Group
+        let index: Int
+        let time: TimeInterval
+    }
+    private(set) var finishing: [FinishedRow] = []
+    // Count observed terminal events independently of the 100-row detail list.
+    private(set) var finished = 0
+    private(set) var failed = 0
+    private(set) var cancelled = 0
+    var stale = true
+    var message = "Connecting…"
+    var oneShot = false
+    var detailEpoch = 0
+    var connected: Bool { current != nil && !stale }
+    var solo: Solo? { current?.pool.solo }
+
+    mutating func clearDetail() {
+        detail = nil
+        detailEpoch += 1
+    }
+
+    mutating func disconnect(_ error: String) {
+        stale = true
+        message = error
+        detailEpoch += 1
+        finishing.removeAll()
+        current?.system.clearRates()
+        history.gap()
+    }
+
+    mutating func accept(_ update: Update, uptime: Double) {
+        switch update {
+        case let .hello(id,name,_,rates):
+            if generation != id { self = Session() }
+            generation = id
+            hostname = name
+            supportsRates = rates
+        case .reading(let sample):
+            finishing.removeAll { item in
+                uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }
+            }
+            current = history.add(sample, uptime: uptime)
+            stale = false
+            message = ""
+        case .gap:
+            clearDetail()
+            disconnect("Missing observations. Waiting for a fresh overview…")
+        case let .solo(value, stamp):
+            guard !stale else { return }
+            history.transition(value, at: stamp)
+            current?.pool.solo = value
+            detailEpoch += 1
+        case .finished(let job):
+            if job.result == "success", job.total > 0, job.done == job.total,
+               let groups = current?.groups,
+               let i = groups.firstIndex(where:{ $0.label == job.label && $0.progress?.job_id == job.id }) {
+                var row = groups[i]
+                row.live = 0; row.queued = 0; row.holds = [:]; row.cpus = 0
+                row.progress = InputProgress(total:job.total,done:job.done,failed:0,withdrawn:0,job_id:job.id)
+                finishing.append(FinishedRow(group:row,index:i,time:uptime))
+                if finishing.count > 16 { finishing.removeFirst() }
+            }
+            finished += 1
+            if job.result == "failure" { failed += 1 }
+            if job.result == "cancelled" { cancelled += 1 }
+            outcomes.removeAll { $0.id == job.id }
+            outcomes.insert(job, at: 0)
+            if outcomes.count > 100 { outcomes.removeLast() }
+            if detail?.detail?.jobs.contains(where: { $0.id == job.id }) == true { detailEpoch += 1 }
+        }
+    }
+
+    mutating func passive(_ snapshot: Snapshot) {
+        let frame = snapshot.reading
+        if generation != frame.stream { self = Session() }
+        generation = frame.stream
+        oneShot = true
+        accept(.reading(frame), uptime: ProcessInfo.processInfo.systemUptime)
+        detail = snapshot
+        message = "Snapshot · refresh manually"
+    }
+}
+
+struct SavedResult: Decodable {
+    let id, code: Int
+    let error: String?
+    static func read(_ path: String) -> SavedResult? {
+        let file = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("result.json")
+        guard let info = try? file.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              info.isRegularFile == true, (info.fileSize ?? Int.max) < 65536,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(SavedResult.self, from: data)
+    }
+}
+
+enum WatchEvent {
+    case change(Update)
+    case exit(Exit)
+    case error(String)
+}
+
+extension Child {
+    // Leave room for a 96-CPU pool's 480 concurrent commands to finish
+    // together, plus the surrounding overviews. Still fail closed on overrun.
+    func events() -> AsyncStream<WatchEvent> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
+            continuation.onTermination = { [weak self] _ in self?.stop() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { continuation.finish() }
+                do {
+                    var decoder = Framer()
+                    let result = try self.drain { data in
+                        try decoder.append(data) { event in
+                            if case .reading = event { self.renew(6) }
+                            switch continuation.yield(.change(event)) {
+                            case .enqueued: break
+                            default: throw MonitorError.failure("Watch reader fell behind. Reconnecting…")
+                            }
+                        }
+                    }
+                    try decoder.finish()
+                    continuation.yield(.exit(result))
+                } catch { continuation.yield(.error(error.localizedDescription)) }
+            }
+        }
+    }
+}

@@ -65,7 +65,7 @@ func binaryHash(path string) (string, error) {
 
 // Reuse the same platform selection, checksum, provenance and isolated
 // executable checks as the public installer. Stage on the target filesystem.
-func installLatest(exe string) (string, string, error) {
+func installLatest(exe string, app, cliOnly bool) (string, string, error) {
 	dir := filepath.Dir(exe)
 	old, err := os.Lstat(exe)
 	if err != nil {
@@ -79,14 +79,31 @@ func installLatest(exe string) (string, string, error) {
 		return "", "", err
 	}
 	defer os.RemoveAll(tmp)
+	current, target := releaseTag, ""
+	if !cliOnly {
+		var matches bool
+		target, matches, err = desktopTarget(app)
+		if err != nil {
+			return "", "", err
+		}
+		// An older CLI may have updated only itself. Fetch the same
+		// package again if the desktop still needs that release.
+		if !matches {
+			current = ""
+		}
+	}
 	cmd := exec.Command("/bin/bash", "-c", ripsaw.Installer, "ripsaw-installer")
-	cmd.Env = append(os.Environ(), "BIN="+tmp, "RIPSAW_UPDATE_CURRENT="+releaseTag)
+	cmd.Env = append(os.Environ(), "BIN="+tmp, "RIPSAW_UPDATE_CURRENT="+current,
+		"RIPSAW_UPDATE_APP="+strconv.FormatBool(target != ""))
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
 	if err != nil {
 		return "", "", fmt.Errorf("release verification failed: %w", err)
 	}
-	if string(data) == "Current "+releaseTag+"\n" {
+	if current != "" && string(data) == "Current "+current+"\n" {
+		if target != "" {
+			fmt.Println("Ripsaw.app current:", current)
+		}
 		return releaseTag, buildVersion(), nil
 	}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -116,11 +133,8 @@ func installLatest(exe string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if !change {
-		if rev != buildVersion() {
-			return "", "", errors.New("release tag matches but commits differ")
-		}
-		return tag, rev, nil
+	if !change && rev != buildVersion() {
+		return "", "", errors.New("release tag matches but commits differ")
 	}
 	if err = os.Chmod(staged, old.Mode().Perm()); err != nil {
 		return "", "", err
@@ -129,6 +143,14 @@ func installLatest(exe string) (string, string, error) {
 	if err != nil || !os.SameFile(old, now) {
 		return "", "", errors.New("executable changed during update")
 	}
+	if target != "" {
+		if err := installApp(filepath.Join(tmp, "Ripsaw.app"), target, tag, rev); err != nil {
+			return "", "", err
+		}
+	}
+	if !change {
+		return tag, rev, nil
+	}
 	if err = os.Rename(staged, exe); err != nil {
 		return "", "", err
 	}
@@ -136,7 +158,7 @@ func installLatest(exe string) (string, string, error) {
 	return tag, rev, nil
 }
 
-func update() error {
+func update(app, cliOnly bool) error {
 	if os.Getenv("RIPSAW_ACTIVE") == "1" {
 		return errors.New("run update outside a Ripsaw task")
 	}
@@ -160,7 +182,7 @@ func update() error {
 		return fmt.Errorf("cannot lock installation for update: %w", err)
 	}
 	fmt.Println("Checking the latest Ripsaw release…")
-	tag, rev, err := installLatest(exe)
+	tag, rev, err := installLatest(exe, app, cliOnly)
 	if err != nil {
 		return err
 	}

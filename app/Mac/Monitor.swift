@@ -1,0 +1,554 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+@Observable
+final class Monitor {
+    let timeScale = TimeScaleSetting()
+    private var displayed: Feed
+    private var pending: Feed?
+    @ObservationIgnored private var feeds: [String:Feed] = [:]
+    var connecting: String?
+    var endpoint: Endpoint { displayed.endpoint }
+    var session: Session {
+        get { displayed.session }
+        set { displayed.session = newValue }
+    }
+    var sheet: Sheet? {
+        didSet { if sheet != nil, pending != nil { cancelPending() } }
+    }
+    var windowWidth: CGFloat = 1240
+    var query = ""
+    var filter = ""
+    var selected: Int?
+    var label: String?
+    var showRecent = false
+    var busyDetail = false
+    private var request = 0
+    var job: Job? { session.detail?.detail?.jobs.first { $0.id == selected } }
+    var problem: String?
+    var busy = false
+    private var config: TargetFile
+    var targets: [SystemTarget] { config.targets }
+    #if DEBUG
+    var previewTray: NSWindow?
+    #endif
+    var previewing: Bool {
+        #if DEBUG
+        return UserDefaults.standard.string(forKey:"fixture") != nil
+        #else
+        return false
+        #endif
+    }
+    var output = ""
+    var viewSize: Int { didSet { UserDefaults.standard.set(viewSize, forKey:"size") } }
+    var appearance: String { didSet { UserDefaults.standard.set(appearance, forKey:"appearance"); applyAppearance() } }
+    var network: Bool { didSet { UserDefaults.standard.set(network, forKey:"network") } }
+
+    var current: Reading? { session.current }
+    var active: Bool { pending == nil && session.connected && !endpoint.remote && !busy }
+    var canSubmit: Bool { active || (pending == nil && !endpoint.remote && !busy && session.message == "No running pool") }
+    var row: CGFloat { [30,38,46][viewSize] }
+    var jobRow: CGFloat { [24,30,37][viewSize] }
+    var font: CGFloat { [11,12,13][viewSize] }
+    init(configURL:URL? = nil) {
+        config = TargetFile(url:configURL)
+        let d = UserDefaults.standard
+        displayed = Feed(Endpoint(executable:d.string(forKey:"cli") ?? Endpoint.defaultCLI,
+                            home:d.string(forKey:"poolHome") ?? "",alias:""))
+        viewSize = max(0,min(2,d.object(forKey:"size") as? Int ?? 2))
+        appearance = d.string(forKey:"appearance") ?? "System"
+        network = d.object(forKey:"network") as? Bool ?? true
+        do {
+            try config.load()
+            displayed.endpoint.displayName = targets.first?.name
+        } catch { problem = error.localizedDescription }
+        #if DEBUG
+        if previewing {
+            if d.integer(forKey:"scene") == 36, let target = targets.last {
+                displayed.endpoint.displayName = target.name
+                displayed.endpoint.alias = target.alias
+            }
+            do { try loadPreview() } catch { problem = error.localizedDescription }
+        }
+        #endif
+    }
+
+    var paused: Bool { displayed.paused }
+    var processorHistory: [CPUInterval] { displayed.processorHistory }
+    var processorFailure: Bool { displayed.processorFailure || session.oneShot || current?.system.host == nil }
+
+    func setPaused(_ paused:Bool, for item:SystemTarget) {
+        guard !previewing, !busy else { return }
+        do {
+            try config.setPaused(paused,for:item)
+            syncFeeds()
+        } catch { problem = error.localizedDescription }
+    }
+
+    func resume() {
+        if let item = targets.first(where:{ $0.alias == endpoint.alias }) {
+            setPaused(false,for:item)
+        }
+    }
+
+    func applyAppearance() {
+        switch appearance {
+        case "Light": NSApp.appearance = NSAppearance(named:.aqua)
+        case "Dark": NSApp.appearance = NSAppearance(named:.darkAqua)
+        default: NSApp.appearance = nil
+        }
+    }
+
+    func reloadTargets() {
+        do {
+            try config.load()
+            syncFeeds()
+        } catch { problem = error.localizedDescription }
+    }
+
+    @discardableResult
+    func editTargets(add: String? = nil, remove: SystemTarget? = nil) -> Bool {
+        do {
+            try config.change(add:add,remove:remove)
+            syncFeeds()
+            return true
+        } catch { problem = error.localizedDescription; return false }
+    }
+
+    func switchTo(_ item: SystemTarget) {
+        guard !busy, sheet == nil, !previewing, let next = feeds[item.alias] else { return }
+        select(next)
+    }
+
+    func configure(_ source: Endpoint) {
+        guard !busy, !previewing else { return }
+        if !targets.contains(where:{ $0.alias == source.alias }) {
+            do { try config.change(add:source.alias) }
+            catch { problem = error.localizedDescription; return }
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(source.executable, forKey:"cli")
+        defaults.set(source.home, forKey:"poolHome")
+        syncFeeds(settings:source)
+        if let next = feeds[source.alias] { select(next) }
+    }
+
+    // A configured host owns one feed for as long as the app runs. Only
+    // settings that change the data source require a replacement feed.
+    private func syncFeeds(settings:Endpoint? = nil) {
+        guard !previewing else { return }
+        cancelPending()
+        let base = settings ?? endpoint
+        let selected = endpoint.alias
+        var old = feeds
+        if old.isEmpty { old[selected] = displayed }
+        var next = [String:Feed]()
+        for target in targets {
+            var source = base
+            source.alias = target.alias
+            source.displayName = target.name
+            let feed: Feed
+            if let existing = old[target.alias],
+               existing.endpoint.home == source.home, existing.endpoint.executable == source.executable {
+                feed = existing
+                old.removeValue(forKey:target.alias)
+                if feed.endpoint.displayName != source.displayName { feed.endpoint.displayName = source.displayName }
+            } else {
+                feed = Feed(source)
+            }
+            feed.setPaused(target.paused)
+            next[target.alias] = feed
+        }
+        for removed in old.values { removed.shutdown() }
+        feeds = next
+        if let current = next[selected] ?? next[""], current !== displayed { present(current) }
+    }
+
+    // If the first reading is still in flight, retain the old machine and
+    // its readings together until the new host has data or a definite error.
+    private func select(_ next:Feed) {
+        cancelPending()
+        guard next !== displayed else { return }
+        if next.session.current != nil || next.session.message != "Connecting…" {
+            present(next)
+            return
+        }
+        pending = next
+        next.ready = { [weak self, weak next] in
+            guard let self, let next, self.pending === next else { return }
+            self.present(next)
+        }
+        Task { [weak self, weak next] in
+            try? await Task.sleep(for:.milliseconds(200))
+            guard let self, let next, self.pending === next else { return }
+            self.connecting = next.endpoint.name
+        }
+    }
+
+    private func present(_ next: Feed) {
+        next.ready = nil
+        displayed = next
+        pending = nil
+        connecting = nil
+        problem = nil
+        request += 1
+        busyDetail = false
+        selected = nil
+        label = nil
+        query = ""
+        filter = ""
+        output = ""
+    }
+
+    private func cancelPending() {
+        pending?.ready = nil
+        pending = nil
+        connecting = nil
+    }
+
+    func ensureStarted() { if feeds.isEmpty { syncFeeds() } }
+
+    func shutdown() {
+        cancelPending()
+        for feed in feeds.values { feed.shutdown() }
+        feeds.removeAll()
+    }
+
+    func wake() {
+        guard !previewing else { return }
+        for feed in feeds.values where !feed.paused { feed.start() }
+    }
+
+    func start() {
+        guard !previewing, !paused else { return }
+        cancelPending()
+        request += 1
+        busyDetail = false
+        displayed.start()
+    }
+
+    func browse(_ group: String? = nil, job: Int? = nil, recent: Bool = false) {
+        guard pending == nil, current != nil else { return }
+        showRecent = recent
+        label = group
+        selected = job ?? session.detail?.detail?.jobs.first(where:{ group == nil || $0.label == group })?.id
+        query = ""
+        sheet = .jobs
+        if !recent { refreshDetails() }
+    }
+
+    func refreshDetails() {
+        guard !previewing, !endpoint.remote, session.connected, !busyDetail else { return }
+        request += 1
+        let token = request, generation = session.generation, state = session.detailEpoch
+        busyDetail = true
+        let source = endpoint
+        Task {
+            defer { if request == token { busyDetail = false } }
+            do {
+                let detail = try await source.details(token)
+                guard request == token, session.generation == generation, session.detailEpoch == state,
+                      session.connected, detail.reading.pool.pid == current?.pool.pid else { return }
+                if session.oneShot { session.passive(detail) } else { session.detail = detail }
+                if selected == nil {
+                    selected = detail.detail?.jobs.first(where: { self.label == nil || $0.label == self.label })?.id
+                }
+            } catch {
+                if token == request { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    func perform(_ args: [String], directory: String? = nil) {
+        guard !previewing, !endpoint.remote, !busy else { return }
+        guard args.first == "run", canSubmit else {
+            problem = "The current engine cannot guard this operation against pool replacement."
+            return
+        }
+        let source = endpoint
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let data = try await source.run(args, directory:directory)
+                sheet = nil
+                output = String(decoding:data,as:UTF8.self).trimmingCharacters(in:.newlines)
+                if output.hasPrefix("/") { sheet = .output }
+                if session.oneShot || !session.connected { start() }
+            } catch {
+                sheet = nil
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+}
+
+// One independent session, sampler and cancellation epoch per observed host.
+// Only the displayed session participates in SwiftUI observation.
+@MainActor
+@Observable
+private final class Feed {
+    var session = Session()
+    private(set) var processorHistory = [CPUInterval]()
+    var processorFailure = false
+
+    func record(_ interval: CPUInterval) {
+        if let last = processorHistory.last,
+           last.end > interval.start || last.loads.count != interval.loads.count {
+            processorHistory.removeAll()
+        }
+        processorHistory.append(interval)
+        while processorHistory.count > 3601 || (processorHistory.first?.end ?? interval.end) < interval.end - 900_000 {
+            processorHistory.removeFirst()
+        }
+    }
+    var endpoint: Endpoint
+    var ready: (() -> Void)?
+    private(set) var paused = false
+
+    init(_ endpoint: Endpoint) { self.endpoint = endpoint }
+
+    private var watcher: Task<Void,Never>?
+    private var sampler: Task<Void,Never>?
+    private var child: Child?
+    private var epoch = 0
+    private var processors: Task<Void,Never>?
+    private var processorCount = 0
+    private var rates = Metrics()
+    private var reconnects = 0
+    private var pendingHello: Update?
+    func setPaused(_ value:Bool) {
+        if value && !paused {
+            shutdown()
+            paused = true
+            session.disconnect("Telemetry paused")
+        } else if !value && (paused || watcher == nil) {
+            paused = false
+            start()
+        }
+    }
+
+    func shutdown() {
+        epoch += 1
+        watcher?.cancel()
+        watcher = nil
+        sampler?.cancel()
+        sampler = nil
+        child?.stop()
+        child = nil
+        stopProcessors()
+    }
+
+    func start() {
+        guard !paused else { return }
+        shutdown()
+        let token = epoch
+        pendingHello = nil
+        rates = Metrics()
+        if session.message == "Telemetry paused" { session.message = "Connecting…" }
+
+        watcher = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let c = Child(try endpoint.command(Endpoint.watch(false)))
+                guard token == epoch else { return }
+                child = c
+                for await event in c.events() {
+                    guard token == epoch, !Task.isCancelled else { return }
+                    switch event {
+                    case .change(let update):
+                        consume(update)
+                    case .error(let message):
+                        offline(message, retry:true)
+                    case .exit(let exit):
+                        if exit.code == 2 && !endpoint.remote {
+                            await passive(token)
+                        } else if exit.code == 1 && exit.message.contains("no running pool") {
+                            offline("No running pool", retry:true)
+                        } else {
+                            let permanent = exit.code == 2 || exit.code == 127 ||
+                                ["Permission denied", "Host key verification failed","IDENTIFICATION HAS CHANGED"].contains(where:exit.message.contains)
+                            let reason = exit.code == 2 || exit.code == 127 ? "Remote watch unavailable. Update the remote CLI." : exit.message
+                            offline(reason.isEmpty ? "Watch ended unexpectedly" : reason, retry:!permanent)
+                        }
+                    }
+                }
+            } catch {
+                if token == epoch { offline(error.localizedDescription,retry:false) }
+            }
+        }
+    }
+
+    private func consume(_ update: Update) {
+        // A hello alone is not a frame. Keep displaying the last coherent
+        // reading until the first overview of the new connection arrives.
+        switch update {
+        case .hello:
+            pendingHello = update
+            return
+        case .reading(var r):
+            var next = session
+            if let hello = pendingHello {
+                if next.generation == r.stream && next.connected { next.history.gap() }
+                next.accept(hello,uptime:ProcessInfo.processInfo.systemUptime)
+                pendingHello = nil
+            }
+            reconnects = 0
+            if !endpoint.remote && !next.supportsRates {
+                if sampler == nil { sampleIO(epoch) }
+                r.system.read_bytes_per_sec = r.system.read_bytes_per_sec ?? rates.read_bytes_per_sec
+                r.system.write_bytes_per_sec = r.system.write_bytes_per_sec ?? rates.write_bytes_per_sec
+                r.system.rx_bytes_per_sec = r.system.rx_bytes_per_sec ?? rates.rx_bytes_per_sec
+                r.system.tx_bytes_per_sec = r.system.tx_bytes_per_sec ?? rates.tx_bytes_per_sec
+            }
+            if let current = next.current, current.stream == r.stream {
+                // Keep surviving rows in place while the engine reprioritizes
+                // labels. Newly visible labels append in engine order.
+                let rank = Dictionary(uniqueKeysWithValues:current.groups.enumerated().map { ($1.id,$0) })
+                r.groups.sort { (rank[$0.id] ?? Int.max) < (rank[$1.id] ?? Int.max) }
+            }
+            if session.generation != r.stream || session.current?.pool.pid != r.pool.pid {
+                stopProcessors()
+                processorHistory.removeAll()
+            }
+            next.accept(.reading(r),uptime: ProcessInfo.processInfo.systemUptime)
+            session = next
+            startProcessors(count:r.system.host?.cpus)
+            ready?()
+            return
+        default: break
+        }
+        if case .gap = update {
+            stopProcessors()
+            sampler?.cancel()
+            sampler = nil
+            rates.clearRates()
+        }
+        var next = session
+        next.accept(update, uptime:ProcessInfo.processInfo.systemUptime)
+        session = next
+    }
+
+    func offline(_ text: String, retry: Bool) {
+        if !session.stale || session.message != text {
+            var next = session
+            next.disconnect(text)
+            session = next
+        }
+        sampler?.cancel()
+        stopProcessors()
+        ready?()
+        if retry {
+            let id = epoch
+            reconnects = min(5,reconnects+1)
+            let ceiling = text == "No running pool" && !endpoint.remote ? 4.0 : 30.0
+            let seconds = min(ceiling, pow(2.0,Double(reconnects))) + Double.random(in: 0...0.25)
+            Task { [weak self] in
+                try? await Task.sleep(for:.seconds(seconds))
+                guard let self, id == self.epoch, !self.paused else { return }
+                self.start()
+            }
+        }
+    }
+
+    private func passive(_ token: Int) async {
+        do {
+            var s = try await endpoint.details(token)
+            guard epoch == token else { return }
+            s.reading.system.read_bytes_per_sec = rates.read_bytes_per_sec
+            s.reading.system.write_bytes_per_sec = rates.write_bytes_per_sec
+            s.reading.system.rx_bytes_per_sec = rates.rx_bytes_per_sec
+            s.reading.system.tx_bytes_per_sec = rates.tx_bytes_per_sec
+            session.passive(s)
+            ready?()
+        } catch MonitorError.noPool {
+            if epoch == token { offline("No running pool", retry:false) }
+        } catch {
+            if epoch == token { offline(error.localizedDescription,retry:false) }
+        }
+    }
+
+    private func stopProcessors() {
+        processors?.cancel()
+        processors = nil
+        processorCount = 0
+        processorFailure = false
+    }
+
+    private func startProcessors(count:Int?) {
+        guard let count, (1...4096).contains(count), count != processorCount else { return }
+        stopProcessors()
+        processorCount = count
+        let id = epoch
+        processors = Task { [weak self] in
+            guard let self else { return }
+            var backoff = 1
+            while !Task.isCancelled, id == epoch {
+                await sampleProcessors(count:count)
+                guard !Task.isCancelled, id == epoch else { return }
+                if !processorFailure { backoff = 1 }
+                processorFailure = true
+                do { try await Task.sleep(for:.seconds(backoff)) } catch { return }
+                backoff = min(30,backoff*2)
+            }
+        }
+    }
+
+    // Each connection needs its own baseline. Do not turn missed intervals
+    // into zeros or join two remote streams across a pause or reconnect.
+    private func sampleProcessors(count:Int) async {
+        var previous: CPUTicks?
+        func accept(_ ticks: CPUTicks) -> Bool {
+            guard !Task.isCancelled, ticks.busy.count == count, ticks.idle.count == count,
+                  let stamp = session.current?.stamp, ticks.stamp > 0,
+                  abs(Double(ticks.stamp)-Double(stamp)) < 3500 else { return false }
+            if let previous, let interval = ticks.interval(since:previous) {
+                if processorFailure { processorFailure = false }
+                record(interval)
+            }
+            previous = ticks
+            return true
+        }
+        if endpoint.remote {
+            if let stream = try? endpoint.processorStream() {
+                for await ticks in stream {
+                    if !accept(ticks) { break }
+                }
+            }
+        } else {
+            while !Task.isCancelled {
+                var busy = [UInt64](repeating:0,count:count)
+                var idle = busy
+                guard readCPUTicks(&busy,&idle,Int32(count)) != 0 else { break }
+                let stamp = Int(Date.now.timeIntervalSince1970 * 1000)
+                if !accept(CPUTicks(stamp:stamp,busy:busy,idle:idle)) { break }
+                do { try await Task.sleep(for:.milliseconds(250)) } catch { return }
+            }
+        }
+    }
+    private func sampleIO(_ id: Int) {
+        sampler = Task {
+            var previous: (RSBytes,Double)?
+            while !Task.isCancelled && id == epoch {
+                let b = await Task.detached(priority:.utility) { readHostBytes() }.value
+                guard !Task.isCancelled, id == epoch else { return }
+                let t = ProcessInfo.processInfo.systemUptime
+                if let (old,last) = previous, t > last {
+                    func rate(_ now: UInt64,_ then: UInt64,_ stable: Bool) -> Double? {
+                        stable && now >= then ? Double(now-then)/(t-last) : nil
+                    }
+                    let disk = b.disks > 0 && b.disks == old.disks
+                    let net = b.interfaces > 0 && b.interfaces == old.interfaces
+                    rates.read_bytes_per_sec = rate(b.read,old.read,disk)
+                    rates.write_bytes_per_sec = rate(b.written,old.written,disk)
+                    rates.rx_bytes_per_sec = rate(b.received,old.received,net)
+                    rates.tx_bytes_per_sec = rate(b.sent,old.sent,net)
+                }
+                previous = (b,t)
+                try? await Task.sleep(for:.seconds(1))
+            }
+        }
+    }
+}

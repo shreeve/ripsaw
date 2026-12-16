@@ -1,0 +1,878 @@
+import Foundation
+
+struct Completion: Codable, Identifiable {
+    let id: Int
+    let label: String
+    let total, done, failed: Int
+    let result: String
+    let code: Int
+    var first_start_ms: Int?
+    var submitted_ms: Int?
+}
+
+struct WatchFrame: Decodable {
+    struct Counts: Decodable {
+        let jobs, running, waiting: Int
+        var groups: Int?
+        var cpus: Double?
+    }
+    struct Row: Decodable {
+        let label: String
+        let jobs, running, waiting: Int
+        let cpus: Double?
+        let holds: [String:Int]?
+        let held: String?
+        let progress: InputProgress?
+
+        func group() throws -> Group {
+            var reasons = holds ?? [:]
+            var remaining = waiting
+            for n in reasons.values {
+                guard n > 0, n <= remaining else { throw MonitorError.failure("Invalid hold count") }
+                remaining -= n
+            }
+            if remaining > 0 { reasons[held ?? "unreported", default: 0] += remaining }
+            return Group(label: label, jobs: jobs, live: running, queued: waiting, cpus: cpus, holds: reasons,
+                         progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
+        }
+    }
+    let v, seq, ts_ms: Int
+    let type, pool_id: String
+    let hostname, os, version: String?
+    let interval_ms: Int?
+    let capabilities: [String]?
+    let pid, budget, max_live, sample_ms: Int?
+    let balance: Double?
+    let starts: UInt64?
+    let accounting: String?
+    let host: Host?
+    let memory: Status.Memory?
+    let memory_pressure: Bool?
+    struct Rates: Decodable {
+        let disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps: UInt64?
+        let window_ms: Int?
+    }
+    let rates: Rates?
+    let disk: Status.Disk?
+    let solo: Solo?
+    let counts, omitted: Counts?
+    let groups: [Row]?
+    let job: Completion?
+
+    func overview() throws -> Reading {
+        guard let pid, let budget, let max_live, let sample_ms, let balance, starts != nil,
+              let counts, let groups, groups.count <= 16, let omitted else {
+            throw MonitorError.failure("Incomplete overview")
+        }
+        guard let omittedGroups = omitted.groups, omittedGroups >= 0, omittedGroups <= omitted.jobs,
+              (omittedGroups > 0 || (omitted.jobs == 0 && omitted.running == 0 && omitted.waiting == 0)) else {
+            throw MonitorError.failure("Invalid omitted totals")
+        }
+        var rows = try groups.map { try $0.group() }
+        if omitted.jobs > 0 {
+            rows.append(Group(label: "Other", jobs: omitted.jobs, live: omitted.running,
+                              queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
+                              holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true))
+        }
+        let p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
+                     max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,
+                     live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo)
+        let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
+                        disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,
+                        io_sample_ms: rates?.window_ms,
+                        read_bytes_per_sec: rates?.disk_read_bps.map { Double($0) },
+                        write_bytes_per_sec: rates?.disk_write_bps.map { Double($0) },
+                        rx_bytes_per_sec: rates?.net_rx_bps.map { Double($0) },
+                        tx_bytes_per_sec: rates?.net_tx_bps.map { Double($0) })
+        let sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: m)
+        try sample.validate()
+        return sample
+    }
+}
+
+enum Update {
+    case hello(String, String, Int, rates: Bool = false)
+    case reading(Reading)
+    case solo(Solo?, Int)
+    case finished(Completion)
+    case gap
+}
+
+// One instance per connection. Never treat a missing field or truncated line as release.
+struct Framer {
+    private var bytes = Data()
+    private var generation: String?
+    private var previous = 0
+    private var needsOverview = true
+
+    mutating func append(_ chunk: Data, receive: (Update) throws -> Void) throws {
+        for byte in chunk {
+            if byte == 10 {
+                let frame = try JSONDecoder().decode(WatchFrame.self, from: bytes)
+                guard frame.v == 1, frame.seq > 0, frame.ts_ms >= 0, !frame.pool_id.isEmpty else {
+                    throw MonitorError.failure("Unsupported observer protocol")
+                }
+                if frame.type == "overview" || frame.type == "solo" {
+                    let obj = try JSONSerialization.jsonObject(with: bytes) as? [String:Any]
+                    guard obj?["solo"] != nil else { throw MonitorError.failure("Missing solo field") }
+                    if let phase = frame.solo?.state, !["waiting","draining","active","ending"].contains(phase) {
+                        throw MonitorError.failure("Unknown solo phase")
+                    }
+                }
+                bytes.removeAll(keepingCapacity: true)
+                if generation == nil {
+                    guard frame.type == "hello", frame.seq == 1, let interval = frame.interval_ms,
+                          interval > 0, interval <= 60_000 else { throw MonitorError.failure("Expected watch hello") }
+                    previous = 1
+                    generation = frame.pool_id
+                    try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true))
+                    continue
+                }
+                guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
+                    throw MonitorError.failure("Pool or sequence changed unexpectedly")
+                }
+                guard !needsOverview || frame.type == "overview" else {
+                    throw MonitorError.failure("Expected an authoritative overview")
+                }
+                previous = frame.seq
+                switch frame.type {
+                case "overview":
+                    let value = try frame.overview()
+                    needsOverview = false
+                    try receive(.reading(value))
+                case "gap":
+                    needsOverview = true
+                    try receive(.gap)
+                case "solo" where !needsOverview:
+                    try receive(.solo(frame.solo, frame.ts_ms))
+                case "job_finished" where !needsOverview:
+                    guard let job = frame.job else { throw MonitorError.failure("Missing job outcome") }
+                    try receive(.finished(job))
+                case "hello": throw MonitorError.failure("Unexpected watch restart")
+                default: throw MonitorError.failure("Unknown observer record")
+                }
+            } else {
+                guard bytes.count < 65_535 else { throw MonitorError.failure("Observer record exceeds 64 KiB") }
+                bytes.append(byte)
+            }
+        }
+    }
+    func finish() throws {
+        guard bytes.isEmpty else { throw MonitorError.failure("Truncated observer record") }
+    }
+}
+
+// The pointer, thumb and fill use one coordinate system. Keep the original
+// grab point when dragging the thumb. A click elsewhere seeks immediately.
+struct TimeScaleTrack {
+    static let radius = 10.0
+    private let travel: Double
+    private let range = ChartTimeScale.range
+    init(width:Double) { travel = max(1,width-2*Self.radius) }
+
+    func center(_ percent:Double) -> Double {
+        Self.radius + travel * (percent-range.lowerBound)/(range.upperBound-range.lowerBound)
+    }
+
+    func grabOffset(at x:Double, percent:Double) -> Double {
+        let offset = x-center(percent)
+        return abs(offset) <= Self.radius ? offset : 0
+    }
+
+    func percent(at x:Double, offset:Double) -> Double {
+        let position = min(1,max(0,(x-offset-Self.radius)/travel))
+        return range.lowerBound + position*(range.upperBound-range.lowerBound)
+    }
+}
+
+/// Project real sample ages into one 15-minute chart. The live derivative
+/// stays at one chart width per minute. Only the rate of deceleration changes.
+struct ChartTimeScale {
+    static let preference = "chartMinutePercent"
+    static let defaultPercent = 46.4
+    static let range = 20.0...80.0
+    static let duration = 900.0
+    private let curvature: Double
+    private let detail: Double
+
+    init(percent:Double = defaultPercent) {
+        let value = min(Self.range.upperBound,max(Self.range.lowerBound,percent))
+        // Extending the original formula past 48% eventually reverses time
+        // at the left edge. Blend two monotone curves above that setting.
+        let share = min(value,48) / 100
+        detail = max(0,value-48) / (Self.range.upperBound-48)
+        // For u = age / 900, distance from Now is u + 14u(1-u)/(1+ku).
+        // Solve at u = 1/15 for the chosen first-minute share. k > 13
+        // keeps the derivative positive even at the oldest visible sample.
+        curvature = (196 / 15.0) / (share - 1 / 15.0) - 15
+    }
+
+    /// Normalized screen x. Extend the tangent past Now for buffered samples.
+    func x(age:Double) -> Double {
+        let u = age / Self.duration
+        if u <= 0 { return 1 - 15*u }
+        let base = (1-u) * (1-14*u/(1+curvature*u))
+        guard detail > 0 else { return base }
+
+        // At 80%, anchor 1m at x=0.2, 5m at 0.1 and 15m at 0.
+        // Both pieces meet at 1m with slope -1/28 per minute. Blending
+        // preserves the live speed and makes the slider linear in width.
+        let t = age / 60
+        let expanded: Double
+        if t <= 1 {
+            let t2 = t*t
+            expanded = 1-t + t2*t2 * (1/28.0 + (0.2-1/28.0)*t)
+        } else {
+            expanded = (15-t) / (70 + 7.5*(t-1))
+        }
+        return base + detail * (expanded-base)
+    }
+
+    func age(x:Double) -> Double {
+        // Invert for display resampling and inspection. Bisection avoids
+        // cancellation near Now, with exact endpoints for the live marker.
+        if x >= 1 { return 0 }
+        if x <= 0 { return Self.duration }
+        var low = 0.0, high = Self.duration
+        for _ in 0..<32 {
+            let mid = (low+high)/2
+            if self.x(age:mid) > x { low = mid } else { high = mid }
+        }
+        return (low+high)/2
+    }
+
+    func ticks(width:Double) -> [Int] {
+        var result = [900,0]
+        // Admit major labels first. Keep ticks anchored to their actual age.
+        for t in [300,60,600,15,120,30,180,5] {
+            let position = x(age:Double(t))
+            if result.allSatisfy({ abs(position-x(age:Double($0))) * width >= 49 }) {
+                result.append(t)
+            }
+        }
+        return result.sorted(by:>)
+    }
+}
+
+/// OS counters use the same host clock as the watch. Never derive individual
+/// processor activity by dividing host usage or assigning workloads to cores.
+struct CPUTicks: Decodable {
+    let stamp: Int
+    let busy, idle: [UInt64]
+
+    func interval(since old: CPUTicks) -> CPUInterval? {
+        guard stamp > old.stamp, old.stamp > 0, stamp-old.stamp <= 1500,
+              busy.count == idle.count, busy.count == old.busy.count,
+              busy.count == old.idle.count, !busy.isEmpty else { return nil }
+        let loads: [Float] = busy.indices.map { i in
+            guard busy[i] >= old.busy[i], idle[i] >= old.idle[i] else { return .nan }
+            let work = Float(busy[i]-old.busy[i]), rest = Float(idle[i]-old.idle[i])
+            return work+rest > 0 ? work/(work+rest) : .nan
+        }
+        return CPUInterval(start:old.stamp,end:stamp,loads:loads)
+    }
+}
+
+struct CPUInterval {
+    let start: Int
+    var end: Int
+    var loads: [Float] // 0...1 in OS order. A missing reading is NaN.
+
+    // Pin dividers to the screen. Invert the warp once for this width
+    // and zoom, then slide the measurement windows under the fixed grid.
+    static func gridAges(width:Double, scale:ChartTimeScale) -> [Int] {
+        guard width > 0 else { return [] }
+        let count = max(1,Int((width/9).rounded()))
+        return (0...count).map { Int((scale.age(x:Double($0)/Double(count))*1000).rounded()) }
+    }
+
+    static func columns(_ samples:[CPUInterval], latest:Int, ages:[Int]) -> [CPUInterval] {
+        guard ages.count > 1, ages.last == 0, !samples.isEmpty else { return [] }
+        let oldest = latest - ages[0]
+        var edge = 1
+        var columns = [CPUInterval]()
+        columns.reserveCapacity(ages.count-1)
+        var limit = 0, start = 0, end = 0
+        var sums = [Float]()
+        func finish() {
+            guard end > start else { return }
+            let duration = Float(end-start)
+            columns.append(CPUInterval(start:start,end:end,loads:sums.map { $0/duration }))
+            start = end
+        }
+        for sample in samples {
+            if sample.start >= latest { break }
+            var t = max(sample.start,oldest)
+            let until = min(latest,sample.end)
+            if t >= until { continue }
+            if t != end || sums.count != sample.loads.count { finish() }
+            while t < until {
+                if start == end {
+                    start = t
+                    while latest - ages[edge] <= t { edge += 1 }
+                    limit = latest - ages[edge]
+                    sums = Array(repeating:0,count:sample.loads.count)
+                }
+                end = min(limit,until)
+                let duration = Float(end-t)
+                for i in sums.indices { sums[i] += duration * sample.loads[i] }
+                if end == limit { finish() }
+                t = end
+            }
+        }
+        finish()
+        return columns
+    }
+}
+
+/// Display-only resampling. Work in projected points so a wider range of
+/// time contributes to each stroke as the axis compresses toward the left.
+struct CPUTrend {
+    struct Point {
+        let age: Float
+        let host: Double?
+        let bands: SIMD8<Double>
+        let partial: Bool
+        let startsRun: Bool
+    }
+
+    private struct Sample {
+        let x: Double
+        let host: Double?
+        var rates = SIMD8<Double>.zero
+        var support = SIMD8<Double>(repeating:1)
+        var partial = false
+
+        init(_ reading: Reading, x: Double) {
+            self.x = x
+            host = reading.system.host?.busy
+            for group in reading.groups {
+                let band = group.band ?? 6
+                if let rate = group.cpus { rates[band] += max(0,rate) }
+                else {
+                    partial = true
+                    support[band] = 0
+                }
+            }
+            // Several overflow workloads can share a band. Keep a measured
+            // subtotal even if a sibling is missing from the same sample.
+            if rates[6] > 0 { support[6] = 1 }
+        }
+    }
+
+    private(set) var points = [Point]()
+
+    init(history: History, width: Double, scale: ChartTimeScale) {
+        let readings = history.values
+        guard width > 0, let latest = readings.last?.stamp else { return }
+        let samples = readings.map {
+            Sample($0,x:width*scale.x(age:Double(latest-$0.stamp)/1000))
+        }
+        // Use a smooth, finite kernel before decimation. About 3 points
+        // standard deviation, with a time floor at the fast-moving live end.
+        let radius = max(9,width/70)
+        // Integrate (1-u²)³ over each reading's footprint. This avoids
+        // snapping at bucket edges as the chart moves between samples.
+        func integral(_ distance: Double) -> Double {
+            let u = max(-1,min(1,distance)), u2 = u*u
+            return u * (1 - u2 * (1 - u2 * (0.6 - u2/7)))
+        }
+        var first = 0
+        while first < samples.count {
+            var end = first + 1
+            while end < samples.count && !history.breaks.contains(readings[end].id)
+                    && (samples[end].host == nil) == (samples[first].host == nil) {
+                end += 1
+            }
+            let startX = samples[first].x, endX = samples[end-1].x
+            guard endX > startX else { first = end; continue }
+            var left = first, x = startX
+            while true {
+                let age = scale.age(x:x/width)
+                // At the playhead, average in real time so changing the
+                // warp or receiving a sample cannot reshape the visible tip.
+                // Blend into the wider screen filter for compressed history.
+                let live = min(1,max(0,(3-age)/1.8))
+                func distance(_ i:Int) -> Double {
+                    let projected = (samples[i].x-x)/radius
+                    if live == 0 { return projected }
+                    let seconds = age - Double(latest-readings[i].stamp)/1000
+                    return projected*(1-live) + (seconds/0.55)*live
+                }
+                func rightEdge(_ i:Int) -> Double {
+                    i == end-1 ? distance(i) : (distance(i)+distance(i+1))/2
+                }
+                while left+1 < end && rightEdge(left) <= -1 { left += 1 }
+                var weight = 0.0, busy = 0.0, partial = false
+                var total = SIMD8<Double>.zero, support = SIMD8<Double>.zero
+                var prior = integral(left == first ? distance(first) : rightEdge(left-1))
+                for i in left..<end {
+                    let edge = rightEdge(i)
+                    let next = integral(edge)
+                    let w = max(0,next-prior)
+                    prior = next
+                    let sample = samples[i]
+                    weight += w
+                    busy += (sample.host ?? 0) * w
+                    total += sample.rates * w
+                    support += sample.support * w
+                    if w > 0 && sample.partial { partial = true }
+                    if edge >= 1 { break }
+                }
+                if weight > 0 {
+                    // Normalize each band over its measured portion only.
+                    var rates = SIMD8<Double>.zero
+                    for i in 0..<7 where support[i] > 0 {
+                        rates[i] = total[i] / support[i]
+                    }
+                    let host = samples[first].host == nil ? nil : busy/weight
+                    points.append(Point(age:Float(age),host:host,bands:rates,
+                                        partial:partial,startsRun:x == startX))
+                }
+                if x >= endX { break }
+                if age <= 1.5 {
+                    // Reuse the same time knots as new packets arrive. The
+                    // line and its dot both interpolate this eased curve.
+                    let stamp = latest - Int((age*1000).rounded())
+                    let next = stamp - stamp % 50 + 50
+                    x = min(endX,width*scale.x(age:Double(latest-next)/1000))
+                } else {
+                    x = min(endX,x+1.5)
+                }
+            }
+            first = end
+        }
+    }
+}
+
+/// Raw endpoints hold seconds before the newest sample and normalized
+/// top/bottom heights. For smoothed rates, w retains the measured height
+/// for the peak shading. Keep absolute timestamps out of Float.
+struct PlotSegment {
+    let a, b: SIMD4<Float>
+
+    // A non-nil subtotal marks incomplete coverage on that side. Bound the
+    // shading by host usage, even when host and pool windows disagree.
+    func partialHost(left:Float?, right:Float?) -> PlotSegment? {
+        guard let bottomA = left ?? right, let bottomB = right ?? left else { return nil }
+        let mid = (a+b)*0.5
+        var start = left == nil ? mid : a
+        var end = right == nil ? mid : b
+        start.z = min(start.y,bottomA)
+        end.z = min(end.y,bottomB)
+        return PlotSegment(a:start,b:end)
+    }
+}
+
+/// Disk and network counters can repeat for several frames between updates.
+/// Smooth only the display geometry, once per reading, before pixel filtering.
+extension Array where Element == PlotSegment {
+    func smoothedRates() -> [PlotSegment] {
+        var result = [PlotSegment]()
+        result.reserveCapacity(count)
+        var first = startIndex
+        while first < endIndex {
+            // Missing counters and stream breaks end a run, even for a short gap.
+            var end = first + 1
+            while end < endIndex && self[end-1].b == self[end].a { end += 1 }
+            var left = first
+            func filtered(_ point: SIMD4<Float>) -> SIMD4<Float> {
+                // A compact, symmetric kernel rounds steps without ringing.
+                // Widen gradually as history compresses, capped at eight seconds
+                // either side so brief bursts still register in older history.
+                let radius = Swift.min(8, 1.5 + point.x / 40)
+                while left < end && self[left].b.x >= point.x + radius { left += 1 }
+                func kernel(_ age: Float) -> Float {
+                    let u = (age - point.x) / radius
+                    let w = Swift.max(0, 1 - u*u)
+                    return w*w*w
+                }
+                var sum: Float = 0, weight: Float = 0
+                for i in left..<end {
+                    let a = self[i].a, b = self[i].b
+                    if a.x <= point.x - radius { break }
+                    // Weight by elapsed time, so closely spaced samples do
+                    // not dominate and a duplicate timestamp adds no mass.
+                    let dt = a.x - b.x
+                    let wa = dt * kernel(a.x), wb = dt * kernel(b.x)
+                    sum += wa*a.y + wb*b.y
+                    weight += wa + wb
+                }
+                var p = point
+                p.w = point.y
+                if weight > 0 { p.y = sum / weight }
+                return p
+            }
+            var a = filtered(self[first].a)
+            for i in first..<end {
+                let b = filtered(self[i].b)
+                result.append(PlotSegment(a:a,b:b))
+                a = b
+            }
+            first = end
+        }
+        return result
+    }
+}
+
+/// Filter after the time warp, in physical pixels. Adjacent stacks integrate
+/// the same shared edge. A discontinuity ends a run even within one pixel.
+struct PlotRaster {
+    private(set) var lines = [PlotSegment]()
+    private(set) var ranges = [PlotSegment]()
+
+    init(_ segments:[PlotSegment], pixels:Int, scale:ChartTimeScale, delay:Double) {
+        guard pixels > 0 else { return }
+        let width = Float(pixels)
+        lines.reserveCapacity(min(segments.count, pixels * 2))
+        func project(_ p:SIMD4<Float>) -> SIMD4<Float> {
+            var v = p
+            v.x = Float(scale.x(age:Double(p.x)-delay)) * width
+            return v
+        }
+
+        var column = Column()
+        var last: SIMD4<Float>?
+        var previous: SIMD4<Float>?
+        var projected = SIMD4<Float>.zero
+        for segment in segments {
+            let joined = previous == segment.a
+            var a = joined ? projected : project(segment.a)
+            let b = project(segment.b)
+            previous = segment.b
+            projected = b
+            if !joined || b.x-a.x >= 1 {
+                finish(&column, &last)
+            }
+            // A sample with room of its own keeps its exact subpixel position.
+            if b.x-a.x >= 1 {
+                lines.append(PlotSegment(a:a,b:b))
+                if a.w > a.y || b.w > b.y {
+                    ranges.append(PlotSegment(a:SIMD4(a.x,max(a.y,a.w),a.y,0),
+                                              b:SIMD4(b.x,max(b.y,b.w),b.y,0)))
+                }
+            } else if b.x > a.x {
+                let edge = a.x.rounded(.down) + 1
+                if edge < b.x {
+                    var split = a + (b-a) * ((edge-a.x)/(b.x-a.x))
+                    split.x = edge
+                    column.add(a,split)
+                    emit(&column, &last)
+                    a = split
+                }
+                column.add(a,b)
+                if b.x == edge { emit(&column, &last) }
+            }
+        }
+        finish(&column, &last)
+    }
+
+    private struct Column {
+        var start = SIMD4<Float>.zero
+        var end = SIMD4<Float>.zero
+        var integral = SIMD4<Float>.zero
+        var low: Float = 0
+        var high: Float = 0
+        var active = false
+
+        mutating func add(_ a:SIMD4<Float>, _ b:SIMD4<Float>) {
+            if !active {
+                active = true
+                start = a
+                low = a.y
+                high = max(a.y,a.w)
+                integral = .zero
+            }
+            end = b
+            low = min(low,b.y)
+            high = max(high,b.y,b.w)
+            integral += (a+b) * ((b.x-a.x)*0.5)
+        }
+    }
+
+    private mutating func emit(_ column:inout Column, _ last:inout SIMD4<Float>?) {
+        guard column.active else { return }
+        let a = column.start, b = column.end
+        var center = column.integral / (b.x-a.x)
+        center.x = (a.x+b.x)*0.5
+        lines.append(PlotSegment(a:last ?? a,b:center))
+        // The mean alone would erase brief peaks. Keep the actual vertical
+        // extent as a translucent strip, without thick outlines on each spike.
+        if column.high > column.low {
+            ranges.append(PlotSegment(a:SIMD4(a.x,column.high,column.low,0),
+                                      b:SIMD4(b.x,column.high,column.low,0)))
+        }
+        last = center
+        column.active = false
+    }
+
+    private mutating func finish(_ column:inout Column, _ last:inout SIMD4<Float>?) {
+        emit(&column, &last)
+        if let point = last {
+            lines.append(PlotSegment(a:point,b:column.end))
+            last = nil
+        }
+    }
+}
+
+/// Map local monotonic time to the observer's clock. Keep a small buffer of
+/// real samples to draw through network jitter, never project beyond the newest.
+struct ChartClock {
+    // Let the full 550 ms filter and its next 50 ms knot settle before
+    // display, even just before the next quarter-second watch reading.
+    static let bufferMS = 900.0
+    private var origin: Double?
+    private var correction = 0.0
+    private var lastArrival: TimeInterval?
+    private(set) var latest = 0
+
+    mutating func receive(stamp: Int, uptime: TimeInterval) {
+        let proposed = Double(stamp) - 1000 * uptime
+        if let origin, let lastArrival, uptime > lastArrival, abs(origin - proposed) < 1500 {
+            // Limit drift correction to 2% of elapsed time. Packet jitter
+            // must not reset the scroll position or move the graph backwards.
+            let current = origin + correction * (uptime - lastArrival)
+            self.origin = current
+            correction = min(20,max(-20,(proposed-current)*4))
+        } else {
+            origin = proposed
+            correction = 0
+        }
+        latest = stamp
+        lastArrival = uptime
+    }
+
+    mutating func stop() { origin = nil; lastArrival = nil }
+    var running: Bool { origin != nil }
+
+    func end(at uptime: TimeInterval) -> Double {
+        guard let origin, let lastArrival else { return Double(latest) }
+        let drift = correction * (uptime - lastArrival)
+        return min(Double(latest), origin + drift + uptime * 1000 - Self.bufferMS)
+    }
+}
+
+// An initial overview may arrive long after solo access was granted. The
+// first launch is a separate timestamp and can follow the grant by seconds.
+struct SoloTimer {
+    enum Origin { case exclusive, launch }
+    let origin: Origin
+    let start: Int
+
+    func clock(at stamp:Int) -> String {
+        let seconds = max(0,stamp-start)/1000
+        if seconds >= 3600 {
+            return String(format:"%lld:%02lld:%02lld",seconds/3600,seconds/60%60,seconds%60)
+        }
+        return String(format:"%02lld:%02lld",seconds/60,seconds%60)
+    }
+
+    func banner(at stamp:Int) -> String {
+        (origin == .exclusive ? "Has been exclusive for " : "Running solo for ") + clock(at:stamp)
+    }
+}
+
+struct History {
+    private(set) var clock = ChartClock()
+    // A short sampling window can produce an outlier. Keep the time series
+    // readable and mark overflows in the graph without changing the reading.
+    private(set) var cpuScale = 1
+
+    // Label positive CPU counts only. Small hosts get one tick per CPU.
+    var cpuTicks: [Int] {
+        let grid = cpuGridTicks
+        return grid.first == 1 ? grid : [1] + grid
+    }
+
+    // Keep the existing grid spacing. On large hosts a second hairline
+    // at one CPU would sit almost on top of the zero baseline.
+    var cpuGridTicks: [Int] {
+        if cpuScale <= 4 { return Array(1...cpuScale) }
+        return (1...3).map { Int((Double(cpuScale) * Double($0) / 4).rounded()) } + [cpuScale]
+    }
+    private(set) var values: [Reading] = []
+    private(set) var breaks = Set<String>()
+    private var starts: [(count: UInt64, time: TimeInterval)] = []
+    private var interrupted = false
+    private(set) var observedSince: Int?
+    private(set) var soloTimer: SoloTimer?
+    private(set) var released: (label: String, stamp: Int, resumed: Bool, duration: Int?)?
+    struct Phase: Identifiable {
+        let id: Int
+        let stamp: Int
+        let owner: Solo?
+        let gap: Bool
+        var resumed = false
+    }
+    private(set) var phases: [Phase] = []
+    private var phaseID = 0
+    private var lastSolo: Solo?
+    private var postReleaseStarts: UInt64?
+
+    mutating func gap() {
+        if let previous = values.last, !interrupted {
+            phaseID += 1
+            phases.append(Phase(id:phaseID,stamp:max(previous.stamp,phases.last?.stamp ?? 0),owner:nil,gap:true))
+        }
+        clock.stop()
+        interrupted = true
+        soloTimer = nil
+        observedSince = nil
+        lastSolo = nil
+        starts.removeAll()
+        released = nil
+        postReleaseStarts = nil
+    }
+
+    // Active and Ending belong to the same exclusive interval. A gap
+    // ends our observation even if the same owner appears on reconnect.
+    func observedSoloDuration(for sample: Reading) -> Int? {
+        guard let solo = sample.pool.solo, solo.exclusive else { return nil }
+        func matches(_ phase: Phase) -> Bool {
+            phase.owner?.id == solo.id && phase.owner?.exclusive == true
+        }
+        guard let index = phases.lastIndex(where:{ $0.stamp <= sample.stamp && matches($0) }) else { return nil }
+        var start = index, end = index + 1
+        while start > 0 && matches(phases[start-1]) { start -= 1 }
+        while end < phases.count && matches(phases[end]) { end += 1 }
+        let stop = end < phases.count ? phases[end].stamp : values.last?.stamp ?? sample.stamp
+        guard stop >= sample.stamp else { return nil }
+        return stop - phases[start].stamp
+    }
+
+    mutating func transition(_ solo: Solo?, at stamp: Int) {
+        let continuous = !phases.isEmpty && phases.last?.gap != true
+        if !continuous || solo?.id != lastSolo?.id || solo?.state != lastSolo?.state {
+            phaseID += 1
+            phases.append(Phase(id:phaseID,stamp:stamp,owner:solo,gap:false))
+            if phases.count > 4096 { phases.removeFirst() }
+        }
+        if solo?.exclusive == true {
+            if lastSolo?.id != solo?.id || lastSolo?.exclusive != true {
+                observedSince = stamp
+                soloTimer = continuous ? SoloTimer(origin:.exclusive,start:stamp) : nil
+            }
+            released = nil
+            postReleaseStarts = nil
+        } else {
+            if let old = lastSolo, old.exclusive {
+                released = (old.label, stamp, false, observedSince.map { max(0,stamp-$0) })
+                postReleaseStarts = nil
+            }
+            observedSince = nil
+            soloTimer = nil
+        }
+        lastSolo = solo
+    }
+
+    mutating func add(_ frame: Reading, uptime: TimeInterval) -> Reading {
+        var r = frame
+        if let prior = values.last {
+            if prior.stream != r.stream || prior.pool.pid != r.pool.pid || r.stamp < prior.stamp {
+                self = History()
+            } else if r.stamp - prior.stamp > 3500 { gap() }
+        }
+        // Keep each surviving workload's color when rows arrive or finish.
+        // A neutral band combines overflow, without attributing it to a label.
+        let priorBands = Dictionary(uniqueKeysWithValues:(values.last?.groups ?? []).compactMap { g in
+            g.band.map { (g.id,$0) }
+        })
+        var available = Set(0..<6)
+        for i in r.groups.indices {
+            if let band = priorBands[r.groups[i].id], available.remove(band) != nil {
+                r.groups[i].band = band
+            }
+        }
+        for i in r.groups.indices where r.groups[i].band == nil {
+            let band = r.groups[i].other == true ? 6 : available.min() ?? 6
+            r.groups[i].band = band
+            available.remove(band)
+        }
+        cpuScale = max(cpuScale,r.pool.budget,r.system.host?.cpus ?? 0)
+        clock.receive(stamp:r.stamp,uptime:uptime)
+        if interrupted { breaks.insert(r.id); interrupted = false }
+        transition(r.pool.solo, at: r.stamp)
+        // Cache the owner's confirmed start across retries and label merges.
+        if soloTimer == nil, let owner = r.pool.solo, owner.exclusive,
+           let group = r.groups.first(where:{ $0.label == owner.label && $0.progress?.job_id == owner.id }),
+           let start = group.progress?.first_start_ms, start > 0, start <= r.stamp {
+            soloTimer = SoloTimer(origin:.launch,start:start)
+        }
+        if let text = r.pool.starts, let count = UInt64(text) {
+            // Average over a short rolling window so bursty launches don't
+            // alternate between a spike and zero on every quarter-second tick.
+            if let last = starts.last, count < last.count || uptime <= last.time { starts.removeAll() }
+            while starts.count > 1 && starts[1].time <= uptime - 3 { starts.removeFirst() }
+            if let first = starts.first, uptime - first.time >= 0.5 {
+                r.pool.starts_per_sec = Double(count - first.count) / (uptime - first.time)
+            }
+            starts.append((count,uptime))
+            if released != nil && postReleaseStarts == nil { postReleaseStarts = count }
+            if let mark = postReleaseStarts, count > mark, r.pool.solo == nil, r.pool.live > 0 {
+                if !phases.isEmpty { phases[phases.count-1].resumed = true }
+                released?.resumed = true
+            }
+        } else { starts.removeAll() }
+        if let release = released, r.stamp - release.stamp > 15_000 { released = nil }
+        while phases.count > 1 && phases[1].stamp < r.stamp-900_000 { phases.removeFirst() }
+        values.append(r)
+        while values.count > 3601 || (values.first?.stamp ?? r.stamp) < r.stamp - 900_000 {
+            breaks.remove(values.removeFirst().id)
+        }
+        return r
+    }
+}
+
+extension History {
+    // Estimate from a continuous window for one submission. Aggregated labels
+    // can gain or lose members, so their apparent slope is not a throughput.
+    func pace(for group:Group) -> (rate: Double, eta: Int?)? {
+        guard !interrupted, let end = values.last?.stamp,
+              let p = group.progress, let id = p.job_id, p.withdrawn == 0,
+              group.live > 0 else { return nil }
+        let completed = p.completed
+        var span = 0, delta = 0, lastChange = Int.max
+        for row in values.reversed() {
+            let age = end - row.stamp
+            guard age <= 60_000, let prior = row.groups.first(where: { $0.id == group.id })?.progress,
+                  prior.job_id == id, prior.total == p.total, prior.withdrawn == 0,
+                  prior.done <= p.done, prior.failed <= p.failed else { break }
+            span = age
+            delta = completed - prior.completed
+            if delta > 0 { lastChange = min(age,lastChange) }
+            if breaks.contains(row.id) { break }
+        }
+        guard span >= 10_000, delta >= 3, lastChange <= 15_000 else { return nil }
+        let rate = 1000 * Double(delta) / Double(span)
+        let seconds = Double(p.total - completed) / rate
+        // A few remaining parallel tasks may finish in any order.
+        let eta = group.queued > 0 && seconds < Double(Int.max) ? max(1,Int(ceil(seconds))) : nil
+        return (rate,eta)
+    }
+
+    func timing(for group:Group) -> String? {
+        guard let stamp = values.last?.stamp, let p = group.progress, p.job_id != nil else { return nil }
+        func short(_ seconds:Int) -> String {
+            let hours = seconds / 3600, minutes = seconds / 60 % 60, rest = seconds % 60
+            let h = "\(hours)h"
+            let m = "\(minutes)m"
+            let s = "\(rest)s"
+            if hours > 0 { return h + (minutes > 0 ? " " + m : "") }
+            if minutes > 0 { return m + (rest > 0 ? " " + s : "") }
+            return s
+        }
+        var pieces = [String]()
+        if let start = p.first_start_ms, start > 0 {
+            pieces.append(short(max(0,stamp-start)/1000) + " elapsed")
+        } else if let submitted = p.submitted_ms, submitted > 0 && group.live == 0 && p.completed == 0 {
+            pieces.append(short(max(0,stamp-submitted)/1000) + " queued")
+        }
+        if let pace = pace(for:group) {
+            pieces.append(pace.rate < 1
+                ? String(format:"%.1fs/task",1/pace.rate)
+                : String(format:"%.1f tasks/s",pace.rate))
+            if let eta = pace.eta { pieces.append("~" + short(eta) + " left") }
+        }
+        return pieces.isEmpty ? nil : pieces.joined(separator:" • ")
+    }
+}

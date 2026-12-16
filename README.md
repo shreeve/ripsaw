@@ -24,6 +24,31 @@ ripsaw version
 Keep the PATH line in your shell profile if needed. The executable lives at
 `~/.local/bin/ripsaw`.
 
+### Mac dashboard
+
+On macOS 14 or newer, install the [native dashboard](app/README.md) once with
+
+```sh
+ripsaw update --app
+open /Applications/Ripsaw.app
+```
+
+If you have a v0.1.1 or v0.1.2 CLI, run `ripsaw update` first to get
+the command that understands `--app`. Once the app is installed, plain
+`ripsaw update` keeps both the CLI and the app current. CLI-only machines
+stay CLI-only. Use `--cli-only` to skip an installed app for one update.
+
+The Mac archive contains both components. The updater checks the app's
+signature, bundle identifier, version and Git commit before swapping the
+whole bundle into place. An open dashboard keeps running until you quit
+and reopen it. The app is ad hoc signed and has no Apple notarization.
+
+Use the same account for installation and updates. If you cannot write to
+`/Applications`, create `~/Applications` and export
+`RIPSAW_APPLICATIONS_DIR="$HOME/Applications"` in your shell profile before
+installing and updating. Open the app from that folder. To remove just
+the dashboard, quit it and move Ripsaw.app to the Trash.
+
 ### Update to the latest release
 
 ```sh
@@ -200,7 +225,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
-| `update` | Install the latest release and switch the local pool once idle. |
+| `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. Switch the pool once idle. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |

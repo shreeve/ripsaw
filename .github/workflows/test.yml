@@ -23,6 +23,9 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
       - run: go test -race -timeout=90s ./...
+      - name: Test the Mac dashboard
+        if: runner.os == 'macOS'
+        run: swift test --package-path app
       - run: go test -ldflags '-X main.releaseTag=v0.0.0' -run '^TestVersion$' ./cmd/ripsaw
       - name: Test the release archive and both installers
         run: |

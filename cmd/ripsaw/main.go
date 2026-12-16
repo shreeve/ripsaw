@@ -25,7 +25,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
-  ripsaw update
+  ripsaw update [--app | --cli-only]
   ripsaw cancel ID
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
@@ -64,14 +64,20 @@ func cli(args []string) int {
 	var asJSON bool
 	switch r.Op {
 	case "update":
-		f.Usage = func() { fmt.Fprintln(f.Output(), "usage: ripsaw update") }
+		const updateUsage = "usage: ripsaw update [--app | --cli-only]"
+		app := f.Bool("app", false, "install Ripsaw.app on macOS even if absent")
+		cliOnly := f.Bool("cli-only", false, "skip the Mac app")
+		f.Usage = func() {
+			fmt.Fprintln(f.Output(), updateUsage)
+			f.PrintDefaults()
+		}
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
-		if f.NArg() != 0 {
-			return fail(2, "usage: ripsaw update")
+		if f.NArg() != 0 || (*app && *cliOnly) {
+			return fail(2, updateUsage)
 		}
-		if err := update(); err != nil {
+		if err := update(*app, *cliOnly); err != nil {
 			return fail(1, err)
 		}
 		return 0

@@ -1,0 +1,238 @@
+# Ripsaw for macOS
+
+The native viewer targets macOS 14 and later. It needs the Ripsaw CLI, normally at
+`~/.local/bin/ripsaw`. Follow the [installation guide](../README.md#mac-dashboard)
+to install the dashboard with `ripsaw update --app`. Future `ripsaw update`
+commands update both components. Reopen the app to load a new build.
+
+## Build from source
+
+Open this folder’s Xcode project with the shared Ripsaw scheme,
+or use full Xcode from a terminal in this directory.
+
+```sh
+swift test
+bash build.sh --open
+```
+
+The build script verifies the local ad hoc signature and writes
+`DerivedData/Build/Products/Release/Ripsaw.app` and `dist/Ripsaw-macOS.zip`.
+This build is unsandboxed so it can launch the CLI and SSH. It is for local use.
+It has no Developer ID signature or notarization.
+
+## Switching machines
+
+The centered target switcher and the Target menu use the ordered list in
+`~/.config/ripsaw/config.json`. The first slot always represents this Mac. Without
+a config file the list contains only This Mac. A minimal example follows.
+
+```json
+{
+  "targets": [
+    { "name": "This Mac", "local": true },
+    { "name": "Builder", "ssh": "build-host" }
+  ]
+}
+```
+
+Open the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
+returns to the local Mac. The Telemetry switch beside each host pauses or
+resumes its observers without changing any jobs. New hosts collect by default.
+A paused host stays in the list and shows a pause icon. The setting is saved
+as `"paused": true` on that target. The app also recognizes `"active": false`
+and `"inactive": true`. Use Target → Reload Targets after external edits.
+⌘1 through ⌘9 follow file order. ⌘F filters visible labels or job details.
+Select a workload to see details. The status strip shows the current state and offers Reconnect if the connection drops. ⌘R refreshes the current local snapshot or reconnects the observer.
+⌘N creates a detached local job. Use ⌘, for appearance, size and CLI settings.
+
+Each SSH alias must already work with public-key or agent authentication and a
+verified host key. The main observer uses the remote `~/.local/bin/ripsaw`. SSH
+runs without a terminal, forwarding or interactive prompts. The app never writes
+SSH configuration. Switching targets keeps the current machine and readings together
+until the next host supplies a full overview or reports an error. Ripsaw starts
+an independent observer for every active target at launch, including hosts you
+have yet to select. Each keeps up to 15 minutes of history in memory. Closing
+the window leaves collection running in the menu bar. Quit to stop all observers.
+
+## Reading the dashboard
+
+The large CPU count is the host's logical processor count. The adjacent
+percentage includes all activity on the host. The dashed line marks the
+pool budget, which can differ from the number of logical CPUs.
+
+The chart switch remembers your selection across hosts.
+
+- **Stacked** breaks down CPU use by workload color.
+- **Heatmap** puts one logical CPU in each row, numbered from 1 at the
+  bottom in OS order. Hover to see the average percentage busy for that
+  CPU and time slice. Darker cells indicate more work in Light mode.
+  Brighter cells indicate more work in Dark mode. A blank means missing data.
+  The grid stays fixed as time passes. Each cell averages measured activity
+  over the time it represents, so older cells cover longer intervals.
+  The blue line shows total host usage.
+
+Each connected watch collects separate processor counters about every 250 ms
+in both chart modes. It uses Mach on this Mac. On Linux, a second read-only SSH
+connection runs a fixed Python 3 command to read /proc/stat. It requires no host
+installation when Python 3 is available. Switching hosts or chart modes keeps
+both streams running. A failed processor stream retries independently. No per-CPU history
+is inferred from a host total. CPU rows represent processing activity across
+all applications and do not identify which job ran on each processor.
+
+The stacked CPU chart shows measured CPU equivalents by workload. The line is
+whole-machine usage. A triangle marks a reading above the scale. Hover for the
+raw numbers and observed Solo details. With the CPU chart focused, use the
+left and right arrows to inspect samples and Escape to exit inspection.
+Amber marks draining and violet marks
+exclusive intervals. During a partial reading the chart keeps measured workloads
+visible and withholds the pool total. Gray shading below the host line marks
+incomplete coverage above the measured bands. Hover identifies the affected workload.
+CPU traces show a trend. After projecting timestamps onto the curved axis,
+the renderer averages neighboring measurements with a smooth weight across
+each sample’s visible width and draws a point about every 1.5 screen points.
+This reduces fine detail in compressed history and softens short peaks.
+Each workload uses only its measured samples. Windows containing missing
+readings use partial shading. Stream gaps break the traces.
+Hover, the live counters and overshoot flags still use the original readings. Six colors distinguish
+workloads. Additional groups share a neutral color. CPU, disk and network share a
+15-minute axis. The live edge moves at one chart width per minute and slows
+continuously toward the left. **Time scale** sets the share of the width
+given to the latest minute (20–80%, default 46.4%). Reset restores the default.
+Changing the curve preserves recorded samples and the observer cadence.
+Disk I/O and Network lines show a time-weighted trend, with faint shading
+up to the measured peaks. The smoothing window extends 1.5 seconds on each
+side near Now and widens to 8 seconds per side in older history. It stops
+at missing readings. The live numbers and hover values use raw samples.
+After time projection, dense spans use a width-weighted mean within each
+physical pixel column. A translucent range preserves short spikes. Sparse
+segments retain their subpixel positions. Metal and the Canvas fallback use
+the same geometry. The graph uses a monotonic clock with a 900 ms buffer.
+Near Now, a 550 ms smoothing radius and fixed 50 ms time steps let the
+line and its dot ease through changes together as new readings arrive.
+The numbers update immediately. A zero-bounce spring eases the CPU meter
+between samples on the same host and stream. Reduce Motion disables this
+animation and continuous scrolling.
+
+For observers that report progress, a row shows task counts across outstanding
+submissions with that exact label. Before the first finish, the row shows
+distinct starts (including queued retries) when the engine provides the count
+or every task is live. Otherwise it shows the current running count or the
+initial task total. From the first terminal outcome onward, the row shows
+finished tasks. The bar and percentage always measure completion. The
+percentage appears with the first finish. Failures appear in red, including
+launch failures that never started. Elapsed time, completion pace and ETA follow the count when
+available, using the same compact units on every host. Aggregate membership
+can change. A single submission can show elapsed time from its first launch and
+a completion rate from up to 60 seconds of uninterrupted observations.
+Below one task per second the row displays seconds per task. The rate counts
+successful and failed tasks and requires at least 10 seconds,
+three resolved tasks, ongoing work and recent progress. Estimated time left
+uses that same rate while a queue remains. Gaps, identity changes and overlap
+reset the estimate. Rows with only a label or multiple submissions omit timing.
+Elapsed time starts at the first launch reported by the host.
+Only an explicit successful completion of a matched job can fill and fade a row.
+Details → Recent shows up to 100 observed results for this pool in memory.
+Starts count attempts including retries over a rolling three-second window.
+Finished counts observed terminal jobs, including failures and cancellations.
+
+Older observers show running tasks and nonzero waits without a progress bar. Remote disk and network rates
+require the rates extension. Disk pressure and disk waits remain available where
+reported. Local host counters are used only for this Mac.
+
+## Behavior and limits
+
+The viewer requests 250 ms updates for each active host, even in the menu bar. A read-only watch never starts the pool. A local CLI without watch
+support can provide a passive snapshot. The Jobs table loads full local details
+on demand and labels them with their capture time. Recent results come from
+terminal events. A disconnected view retains its last reading. Gaps break charts.
+The live protocol reports no CPU total for omitted running labels and no guaranteed
+alignment between host and pool CPU windows. These readings are kept separate.
+
+Submitting a job explicitly runs the local CLI with detached output. Closing the
+app leaves accepted work running. Use one argument per line. The output sheet
+reads a known result file and can reveal its directory. No remote controls are
+available. Pool settings are informational and cancellation is unavailable until
+the engine supports atomic identity checks.
+
+## Verification
+
+```sh
+TEST_RIPSAW="$HOME/.local/bin/ripsaw" swift test
+TEST_RIPSAW_SSH=build-host swift test --filter testOptionalRemoteObserver
+```
+
+The optional local test uses a fresh temporary home. The SSH test reads only
+the first overview or a no-pool response. The checked-in engine replay is in
+`../cmd/ripsaw/testdata/watch-v1.jsonl`. Use WATCH_TRACE to test an equivalent
+private recording. The legacy schema is tested separately when present.
+
+For isolated testing, start the built app with the same absolute private directory
+used by the test CLI. Do not submit tests to the normal pool.
+
+```sh
+export RIPSAW_HOME="$(mktemp -d /tmp/ripsaw-ui.XXXXXXXX)"
+bash build.sh --open -poolHome "$RIPSAW_HOME" -cli "$HOME/.local/bin/ripsaw"
+```
+
+With a live local pool and two trusted, running Linux pools, run
+`bash Checks/telemetry.sh host-one host-two` to exercise background collection,
+pause, resume, removal and relaunch with a temporary target list. The check
+uses read-only connections and never edits your target list.
+
+For the native switching regression, use a dedicated Ripsaw test instance in
+Light appearance at 1240 × 792 points with three configured, reachable pools.
+The check needs screen recording and keyboard event permissions. It posts 30
+target shortcuts to that instance, checks the window in memory and stops on a
+missing dashboard region or unexpected selection sequence.
+
+```sh
+swiftc -parse-as-library Checks/Switching.swift -o /tmp/ripsaw-check-switching
+/tmp/ripsaw-check-switching "$RIPSAW_TEST_PID"
+```
+
+## CPU meter regression check
+
+Launch a separate window with a synthetic watch stream from the app directory.
+
+```sh
+open -n DerivedData/Build/Products/Release/Ripsaw.app --args \
+  -ApplePersistenceIgnoreState YES -cli "$PWD/Checks/Meter.py"
+```
+
+The 20-CPU fixture alternates between 40%, 60%, 70% and 90% at 250 ms intervals.
+As Pool, Host and Idle cross 10 CPUs, each dot, label and decimal point
+should stay in place.
+At 60 fps the blue edge should move through multiple positions between changes,
+including rapid reversals, and settle during the 60% hold. The number should
+always match an actual sample. With Reduce Motion enabled, expect immediate
+width changes. Quit the test instance when finished.
+
+## Native design review
+
+The Debug build accepts a private fixture directory and screen number. The
+reference directory is excluded from Git locally. It is never bundled.
+
+```sh
+xcodebuild -project Ripsaw.xcodeproj -scheme Ripsaw -configuration Debug \
+  -destination 'platform=macOS' -derivedDataPath "$PWD/DerivedData" build
+open -n DerivedData/Build/Products/Debug/Ripsaw.app --args \
+  -ApplePersistenceIgnoreState YES -fixture "$PWD/../docs/design/Fixtures" \
+  -scene 27 -appearance Light -size 2
+```
+
+Scene 36 is the workload progress example with synthetic counts and timings.
+Use Dark for the second appearance. Capture the native window without shadow on
+a 2× display. Screen 35 hosts the same Tray view in an isolated window for review.
+
+| Design screens | Implementation and review status |
+| --- | --- |
+| 27, 34, 35 | Overview, exclusive owner, queue, inspector and menu content captured in both appearances. The system supplies native window buttons and menu chrome. |
+| 28–31, 33 | Scheduling context is now inline on the CPU chart. Network display remains optional. |
+| 01–05, 13–14, 23, 32 | Jobs, attempt expansion, holds, progress, filtering, compact inspector and label drill-down. Captured Jobs, compact and label views. The live table uses on-demand details. |
+| 08–12, 18–22, 24–26 | Local submission modes, Solo status, detached results, idle and offline views, menu, preferences and token help. Alternate sheets and recovery paths still need visual review. |
+| 06–07, 15–17 | Read-only settings and stale state. Pool mutations, cancellation and expired confirmation flows await guarded engine operations. |
+
+The native app uses system typography. Reference-only navigation and simulated
+recovery buttons are omitted. Keyboard and VoiceOver coverage, physical sleep
+and wake, long-duration profiling and full visual parity across all states still
+need review.

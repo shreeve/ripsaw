@@ -100,6 +100,15 @@ main() {
     [[ -f "$tmp/$name/$file" && ! -L "$tmp/$name/$file" ]] || fail "invalid $file in archive"
   done
   [[ $(<"$tmp/$name/RELEASE") == "$tag "* ]] || fail "wrong release in archive"
+  # Only the embedded updater stages the viewer. It checks the signed
+  # bundle and publishes it on the destination filesystem from Go.
+  if [[ ${RIPSAW_UPDATE_APP:-} == true ]]; then
+    [[ $name == *-osx-* && $BIN == */.ripsaw-update-* && -d $BIN &&
+       ! -e "$BIN/Ripsaw.app" && ! -L "$BIN/Ripsaw.app" ]] || fail "invalid app staging directory"
+    tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/Ripsaw.app" || fail "missing Ripsaw.app"
+    [[ -d "$tmp/$name/Ripsaw.app" && ! -L "$tmp/$name/Ripsaw.app" ]] || fail "invalid app"
+    mv "$tmp/$name/Ripsaw.app" "$BIN/Ripsaw.app"
+  fi
   BIN="$BIN" bash "$tmp/$name/install.sh"
 }
 

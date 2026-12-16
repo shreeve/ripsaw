@@ -58,6 +58,9 @@ go build -trimpath -buildvcs=true -o "$tmp/source" ./cmd/ripsaw
 go build -trimpath -buildvcs=true -ldflags '-X main.releaseTag=v0.0.0' -o "$tmp/older" ./cmd/ripsaw
 unset BIN RIPSAW_HOME RIPSAW_ACTIVE RIPSAW_REQUIRE_PROVENANCE
 export HOME="$tmp/home with spaces" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" TMPDIR="$tmp"
+export RIPSAW_APPLICATIONS_DIR="$tmp/Test Applications"
+mkdir "$RIPSAW_APPLICATIONS_DIR"
+app="$RIPSAW_APPLICATIONS_DIR/Ripsaw.app"
 dest="$HOME/.local/bin/ripsaw"
 mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME/ripsaw"
 printf 'keep\n' > "$XDG_CONFIG_HOME/ripsaw/example"
@@ -131,6 +134,7 @@ bash install.sh --uninstall
 export RIPSAW_HOME="$tmp/private"
 cp "$tmp/older" "$dest"
 reject env RIPSAW_ACTIVE=1 "$dest" update
+reject "$dest" update --app --cli-only
 reject env provenance=failed "$dest" update
 cmp "$dest" "$tmp/older"
 start_server() {
@@ -190,6 +194,35 @@ start_server
 wait "$server"
 cp "$tmp/older" "$dest"
 "$dest" update | grep 'no running pool'
+[[ ! -e $app ]]
+if [[ $name == *-osx-* ]]; then
+  # A CLI-only Mac stays that way unless the user opts in. A current
+  # command can install a missing viewer and then skip repeat downloads.
+  reject env provenance=failed "$dest" update --app
+  [[ ! -e $app ]]
+  "$dest" update --app | grep 'Ripsaw.app'
+  diff -r "$tmp/$name/Ripsaw.app" "$app"
+  "$dest" update | grep 'Ripsaw.app current'
+  # Simulate an older local Xcode build and a failed verification.
+  plutil -remove RipsawCommit "$app/Contents/Info.plist"
+  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  cp "$tmp/older" "$dest"
+  reject env provenance=failed "$dest" update
+  cmp "$dest" "$tmp/older"
+  reject plutil -extract RipsawCommit raw "$app/Contents/Info.plist"
+  "$dest" update --cli-only | grep 'no running pool'
+  reject plutil -extract RipsawCommit raw "$app/Contents/Info.plist"
+  "$dest" update | grep 'Ripsaw.app'
+  diff -r "$tmp/$name/Ripsaw.app" "$app"
+  cp "$tmp/older" "$dest"
+  plutil -remove RipsawCommit "$app/Contents/Info.plist"
+  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  "$dest" update | grep 'no running pool'
+  diff -r "$tmp/$name/Ripsaw.app" "$app"
+  cmp "$dest" "$tmp/$name/ripsaw"
+else
+  reject "$dest" update --app
+fi
 [[ ! -e "$RIPSAW_HOME/pool.sock" ]]
 trap 'rm -rf "$tmp"' EXIT
 printf 'Installer checks passed for %s\n' "$name"

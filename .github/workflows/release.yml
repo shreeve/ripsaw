@@ -94,5 +94,5 @@ jobs:
           sha256sum -c "$sums"
           gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
             --title "Ripsaw $tag" --generate-notes \
-            --notes "Native macOS and Linux binaries for ARM64 and x86-64. Each archive includes an offline installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
+            --notes "Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. Reopen the app to load a new build. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
             "${assets[@]}" "$sums"
