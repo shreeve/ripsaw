@@ -210,7 +210,7 @@ extension Endpoint {
 
     func processorStream() throws -> AsyncStream<CPUTicks> {
         let child = Child(try ssh([Self.linuxTicks]))
-        return AsyncStream(bufferingPolicy:.bufferingNewest(8)) { continuation in
+        return AsyncStream(bufferingPolicy:.bufferingNewest(CPUTicks.bufferCount)) { continuation in
             continuation.onTermination = { [weak child] _ in child?.stop() }
             DispatchQueue.global(qos:.utility).async {
                 defer { continuation.finish() }
@@ -221,7 +221,7 @@ extension Endpoint {
                         if byte == 10 {
                             let ticks = try decoder.decode(CPUTicks.self,from:line)
                             child.renew(5)
-                            guard case .enqueued = continuation.yield(ticks) else {
+                            if case .terminated = continuation.yield(ticks) {
                                 throw CancellationError()
                             }
                             line.removeAll(keepingCapacity:true)

@@ -67,13 +67,21 @@ The chart switch remembers your selection across hosts.
   bottom in OS order. Hover to see the average percentage busy for that
   CPU and time slice. Darker cells indicate more work in Light mode.
   Brighter cells indicate more work in Dark mode. A blank means missing data.
+  Hover over a gap in the grid to check whether the host total is still available.
   The grid stays fixed as time passes. Each cell averages measured activity
   over the time it represents, so older cells cover longer intervals.
   The blue line shows total host usage.
 
 Each connected watch collects separate processor counters about every 250 ms
-in both chart modes. It uses Mach on this Mac. On Linux, a second read-only SSH
-connection runs a fixed Python 3 command to read /proc/stat. It requires no host
+in both chart modes. The reader runs independently of the dashboard and
+buffers up to 128 samples per host (about 32 seconds) while the UI is busy.
+A gap in pool events leaves the separate CPU reader running. Pausing a host
+or reconnecting still starts a fresh counter baseline. When the dashboard
+falls behind, the watch batches adjacent job completions in order to leave
+room for CPU updates.
+
+The reader uses Mach on this Mac. On Linux, a second read-only SSH connection
+runs a fixed Python 3 command to read /proc/stat. It requires no host
 installation when Python 3 is available. Switching hosts or chart modes keeps
 both streams running. A failed processor stream retries independently. No per-CPU history
 is inferred from a host total. CPU rows represent processing activity across
@@ -176,8 +184,9 @@ bash build.sh --open -poolHome "$RIPSAW_HOME" -cli "$HOME/.local/bin/ripsaw"
 
 With a live local pool and two trusted, running Linux pools, run
 `bash Checks/telemetry.sh host-one host-two` to exercise background collection,
-pause, resume, removal and relaunch with a temporary target list. The check
-uses read-only connections and never edits your target list.
+a 12-second main-thread stall, pause, resume, removal and relaunch with a
+temporary target list. The check uses read-only connections and never edits
+your target list.
 
 For the native switching regression, use a dedicated Ripsaw test instance in
 Light appearance at 1240 × 792 points with three configured, reachable pools.

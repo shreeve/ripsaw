@@ -262,11 +262,13 @@ struct Plot: View {
 
     private func cellDescription(_ tiles:[CPUInterval],at x:CGFloat,y:CGFloat?,size:CGSize,
                                  ceiling:Double,cursor:Double,scale:ChartTimeScale) -> String? {
-        guard !tiles.isEmpty, let y, selectedID == nil, size.width > 0, size.height > 0 else { return nil }
+        guard style == .heatmap, let y, selectedID == nil, size.width > 0, size.height > 0 else { return nil }
         let stamp = cursor - scale.age(x:x/size.width)*1000
         let i = Int((1-y/size.height)*ceiling)
-        guard let tile = tiles.first(where:{ Double($0.start) <= stamp && Double($0.end) > stamp }),
-              tile.loads.indices.contains(i) else { return nil }
+        guard let tile = tiles.first(where:{ Double($0.start) <= stamp && Double($0.end) > stamp }) else {
+            return "No per-CPU readings for this interval"
+        }
+        guard tile.loads.indices.contains(i) else { return nil }
         let load = tile.loads[i]
         let value = load.isFinite ? load.formatted(.percent.precision(.fractionLength(0))) + " busy" : "unavailable"
         return "CPU \(i+1) · \(value) in this interval"

@@ -95,6 +95,7 @@ enum Update {
     case reading(Reading)
     case solo(Solo?, Int)
     case finished(Completion)
+    case completions([Completion])
     case gap
 }
 
@@ -256,7 +257,12 @@ struct ChartTimeScale {
 
 /// OS counters use the same host clock as the watch. Never derive individual
 /// processor activity by dividing host usage or assigning workloads to cores.
-struct CPUTicks: Decodable {
+struct CPUTicks: Decodable, Sendable {
+    // The overview and counter streams can drain in either order after a UI stall.
+    static let cadenceMS = 250
+    static let bufferCount = 128
+    static let maxSkewMS = bufferCount * cadenceMS + 3500
+
     let stamp: Int
     let busy, idle: [UInt64]
 

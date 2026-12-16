@@ -111,13 +111,13 @@ extension ProcessTests {
     }
 
     func testObserverFinishBurstPreservesNextOverview() async throws {
-        // Hold the consumer back while a busy pool delivers a wave of results.
+        // Hold the consumer back while a busy pool delivers several waves of results.
         let overview = #"{"v":1,"seq":SEQ,"pool_id":"a","ts_ms":102,"type":"overview","pid":1,"budget":96,"balance":96,"max_live":480,"sample_ms":100,"starts":480,"solo":null,"counts":{"jobs":0,"running":0,"waiting":0},"groups":[],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}}"#
         let ep = try writeCLI("""
         echo '{"v":1,"seq":1,"pool_id":"a","ts_ms":101,"type":"hello","interval_ms":250}'
         echo '\(overview.replacingOccurrences(of:"SEQ",with:"2"))'
-        awk 'BEGIN {for (i=1; i<=480; ++i) printf "{\\"v\\":1,\\"seq\\":%d,\\"pool_id\\":\\"a\\",\\"ts_ms\\":102,\\"type\\":\\"job_finished\\",\\"job\\":{\\"id\\":%d,\\"label\\":\\"test:job\\",\\"total\\":1,\\"done\\":1,\\"failed\\":0,\\"result\\":\\"success\\",\\"code\\":0}}\\n", i+2,i}'
-        echo '\(overview.replacingOccurrences(of:"SEQ",with:"483"))'
+        awk 'BEGIN {for (i=1; i<=2400; ++i) printf "{\\"v\\":1,\\"seq\\":%d,\\"pool_id\\":\\"a\\",\\"ts_ms\\":102,\\"type\\":\\"job_finished\\",\\"job\\":{\\"id\\":%d,\\"label\\":\\"test:job\\",\\"total\\":1,\\"done\\":1,\\"failed\\":0,\\"result\\":\\"success\\",\\"code\\":0}}\\n", i+2,i}'
+        echo '\(overview.replacingOccurrences(of:"SEQ",with:"2403"))'
         """)
         let child = Child(try ep.command(Endpoint.watch(false)))
         let stream = child.events()
@@ -130,9 +130,9 @@ extension ProcessTests {
             case .exit(let exit): XCTAssertEqual(exit.code,0)
             }
         }
-        XCTAssertEqual(session.finished,480)
-        XCTAssertEqual(session.current?.seq,483)
-        XCTAssertEqual(session.outcomes.first?.id,480)
+        XCTAssertEqual(session.finished,2400)
+        XCTAssertEqual(session.current?.seq,2403)
+        XCTAssertEqual(session.outcomes.first?.id,2400)
     }
 
     func testObserverOverflowStopsStream() async throws {

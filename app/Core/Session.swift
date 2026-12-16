@@ -66,6 +66,8 @@ struct Session {
             history.transition(value, at: stamp)
             current?.pool.solo = value
             detailEpoch += 1
+        case .completions(let jobs):
+            for job in jobs { accept(.finished(job),uptime:uptime) }
         case .finished(let job):
             if job.result == "success", job.total > 0, job.done == job.total,
                let groups = current?.groups,
@@ -116,27 +118,51 @@ enum WatchEvent {
 }
 
 extension Child {
-    // Leave room for a 96-CPU pool's 480 concurrent commands to finish
-    // together, plus the surrounding overviews. Still fail closed on overrun.
+    // Batch adjacent completions only when the dashboard falls behind. Keep
+    // every overview, gap and solo transition in order and bound both queues.
     func events() -> AsyncStream<WatchEvent> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
+        let capacity = 512
+        return AsyncStream(bufferingPolicy: .bufferingNewest(capacity)) { continuation in
             continuation.onTermination = { [weak self] _ in self?.stop() }
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { continuation.finish() }
+                var batch = [Completion]()
+                var backlog = false
+                func send(_ update:Update) throws {
+                    guard case .enqueued(let remaining) = continuation.yield(.change(update)) else {
+                        throw MonitorError.failure("Watch reader fell behind. Reconnecting…")
+                    }
+                    backlog = capacity - remaining > 64
+                }
+                func flush() throws {
+                    guard !batch.isEmpty else { return }
+                    let jobs = batch
+                    batch = []
+                    try send(.completions(jobs))
+                }
                 do {
                     var decoder = Framer()
                     let result = try self.drain { data in
                         try decoder.append(data) { event in
-                            if case .reading = event { self.renew(6) }
-                            switch continuation.yield(.change(event)) {
-                            case .enqueued: break
-                            default: throw MonitorError.failure("Watch reader fell behind. Reconnecting…")
+                            // Bound the text in each batch to 32 KiB.
+                            if backlog, case .finished(let job) = event,
+                               job.label.utf8.count + job.result.utf8.count <= 1024 {
+                                batch.append(job)
+                                if batch.count == 32 { try flush() }
+                                return
                             }
+                            try flush()
+                            if case .reading = event { self.renew(6) }
+                            try send(event)
                         }
                     }
+                    try flush()
                     try decoder.finish()
                     continuation.yield(.exit(result))
-                } catch { continuation.yield(.error(error.localizedDescription)) }
+                } catch {
+                    try? flush()
+                    continuation.yield(.error(error.localizedDescription))
+                }
             }
         }
     }

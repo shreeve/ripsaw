@@ -3,6 +3,10 @@
 import Foundation
 
 @main struct TelemetryCheck {
+    @MainActor private static func stallDashboard() {
+        Thread.sleep(forTimeInterval:12)
+    }
+
     @MainActor static func main() async throws {
         let args = CommandLine.arguments
         guard args.count == 3 else { print("Pass two live SSH aliases."); exit(2) }
@@ -25,6 +29,23 @@ import Foundation
             return cores
         }
         try await Task.sleep(for:.seconds(5))
+        // Simulate a stalled dashboard in this isolated observer. The independent
+        // watch keeps collecting while the main actor cannot consume updates.
+        let before = targets.map(check)
+        stallDashboard()
+        try await Task.sleep(for:.seconds(2))
+        var holes = false
+        for (t,n) in zip(targets,before) {
+            m.switchTo(t)
+            let rows = m.processorHistory
+            let tail = rows.dropFirst(max(0,n-1))
+            let gaps = zip(tail,tail.dropFirst()).map { $1.start - $0.end }
+            let longest = tail.map { $0.end - $0.start }.max() ?? 0
+            print(t.name, "added", rows.count-n, "largest gap (ms)", gaps.max() ?? 0,
+                  "longest interval (ms)", longest)
+            if rows.count-n < 44 || gaps.contains(where: { $0 != 0 }) || longest > 1000 { holes = true }
+        }
+        if holes { print("Lost processor coverage during the dashboard stall"); exit(1) }
         let initial = targets.map(check)
         m.setPaused(true,for:targets[1])
         m.switchTo(targets[1])

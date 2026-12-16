@@ -421,7 +421,7 @@ private final class Feed {
         default: break
         }
         if case .gap = update {
-            stopProcessors()
+            // A lost pool transition does not interrupt the OS counter stream.
             sampler?.cancel()
             sampler = nil
             rates.clearRates()
@@ -496,38 +496,52 @@ private final class Feed {
         }
     }
 
-    // Each connection needs its own baseline. Do not turn missed intervals
-    // into zeros or join two remote streams across a pause or reconnect.
+    // Read Mach counters independently of SwiftUI drawing, menu tracking and
+    // window moves. Only publishing the timestamped samples needs the main actor.
+    private nonisolated static func localTicks(count:Int) -> AsyncStream<CPUTicks> {
+        AsyncStream(bufferingPolicy:.bufferingNewest(CPUTicks.bufferCount)) { continuation in
+            let reader = Task.detached(priority:.userInitiated) {
+                defer { continuation.finish() }
+                while !Task.isCancelled {
+                    var busy = [UInt64](repeating:0,count:count)
+                    var idle = busy
+                    guard readCPUTicks(&busy,&idle,Int32(count)) != 0 else { return }
+                    let stamp = Int(Date.now.timeIntervalSince1970 * 1000)
+                    let ticks = CPUTicks(stamp:stamp,busy:busy,idle:idle)
+                    if case .terminated = continuation.yield(ticks) { return }
+                    do { try await Task.sleep(for:.milliseconds(CPUTicks.cadenceMS)) } catch { return }
+                }
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
+    }
+
+    // Each connection needs its own baseline. Never join streams across a pause
+    // or reconnect, or substitute the host average for missing measurements.
     private func sampleProcessors(count:Int) async {
+        let stream: AsyncStream<CPUTicks>
+        do {
+            stream = endpoint.remote ? try endpoint.processorStream() : Self.localTicks(count:count)
+        } catch { return }
+
         var previous: CPUTicks?
-        func accept(_ ticks: CPUTicks) -> Bool {
-            guard !Task.isCancelled, ticks.busy.count == count, ticks.idle.count == count,
+        for await ticks in stream {
+            guard !Task.isCancelled else { return }
+            guard ticks.busy.count == count, ticks.idle.count == count,
                   let stamp = session.current?.stamp, ticks.stamp > 0,
-                  abs(Double(ticks.stamp)-Double(stamp)) < 3500 else { return false }
+                  abs(Double(ticks.stamp)-Double(stamp)) < Double(CPUTicks.maxSkewMS) else {
+                previous = nil
+                processorFailure = true
+                continue
+            }
             if let previous, let interval = ticks.interval(since:previous) {
                 if processorFailure { processorFailure = false }
                 record(interval)
             }
             previous = ticks
-            return true
-        }
-        if endpoint.remote {
-            if let stream = try? endpoint.processorStream() {
-                for await ticks in stream {
-                    if !accept(ticks) { break }
-                }
-            }
-        } else {
-            while !Task.isCancelled {
-                var busy = [UInt64](repeating:0,count:count)
-                var idle = busy
-                guard readCPUTicks(&busy,&idle,Int32(count)) != 0 else { break }
-                let stamp = Int(Date.now.timeIntervalSince1970 * 1000)
-                if !accept(CPUTicks(stamp:stamp,busy:busy,idle:idle)) { break }
-                do { try await Task.sleep(for:.milliseconds(250)) } catch { return }
-            }
         }
     }
+
     private func sampleIO(_ id: Int) {
         sampler = Task {
             var previous: (RSBytes,Double)?
