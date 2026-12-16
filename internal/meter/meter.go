@@ -2,12 +2,17 @@
 // Each command starts a fresh session whose ID is its root process ID.
 package meter
 
-import "time"
+import (
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/storage"
+)
 
 // Reading omits a session on a failed read, rather than manufacturing idle time.
 type Reading struct {
 	CPU     map[int]time.Duration
 	live    map[int]map[int]activity
+	IO      map[int]storage.Task
 	Members map[int][]int // session membership for optional Linux diagnostics
 }
 

@@ -39,13 +39,61 @@ Each measured rate is rounded to millionths of a CPU before summing. This keeps 
 1. The CPU balance must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this.
 2. A separate ceiling bounds live commands, including sleepers. Critical macOS pressure or high Linux memory stalls stop additional starts while a task is live. The pool can still start one task when empty.
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
-4. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+4. With automatic disk pacing enabled, repeated pressure can delay another start under a label with a matching live contributor. A solo measurement is exempt.
+5. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
 
 ### Independent submissions with a shared limit
 
 A build can invoke several compilers from separate processes. Each submission has its own job ID, so `--max 1` on each call still lets those compilers overlap. Use `--max-label 1` when they share a resource. The smallest positive limit among outstanding submissions applies to every task with that exact label, including clients that supplied no limit. An unrelated label can start while this one waits.
 
 A tighter request leaves existing tasks running. The pool checks the live count before each launch and reports `label limit` while it is full. Completion releases a place. A cancelled request drops its limit when its last live task exits. Queued cancellations take effect immediately. These checks leave CPU accounting unchanged.
+
+## Disk I/O
+
+A command may exercise a device at full speed. The pool makes no predictions
+about an unseen label. Only `--disk auto` can delay launches. The default,
+`observe`, reports the same observations without affecting admission. There
+is no disk reservation, capacity floor or fixed transfer-rate limit.
+
+**Measurement.** While tasks are live the pool requests a reading roughly
+every half second, using its existing clock. A longer CPU sampling period
+can extend this interval. At most one storage read is in flight. The process
+scan supplies macOS task counters. Device and delegated group reads run off
+the event loop. Missing readings, changed identities, reset counters, slow
+scans and gaps invalidate the corresponding evidence.
+
+| Platform | Evidence for a matching task |
+| --- | --- |
+| macOS | On a single active device, the mean elapsed time per completed read or write reaches 5 ms and the sum of those operation times covers at least twice the sample interval. In that direction, continuously observed live tasks under the same label account for at least 20% of device bytes and at least 512 KiB/s over roughly two seconds. Each contributor must also have new traffic in the latest interval. |
+| Linux with delegated cgroups | Host `full` I/O stalls occupy at least 10% of the interval. Per-attempt `some` stalls also reach 10%, with at least 256 KiB of new reads or writes. The first high host reading establishes the group baseline. |
+
+These thresholds are pilot choices. Completed operation timings can overlap
+or cross sample boundaries. Device traffic and task bytes can differ due to
+caching and delayed writes. Linux stalls can span multiple devices. Matching
+traffic identifies a participant without proving which process caused a stall.
+The [platform notes](PLATFORMS.md#disk-policy) cover the available signals.
+
+**Admission.** The same live attempt must match twice in a row in the same
+direction. Further starts with its exact label can wait, including later
+members of an ordinary batch. Other labels remain eligible. One trial per
+affected label is allowed every second under continuing pressure. A new high
+reading cannot postpone that deadline. Only a start spends the trial.
+CPU, live, job, memory, label and solo checks still apply. Tasks already
+running keep their full speed and may start their own children. Multiple
+unrelated labels and a single busy command can still overload a device.
+
+**Recovery.** A lower or missing reading or the last matching task's exit
+reopens that label. Stale evidence expires after 1,250 ms even if the reader
+hangs. The event loop checks deadlines on dispatch and the existing CPU tick.
+No status query is needed. Neither a label's history nor an idle pool retains
+a disk charge.
+
+**Visibility.** `status --json` reports the mode, sensor, sample duration,
+thresholds and measured contributors. A job reports `held: "disk I/O"` only
+when this is the reason its next worker cannot start. `disk_wait_ms` measures
+the current hold. A trial can start a new hold for later workers. The first
+hold sends a notice to the caller. `serve --trace` records holds and releases.
+See [the runner guide](RUNNERS.md#inspect-a-wait-from-another-terminal).
 
 ## Memory pressure
 

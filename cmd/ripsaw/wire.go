@@ -118,6 +118,11 @@ func connect(path string, auto bool) (*net.UnixConn, error) {
 const protocol = 1
 
 func send(c *net.UnixConn, r request) error {
+	// Fail the entire change on an older server, including any CPU edits.
+	// A plain "set" could silently ignore a new JSON field.
+	if r.Op == "set" && r.Changes.Disk != nil {
+		r.Op = "set-disk"
+	}
 	var rights []byte
 	if r.Op == "run" && r.Detach {
 		// The caller may go away. The pool supplies its own stdio.
@@ -187,6 +192,9 @@ func (c *client) receive() error {
 	}
 	if err := json.NewDecoder(io.LimitReader(conn, 16<<20)).Decode(&c.request); err != nil {
 		return err
+	}
+	if c.Op == "set-disk" {
+		c.Op = "set"
 	}
 	c.Detach = c.Op == "detach"
 	if c.Op == "solo" || c.Op == "solo-reason" {

@@ -36,10 +36,11 @@ type changes struct {
 	CPUs, Max    *int
 	AutoCPUs     bool
 	Sample, Idle *time.Duration
+	Disk         *string
 }
 
 func defaults() config {
-	return config{budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), autoCPUs: true, period: 100 * time.Millisecond}
+	return config{disk: "observe", budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), autoCPUs: true, period: 100 * time.Millisecond}
 }
 
 func (s *server) refreshLimits() {
@@ -80,6 +81,14 @@ func (cfg config) apply(delta changes, affinity int) (config, error) {
 	if delta.Idle != nil {
 		cfg.idle = *delta.Idle
 	}
+	if delta.Disk != nil {
+		switch *delta.Disk {
+		case "auto", "observe", "off":
+			cfg.disk = *delta.Disk
+		default:
+			return config{}, errors.New("--disk must be auto, observe or off")
+		}
+	}
 	ceiling := max(runtime.NumCPU(), affinity)
 	switch {
 	case delta.CPUs != nil && (cfg.budget < 1 || cfg.budget > ceiling):
@@ -109,6 +118,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		values.budget = int(n)
 		return nil
 	})
+	f.StringVar(&values.disk, "disk", "observe", "disk policy (auto, observe, off)")
 	f.IntVar(&values.limit, "max", 0, "live command ceiling (0 for automatic)")
 	f.DurationVar(&values.period, "sample", 0, "CPU measurement interval (10ms to 1s)")
 	f.DurationVar(&values.idle, "idle", 0, "exit after this much idle time (0 for never)")
@@ -138,6 +148,8 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			}
 		case "max", "max-live":
 			r.Changes.Max = &values.limit
+		case "disk":
+			r.Changes.Disk = &values.disk
 		case "sample":
 			r.Changes.Sample = &values.period
 		case "idle":
@@ -145,7 +157,10 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		}
 	})
 	if r.Op == "set" && r.Changes == (changes{}) {
-		return cfg, fail(2, "set needs --cpus, --max, --sample or --idle")
+		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk or --idle")
+	}
+	if r.Op == "serve" && r.Changes.Disk == nil {
+		cfg.disk = startupDiskMode()
 	}
 	next, err := cfg.apply(r.Changes, 0)
 	if err != nil {

@@ -81,3 +81,41 @@ func TestStartUserService(t *testing.T) {
 		t.Fatalf("missing manager diagnostic: %v", err)
 	}
 }
+
+func TestStartupDiskPolicy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("RIPSAW_HOME", "")
+	root, err := os.UserConfigDir()
+	if err != nil || !strings.HasPrefix(root, home+string(os.PathSeparator)) {
+		t.Fatal(root, err)
+	}
+	f := filepath.Join(root, "ripsaw", "disk")
+	if err := os.MkdirAll(filepath.Dir(f), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := func(mode string) {
+		t.Helper()
+		if got := startupDiskMode(); got != mode {
+			t.Fatalf("mode=%q want %q", got, mode)
+		}
+	}
+	want("observe")
+	for _, pair := range [][2]string{{"auto\n", "auto"}, {"off", "off"}, {"", "observe"}, {"no", "observe"}, {"auto" + strings.Repeat(" ", 128), "observe"}, {"observe", "observe"}, {"auto", "auto"}} {
+		if err := os.WriteFile(f, []byte(pair[0]), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want(pair[1])
+	}
+	t.Setenv("RIPSAW_HOME", filepath.Join(home, "private"))
+	want("observe")
+	t.Setenv("RIPSAW_HOME", "")
+	if err := os.Rename(f, f+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f+".old", f); err != nil {
+		t.Fatal(err)
+	}
+	want("observe")
+}

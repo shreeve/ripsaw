@@ -67,6 +67,9 @@ func ReadPressure() pressure.Reading {
 	return pressure.Linux(data)
 }
 
+// Linux I/O readings come from delegated attempts outside the CPU scan.
+func ReadForIO(roots []int) (Reading, error) { return Read(roots) }
+
 func Read(roots []int) (Reading, error) {
 	r := Reading{CPU: make(map[int]time.Duration)}
 	if len(roots) == 0 {

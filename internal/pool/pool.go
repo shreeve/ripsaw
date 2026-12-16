@@ -43,6 +43,8 @@ type project struct {
 type attempt struct{ Index, Try int }
 
 type Task struct {
+	ioLast string
+	paced  bool
 	attempt
 	Job             *Job
 	Started         time.Time
@@ -64,6 +66,8 @@ func (t *Task) SampledAt(at time.Time) bool {
 }
 
 type Pool struct {
+	paced           map[string]*pace
+	ioExpires       time.Time
 	Budget, MaxLive int
 	regular         int // live commands allowed without evidence of idle work
 	memory          pressure.Level
@@ -232,6 +236,17 @@ func (j *Job) Blocked() string {
 // the candidate job. A single sleeping batch cannot fill the extra places.
 // Re-evaluate on each start. No persistent assignments survive a wake-up.
 func (p *Pool) JobBlocked(j *Job) string {
+	if why := p.ordinaryBlock(j); why != "" {
+		return why
+	}
+	// Name disk I/O only when this launch could otherwise proceed.
+	if g := p.paced[j.Label]; g != nil && !g.next.IsZero() && !j.Solo && j.Waiting() > 0 && p.Blocked() == "" {
+		return DiskWait
+	}
+	return ""
+}
+
+func (p *Pool) ordinaryBlock(j *Job) string {
 	if owner := p.solo; owner != nil {
 		switch {
 		case len(p.turn) != 0 && j == owner:
@@ -325,6 +340,7 @@ func (j *Job) account(seconds float64) {
 }
 
 func (p *Pool) Next(now time.Time) *Task {
+	p.AdvanceIO(now)
 	if p.Blocked() != "" {
 		return nil
 	}
@@ -343,6 +359,9 @@ func (p *Pool) Next(now time.Time) *Task {
 	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: 1, Rate: 1}
 	p.Live[x] = struct{}{}
 	delete(p.turn, j)
+	if group := p.paced[j.Label]; group != nil {
+		group.next = now.Add(DiskTrial)
+	}
 	j.Running++
 	j.pending++
 	j.account(p.Period.Seconds())
@@ -500,6 +519,7 @@ func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
 		return
 	}
 	delete(p.Live, x)
+	p.releaseIO(x)
 	j := x.Job
 	p.reconcile(x, max(cpu, time.Millisecond))
 	j.Running--

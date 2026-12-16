@@ -27,6 +27,7 @@ type jobView struct {
 	Done        int    `json:"done"`
 	Failed      int    `json:"failed"`
 	Held        string `json:"held,omitempty"`
+	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir   string `json:"output_dir,omitempty"`
@@ -72,6 +73,7 @@ type snapshot struct {
 	Interval    int64             `json:"sample_ms"`
 	Pressure    bool              `json:"memory_pressure"`
 	Memory      pressure.Reading  `json:"memory"`
+	Disk        *diskView         `json:"disk,omitempty"`
 	MemoryAge   int64             `json:"memory_state_ms"`
 	Warning     string            `json:"warning,omitempty"`
 	Jobs        []jobView         `json:"jobs"`
@@ -94,6 +96,24 @@ func durationText(d time.Duration) string {
 	return label
 }
 
+func (s *server) jobView(j *pool.Job, now time.Time) jobView {
+	row := view(j)
+	if row.Waiting > 0 {
+		row.Held = s.pool.JobBlocked(j)
+		if row.Held == "" {
+			row.Held = s.pool.Blocked()
+		}
+		if row.Held == pool.DiskWait {
+			ms := int64(0)
+			if t := s.disk.waits[j]; !t.IsZero() {
+				ms = max(0, now.Sub(t).Milliseconds())
+			}
+			row.DiskWaitMS = &ms
+		}
+	}
+	return row
+}
+
 func (s *server) status() *snapshot {
 	p := s.pool
 	now := time.Now()
@@ -113,7 +133,7 @@ func (s *server) status() *snapshot {
 		v.MemoryAge = now.Sub(s.memorySince).Milliseconds()
 	}
 	for _, j := range p.Jobs {
-		row := view(j)
+		row := s.jobView(j, now)
 		row.MaxLabel = p.LabelLimit(j.Label)
 		if b := s.jobs[j]; b != nil {
 			row.SubmittedMS = b.submittedMS
@@ -121,14 +141,9 @@ func (s *server) status() *snapshot {
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
 		}
-		if row.Waiting > 0 {
-			row.Held = p.JobBlocked(j)
-			if row.Held == "" {
-				row.Held = p.Blocked()
-			}
-		}
 		v.Jobs = append(v.Jobs, row)
 	}
+	v.Disk = s.diskView(now, v.Jobs)
 	var stale, fallback int
 	for t, r := range s.procs {
 		if t.Misses > 0 {
@@ -228,6 +243,9 @@ func (v *snapshot) write(w io.Writer) {
 			fmt.Fprintln(w, "Ordinary starts allowed. Extra slots require a normal memory reading.")
 		}
 	}
+	if v.Disk != nil {
+		v.Disk.print(w)
+	}
 	if v.Warning != "" {
 		fmt.Fprintln(w, v.Warning)
 	}
@@ -239,6 +257,9 @@ func (v *snapshot) write(w io.Writer) {
 	for _, j := range v.Jobs {
 		if j.Solo {
 			j.Label += " [SOLO]"
+		}
+		if j.DiskWaitMS != nil {
+			j.Held += fmt.Sprintf(" for %s", time.Duration(*j.DiskWaitMS)*time.Millisecond)
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
 	}

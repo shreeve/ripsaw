@@ -219,6 +219,23 @@ must finish before the solo job starts. It keeps the pool through its final atte
 Use `--solo --max 1` to serialize a solo batch. Programs outside the pool can still
 affect timings.
 
+### A benchmark that needs the drive
+
+A saturation test should be able to use the full device. Build the harness
+first. For a clean baseline, ask for one short solo interval around the actual
+measurement. For a deliberate contention test, start all intended participants
+inside one foreground coordinator and wait for all of them.
+
+```sh
+ripsaw run -l db:durability --solo --why "measure sustained sync writes" -- ./bench
+```
+
+The pool never adjusts an active command's disk priority. Solo jobs are exempt
+from disk pacing. Ordinary CPU, memory, timeout and explicit concurrency limits
+still apply to Ripsaw launches. A coordinator can synchronize its own workers.
+Use an ordinary foreground coordinator when other jobs should be free to run.
+Check for programs outside the pool and record any overlap that affects results.
+
 ## Inspect a wait from another terminal
 
 ```sh
@@ -264,6 +281,7 @@ inconclusive. These estimates never change a task's charge. The
 | `cpu` | A lower measured charge or an exit restores a full token. |
 | `measuring launch` | The first or a parallel launch needs a reading or completion before more work from this batch starts. |
 | `job limit` | An attempt in this job finishes, freeing a place under `run --max`. |
+| `disk I/O` | A live task in this label took part in repeated I/O stalls. A lower or missing reading, the last contributor's exit or the next one-second trial can release the wait. |
 | `label limit` | The live count for this label must fall below `max_label`, or the submission imposing the ceiling must finish. |
 | `live limit` | A live command exits or enough sleepers in other jobs qualify for extra places under automatic limits. |
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
@@ -271,6 +289,14 @@ inconclusive. These estimates never change a task's charge. The
 | `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |
 | `waiting for ordinary jobs` | The next solo yields to waiting jobs. `solo.ordinary_turns` counts the remaining starts. |
 | `solo job N` or `draining other tasks` | Check `solo` for the owner. Other tasks must drain before it runs. Keep timing intervals short. |
+
+When `held` says `disk I/O`, check `jobs[].disk_wait_ms`, `disk.waiting`,
+`disk.contributors` and `disk.release`. Each contributor includes its job,
+label, direction, measured traffic and observation interval. `next_ms` gives
+the time to another trial for that label. The total under `disk.waiting` counts
+tasks once. Multiple contributors may explain the same wait. A connected
+caller receives one notice on stderr when its job first waits for disk I/O.
+The pool can report pressure while delaying zero starts.
 
 With a CPU budget of N, automatic mode allows 4N ordinary live commands and up
 to N extra behind confirmed sleepers in other jobs. `max_live` is the upper bound.
@@ -309,6 +335,11 @@ These affect everyone sharing the socket. Leave them alone for an ordinary run.
   `set` starts a pool if needed and changes only supplied settings. Existing
   tasks continue. `set --cpus auto` restores automatic CPU sizing.
   `set --max 0` restores automatic concurrency.
+- `set --disk observe` reports stalls without pacing. This is the default.
+  `set --disk auto` enables [same-label pacing](DESIGN.md#disk-io).
+  `set --disk off` stops disk monitoring. Changing mode clears any disk wait.
+  The setting lasts for this pool. See [startup settings](PLATFORMS.md#disk-policy)
+  for machine-local defaults.
 - `set --sample 100ms` sets the measurement interval (10–1000 whole milliseconds).
   `set --idle 0` disables idle exit. Add `--json` to a change to read back the
   result. Settings last only for this pool's lifetime.

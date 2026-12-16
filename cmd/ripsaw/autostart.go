@@ -43,6 +43,32 @@ func systemdAutostart() (bool, error) {
 	return true, nil
 }
 
+// Shared startup honors a machine-local preference. An isolated pool is
+// independent of that choice. A bad file must never enable pacing or
+// prevent unrelated work. The status response gives the effective mode.
+func startupDiskMode() string {
+	if os.Getenv("RIPSAW_HOME") != "" {
+		return "observe"
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "observe"
+	}
+	path := filepath.Join(dir, "ripsaw", "disk")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return "observe"
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		switch mode := strings.TrimSpace(string(data)); mode {
+		case "auto", "off":
+			return mode
+		}
+	}
+	return "observe"
+}
+
 // A failed delegated service must never silently become a session pool.
 // Concurrent first requests all ask the manager to start the same unit.
 func startUserService(systemctl string) error {

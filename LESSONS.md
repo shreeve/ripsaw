@@ -32,6 +32,25 @@ ordinary jobs waiting at a solo exit and let each start once before a second sol
 status request or timer wake-up. A single whole-pool measurement still excludes other
 tasks for its duration. Treat that request as an exception.
 
+## A busy device can coexist with idle CPUs
+
+A fast transfer can finish quickly while a much smaller one can take many
+milliseconds per operation. A high transfer rate alone does not justify
+stopping new work. A private test that injected a three-second storage stall
+delayed an unrelated batch for most of that time under a pool-wide gate.
+A per-interval share also flagged a small writer during delayed completions
+from a different workload. Looking back across recent activity helped
+separate them. Conversely, eight active siblings can each be below 20%
+while accounting for all the writes together.
+
+[The detector tests](internal/storage/detector_test.go) exercise concurrent
+writers, an unrelated reader and delayed completion. [The live checks](cmd/ripsaw/disk_test.go)
+inject counters into a real private pool and verify an unrelated command,
+a hung reader, lost readings, trial launches, solo protection, notices and
+recovery without status requests. An explicit cap and an automatic hold
+should have different reasons. No launch rule can slow an existing writer
+or guarantee an uncontended device.
+
 ## A reproduced memory warning stall
 
 At [89ed7cf](https://github.com/shreeve/ripsaw/blob/89ed7cf/internal/meter/meter_darwin.go#L30-L34),

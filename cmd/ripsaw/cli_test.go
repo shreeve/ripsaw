@@ -71,6 +71,8 @@ func until(t *testing.T, condition func(snapshot) bool) snapshot {
 	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); {
 		data, err := command("status", "--json").CombinedOutput()
 		msg = string(data)
+		// Optional fields omitted on recovery must not survive from a prior poll.
+		last = snapshot{}
 		if err == nil && json.Unmarshal(data, &last) == nil && condition(last) {
 			return last
 		}

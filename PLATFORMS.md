@@ -9,6 +9,7 @@ Start with `ripsaw run -- command` on either OS. No thread counts, CPU estimates
 | Estimated time waiting for CPU | `ri_runnable_time` minus running time | Thread `schedstat` when available | Thread `schedstat` and separate group pressure |
 | Project weight | Next eligible start | Next eligible start | Next eligible start and kernel scheduling between running projects |
 | Leftover processes on exit | Original process group | Original process group | Entire attempt subtree, including new sessions |
+| Disk signal | Device timing and task bytes | Host I/O stalls only | Host and attempt stalls with group or matched process bytes |
 | Memory safety signal | Native memory pressure | Host memory stalls | Host memory stalls, plus group diagnostics |
 
 ## Read the numbers
@@ -24,6 +25,37 @@ Take two snapshots about a second apart. On Linux the first status request for a
 On macOS the meter reads `RUSAGE_INFO_V4`, with V1 as a CPU-only fallback. Apple's [runnable timer](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/thread.h#L648) includes running time. Ripsaw compares a process's own running and runnable time over the same accepted interval. Only the CPU bill includes reaped children. `core_classes` describes available hardware performance levels. One CPU-second counts equally across levels, even if the work completed differs.
 
 These are interval estimates. Threads can start and exit between observations. Timer updates can land in adjacent windows, especially during short bursts. Use several readings to judge a trend. `partial: true` means only some identities could be compared. No estimate changes priority, suspends a task or blocks a launch.
+
+## Disk policy
+
+`observe` is the default. `auto` can pace starts with a matching label.
+`off` disables this meter. `ripsaw set --disk MODE` changes the live pool
+until it exits. `ripsaw serve --disk MODE` sets a foreground pool's mode.
+To change future shared startups, put one mode on a line in the user
+configuration file below. Start the next pool normally. A serving pool
+keeps its current mode until changed or restarted.
+
+| Platform | File |
+| --- | --- |
+| macOS | `~/Library/Application Support/ripsaw/disk` |
+| Linux | `$XDG_CONFIG_HOME/ripsaw/disk` or `~/.config/ripsaw/disk` |
+
+An explicit foreground flag takes precedence. A missing, malformed or
+unreadable file falls back to observation. Private pools selected with
+`RIPSAW_HOME` ignore that file. Check `disk.mode` in `status --json`.
+
+On macOS the pool reads [block storage counters](https://developer.apple.com/documentation/iokit/ioblockstoragedriver_h_user-space/defines)
+and family I/O from the ordinary process scan. A task's reported I/O can lead
+or lag device completions. Multiple active devices make attribution ambiguous.
+
+On Linux, [pressure stall information](https://docs.kernel.org/accounting/psi.html)
+reports time spent stalled. A blocked task can be a victim of another writer.
+The pool first checks host pressure, then reads delegated attempt counters only
+during high pressure. It can use `io.stat` or sample stable process identities
+and `/proc/PID/io` within the attempt. The fallback can miss short-lived
+children. It skips groups with more than 512 listed processes. Session pools
+lack the per-attempt stall signal and only report host pressure. Ripsaw does
+not enable an I/O controller or change device weights, quotas or priorities.
 
 ## Automatic sizing
 

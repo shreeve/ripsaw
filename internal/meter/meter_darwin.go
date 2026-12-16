@@ -36,7 +36,7 @@ static int pressure(void) {
 }
 
 typedef struct {
- uint64_t family, self, runnable, start;
+ uint64_t family, self, runnable, start, rd, wr;
 } cpu_sample;
 
 // V4 adds runnable time for live threads. Older systems can still bill CPU
@@ -52,6 +52,8 @@ static int cpu_ns(int pid, cpu_sample *out) {
   out->self = (__uint128_t)ticks * scale.numer / scale.denom;
   out->runnable = (__uint128_t)v4.ri_runnable_time * scale.numer / scale.denom;
   out->start = v4.ri_proc_start_abstime;
+  out->rd=v4.ri_diskio_bytesread;
+  out->wr=v4.ri_diskio_byteswritten;
   ticks += v4.ri_child_user_time + v4.ri_child_system_time;
   out->family = (__uint128_t)ticks * scale.numer / scale.denom;
   return 1;
@@ -73,6 +75,7 @@ import (
 	"unsafe"
 
 	"github.com/shreeve/ripsaw/internal/pressure"
+	"github.com/shreeve/ripsaw/internal/storage"
 )
 
 func ReadPressure() pressure.Reading {
@@ -107,12 +110,28 @@ func (r *Reading) add(sid, pid int) {
 	if r.live[sid] == nil {
 		r.live[sid] = make(map[int]activity)
 	}
+	if r.IO != nil && info.start != 0 {
+		task := r.IO[sid]
+		if task.Members == nil {
+			task.Members = make(map[int]storage.Member)
+		}
+		if pid == sid {
+			task.Identity = uint64(info.start)
+		}
+		task.Members[pid] = storage.Member{Start: uint64(info.start), Bytes: storage.Amount{Read: uint64(info.rd), Write: uint64(info.wr)}}
+		r.IO[sid] = task
+	}
 	// A missing V4 observation has a zero identity and cannot match.
 	r.live[sid][pid] = activity{uint64(info.start), time.Duration(info.self), time.Duration(info.runnable)}
 }
 
-func Read(roots []int) (Reading, error) {
+func Read(roots []int) (Reading, error)      { return read(roots, false) }
+func ReadForIO(roots []int) (Reading, error) { return read(roots, true) }
+func read(roots []int, withIO bool) (Reading, error) {
 	r := Reading{CPU: make(map[int]time.Duration)}
+	if withIO {
+		r.IO = make(map[int]storage.Task, len(roots))
+	}
 	if len(roots) == 0 {
 		return r, nil
 	}

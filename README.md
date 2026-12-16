@@ -51,6 +51,20 @@ ripsaw status --json
 
 Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `ripsaw serve --trace` when no pool is running.
 
+## When storage is busy
+
+A command can saturate a drive while using a fraction of a CPU. Ripsaw reports
+storage pressure separately. The default, `--disk observe`, never delays work.
+An operator can enable `ripsaw set --disk auto` for the running pool. After
+repeated stalls with matching traffic, Ripsaw spaces out further starts under
+the same label. Active commands keep their CPU and I/O settings. Other labels
+remain eligible.
+
+Look for `disk I/O` in `ripsaw status`. The report names the participating
+jobs, the measured delay and the time to the next trial. A busy disk alone
+does not establish a queue delay. [How it works](DESIGN.md#disk-io) covers
+the evidence, limitations and recovery rules.
+
 ## Give a benchmark the pool
 
 Ordinary jobs start as soon as capacity permits. For measurements that need a quiet pool, request a solo run explicitly.
@@ -96,7 +110,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The job survives client exit. Read `result.json` for the actual result. |
-| `set` | Change the pool's `--cpus`, `--max`, `--sample` or `--idle`. Add `--json` for a machine-readable snapshot. |
+| `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |

@@ -27,6 +27,7 @@ type config struct {
 	period, idle  time.Duration
 	trace         bool
 	autoCPUs      bool
+	disk          string
 	groups        cgroup.Options
 }
 
@@ -40,6 +41,7 @@ type server struct {
 	groups      *cgroup.Manager
 	capacity    cgroup.Capacity
 	lastLimits  time.Time
+	disk        diskMonitor
 	scanErr     error
 	host        *meter.Host
 	coreClasses []meter.CoreClass
@@ -48,10 +50,11 @@ type server struct {
 	starts      uint64
 }
 type batch struct {
-	submittedMS int64
-	solo        *soloView
-	client      *client
-	result      reply
+	submittedMS  int64
+	diskNotified bool
+	solo         *soloView
+	client       *client
+	result       reply
 }
 type process struct {
 	pid     int
@@ -88,7 +91,7 @@ func startBackground(path string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "serve", "--idle", "1m")
+	cmd := exec.Command(exe, "serve", "--idle", "1m", "--disk", startupDiskMode())
 	cmd.Dir = "/"
 	cmd.Env = []string{"RIPSAW_HOME=" + strings.TrimSuffix(path, "/pool.sock")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -163,12 +166,17 @@ func serve(path string, cfg config) error {
 }
 
 func servePool(path string, cfg config, readPressure func() pressure.Reading) error {
+	return serveWithMeters(path, cfg, readPressure, diskSample)
+}
+
+func serveWithMeters(path string, cfg config, readPressure func() pressure.Reading, readDisk diskReader) error {
 	l, lock, err := listen(path)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
+	s.disk.read = readDisk
 	s.groups, err = cgroup.Discover().Open(cfg.groups)
 	if err != nil {
 		l.Close()
@@ -262,6 +270,8 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 				}
 			case exit:
 				s.finished(v)
+			case diskResult:
+				s.acceptDisk(v, last)
 			case deadline:
 				s.stopTask(v.task, 124, v.hard)
 			}
@@ -275,6 +285,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			}
 			continue
 		}
+		s.expireDisk(time.Now())
 		turns := s.pool.Turns()
 		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
@@ -284,6 +295,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			refill = ready
 		} else {
 			refill = nil
+			s.trackDisk(time.Now())
 		}
 	}
 }
@@ -320,6 +332,9 @@ func (s *server) request(c *client) (stop bool) {
 			cfg.budget = s.capacity.Automatic
 		}
 		s.pool.Configure(cfg.budget, cfg.limit, cfg.period)
+		if cfg.disk != s.cfg.disk {
+			s.resetDisk()
+		}
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})
 	case "cancel":
@@ -382,6 +397,7 @@ func (s *server) stopTask(t *pool.Task, code int, hard bool) {
 }
 
 func (s *server) start(t *pool.Task) {
+	s.endDiskWait(t.Job, t.Started)
 	b := s.jobs[t.Job]
 	c := b.client
 	cmd := &exec.Cmd{Path: c.Path, Args: c.Args, Dir: c.Dir, Stdout: c.files[1], Stderr: c.files[2], SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
@@ -474,6 +490,10 @@ func (s *server) finished(e exit) {
 	delete(s.procs, t)
 	measured := max(t.CPU, e.cpu)
 	s.pool.Finish(t, e.code, e.cpu)
+	delete(s.disk.evidence, t)
+	if len(s.procs) == 0 {
+		s.resetDisk()
+	}
 	if s.cfg.trace {
 		// Finish applies a service floor to sub-millisecond commands. Keep
 		// that fairness charge separate from actual CPU in the trace.
@@ -532,7 +552,15 @@ func (s *server) sample() {
 		}
 	}
 	now := time.Now()
-	reading, err := meter.Read(ids)
+	read := meter.Read
+	due := s.disk.read != nil && s.diskDue(now)
+	if due {
+		read = meter.ReadForIO
+	}
+	reading, err := read(ids)
+	if due {
+		s.startDisk(now, reading.IO)
+	}
 	s.scanErr = err
 	totals := make(map[*pool.Task]time.Duration, len(s.procs))
 	for t, r := range s.procs {
@@ -571,7 +599,7 @@ func (s *server) sample() {
 	s.record("sample", nil, 0)
 	for j, b := range s.jobs {
 		if b.client.Progress && len(b.client.out) == 0 {
-			v := view(j)
+			v := s.jobView(j, now)
 			b.client.out <- reply{Update: &v, More: true}
 		}
 	}

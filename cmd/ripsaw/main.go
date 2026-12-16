@@ -25,8 +25,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw status [--json]
   ripsaw version
   ripsaw cancel ID
-  ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--json]
-  ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--trace]
+  ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
+  ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
   ripsaw stop
 
@@ -250,6 +250,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		}
 		if j := msg.Update; j != nil {
 			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %s tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
+			if j.DiskWaitMS != nil {
+				fmt.Fprintf(os.Stderr, "waiting for disk I/O (%dms)   ", *j.DiskWaitMS)
+			}
 			if msg.More {
 				continue
 			}
@@ -258,6 +261,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if r.Changes.Disk != nil && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --disk. Check ripsaw version")
+			}
 			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
