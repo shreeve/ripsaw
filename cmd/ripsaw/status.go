@@ -43,6 +43,9 @@ type taskView struct {
 	members   []int
 }
 type snapshot struct {
+	PoolVersion   string `json:"pool_version,omitempty"`
+	ClientVersion string `json:"client_version,omitempty"`
+
 	Solo        *soloView         `json:"solo,omitempty"`
 	PID         int               `json:"pid"`
 	Automatic   bool              `json:"automatic"`
@@ -85,7 +88,8 @@ func durationText(d time.Duration) string {
 func (s *server) status() *snapshot {
 	p := s.pool
 	v := &snapshot{
-		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		PoolVersion: buildVersion(),
+		Solo:        s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,

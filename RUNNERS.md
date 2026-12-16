@@ -60,9 +60,13 @@ RS="$repo/bin/ripsaw"
 "$RS" run -h
 ```
 
-For a reproducible trial, compare `go version -m "$RS"` with `git -C "$repo" rev-parse HEAD`.
-Look for the matching `vcs.revision` and `vcs.modified=false` in a clean Git build.
-Rebuilding the file leaves an already running pool on its original version.
+For a reproducible trial, run `"$RS" version` and compare both lines with
+`git -C "$repo" rev-parse HEAD`. A clean Git build reports the full commit.
+Local changes add `+modified`. A build without version information reports
+`unknown`. An older pool can report no version at all, shown as `unreported`.
+Rebuilding the client leaves a running pool on its original version. The
+`version` command never starts one. The same values are available in
+`status --json` as `client_version` and `pool_version` when reported.
 
 ## Check a new installation in isolation
 

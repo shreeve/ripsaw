@@ -90,6 +90,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --progress` | Print counts and throughput to stderr. |
 | `set` | Change the pool's `--cpus`, `--max`, `--sample` or `--idle`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
+| `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |

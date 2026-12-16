@@ -21,6 +21,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [-r retries] [-t duration] [--weight n] [--solo] [--progress] -- command [args...]
   ripsaw status [--json]
+  ripsaw version
   ripsaw cancel ID
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--json]
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--trace]
@@ -114,6 +115,12 @@ func cli(args []string) int {
 		if os.Getenv("RIPSAW_ACTIVE") == "1" {
 			return nested(r)
 		}
+	case "version", "--version":
+		if len(args) != 1 {
+			return fail(2, "usage: ripsaw version")
+		}
+		fmt.Println("Client", buildVersion())
+		r.Op = "version"
 	case "status":
 		f.BoolVar(&asJSON, "json", false, "print machine-readable status")
 		if code := parse(f, args[1:]); code >= 0 {
@@ -144,6 +151,10 @@ func cli(args []string) int {
 	c, err := connect(path, bare || r.Op == "run" || r.Op == "set")
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			if r.Op == "version" {
+				fmt.Println("Pool   not running")
+				return 0
+			}
 			return fail(1, "no running pool")
 		}
 		return fail(1, err)
@@ -178,6 +189,10 @@ func projectName(dir string) string {
 
 func call(c *net.UnixConn, r request, asJSON bool) int {
 	start := time.Now()
+	version := r.Op == "version"
+	if version {
+		r.Op = "status" // Also understood by older pools.
+	}
 	if err := send(c, r); err != nil {
 		return fail(1, err)
 	}
@@ -212,7 +227,12 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			return fail(msg.Code, msg.Error)
 		}
 		if v := msg.Status; v != nil {
+			if version {
+				fmt.Println(v.versionLine())
+				return msg.Code
+			}
 			if asJSON {
+				v.ClientVersion = buildVersion()
 				if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
 					return fail(1, err)
 				}
