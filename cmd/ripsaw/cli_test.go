@@ -92,6 +92,9 @@ func check(t *testing.T, code int, args ...string) string {
 
 func TestForwardAndStop(t *testing.T) {
 	p := startPool(t, 1)
+	if v := until(t, func(v snapshot) bool { return v.Budget == 1 }); v.Starts == nil || *v.Starts != 0 {
+		t.Fatal("expected zero starts before the first run")
+	}
 	t.Setenv("MY_VAR", "test value")
 	c := command("run", "--", "sh", "-c", `read x; echo "$MY_VAR $x $RIPSAW_COUNT" >&2; pwd`)
 	c.Dir = os.Getenv("RIPSAW_HOME")
@@ -107,7 +110,12 @@ func TestForwardAndStop(t *testing.T) {
 		t.Fatal(out.String(), errout.String())
 	}
 	check(t, 17, "run", "--", "sh", "-c", "exit 17")
-	check(t, 124, "run", "-t", "60ms", "--", "sleep", "3")
+	if msg := check(t, 124, "run", "-t", "60ms", "--", "sleep", "3"); msg != "ripsaw: timeout\n" {
+		t.Fatal("timeout diagnostic:", msg)
+	}
+	if msg := check(t, 124, "run", "-t", "2s", "--", "sh", "-c", "exit 124"); msg != "" {
+		t.Fatal("child exit 124 misdiagnosed:", msg)
+	}
 	check(t, 127, "run", "--", "no-such-test-command-ripsaw")
 	check(t, 0, "stop")
 	if err := p.Wait(); err != nil {

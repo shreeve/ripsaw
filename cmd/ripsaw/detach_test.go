@@ -75,6 +75,11 @@ func TestDetachedQueuedCancelAndRetry(t *testing.T) {
 	first := detachForTest(t, "--solo", "--why", "measure latency", "--", "sleep", "12")
 	second := detachForTest(t, "--", "false")
 	v := until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && v.Jobs[1].Waiting == 1 })
+	if v.Starts == nil || *v.Starts != 1 || len(v.Tasks) != 1 || v.Jobs[0].SubmittedMS <= 0 ||
+		v.Jobs[0].SubmittedMS > v.Tasks[0].StartedMS || v.Jobs[1].SubmittedMS <= 0 ||
+		v.NowMS < v.Jobs[1].SubmittedMS || v.NowMS < v.Tasks[0].StartedMS {
+		t.Fatalf("invalid queue snapshot: %+v", v)
+	}
 	if !strings.Contains(check(t, 0, "status"), "measure latency") {
 		t.Fatal("solo reason missing")
 	}
@@ -86,7 +91,17 @@ func TestDetachedQueuedCancelAndRetry(t *testing.T) {
 	expectResult(t, retry, 0)
 	expired := detachForTest(t, "-t", "100ms", "--", "sleep", "10")
 	expectResult(t, expired, 124)
-	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == 2 })
+	data, err := os.ReadFile(filepath.Join(expired, "result.json"))
+	var result struct{ Error string }
+	if err != nil || json.Unmarshal(data, &result) != nil || result.Error != "timeout" {
+		t.Fatalf("timeout result: %q, %v", data, err)
+	}
+	v = until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == 2 })
+	// First solo attempt, six batch attempts, and one timeout. The
+	// queued cancellation never launched.
+	if v.Starts == nil || *v.Starts != 8 {
+		t.Fatalf("expected eight starts, got %s", check(t, 0, "status", "--json"))
+	}
 }
 
 func TestDetachedValidation(t *testing.T) {

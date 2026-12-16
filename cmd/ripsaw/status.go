@@ -16,22 +16,24 @@ import (
 )
 
 type jobView struct {
-	Solo      bool   `json:"solo,omitempty"`
-	ID        int    `json:"id"`
-	Label     string `json:"label"`
-	Weight    int    `json:"weight"`
-	Total     int    `json:"total"`
-	Waiting   int    `json:"waiting"`
-	Running   int    `json:"running"`
-	Done      int    `json:"done"`
-	Failed    int    `json:"failed"`
-	Held      string `json:"held,omitempty"`
-	MaxLabel  int    `json:"max_label,omitempty"`
-	MemoryMax int64  `json:"memory_max_bytes,omitempty"`
-	OutputDir string `json:"output_dir,omitempty"`
-	Affinity  string `json:"affinity,omitempty"`
+	SubmittedMS int64  `json:"submitted_ms,omitempty"`
+	Solo        bool   `json:"solo,omitempty"`
+	ID          int    `json:"id"`
+	Label       string `json:"label"`
+	Weight      int    `json:"weight"`
+	Total       int    `json:"total"`
+	Waiting     int    `json:"waiting"`
+	Running     int    `json:"running"`
+	Done        int    `json:"done"`
+	Failed      int    `json:"failed"`
+	Held        string `json:"held,omitempty"`
+	MaxLabel    int    `json:"max_label,omitempty"`
+	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
+	OutputDir   string `json:"output_dir,omitempty"`
+	Affinity    string `json:"affinity,omitempty"`
 }
 type taskView struct {
+	StartedMS int64         `json:"started_ms,omitempty"`
 	Job       int           `json:"job"`
 	Index     int           `json:"index"`
 	Try       int           `json:"try"`
@@ -47,8 +49,10 @@ type taskView struct {
 	members   []int
 }
 type snapshot struct {
-	PoolVersion   string `json:"pool_version,omitempty"`
-	ClientVersion string `json:"client_version,omitempty"`
+	NowMS         int64   `json:"now_ms,omitempty"`
+	Starts        *uint64 `json:"starts,omitempty"` // absent from older pools, zero in a fresh pool
+	PoolVersion   string  `json:"pool_version,omitempty"`
+	ClientVersion string  `json:"client_version,omitempty"`
 
 	Solo        *soloView         `json:"solo,omitempty"`
 	PID         int               `json:"pid"`
@@ -92,7 +96,10 @@ func durationText(d time.Duration) string {
 
 func (s *server) status() *snapshot {
 	p := s.pool
+	now := time.Now()
+	starts := s.starts
 	v := &snapshot{
+		NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(),
 		Solo:        s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
@@ -103,12 +110,13 @@ func (s *server) status() *snapshot {
 	v.Accounting, v.Fallback = s.groups.Accounting()
 	v.CoreClasses = s.coreClasses
 	if !s.memorySince.IsZero() {
-		v.MemoryAge = time.Since(s.memorySince).Milliseconds()
+		v.MemoryAge = now.Sub(s.memorySince).Milliseconds()
 	}
 	for _, j := range p.Jobs {
 		row := view(j)
 		row.MaxLabel = p.LabelLimit(j.Label)
 		if b := s.jobs[j]; b != nil {
+			row.SubmittedMS = b.submittedMS
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
@@ -131,7 +139,7 @@ func (s *server) status() *snapshot {
 		}
 		v.Tasks = append(v.Tasks, taskView{
 			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
-			Seconds: time.Since(t.Started).Seconds(), CPU: t.Rate,
+			StartedMS: t.Started.UnixMilli(), Seconds: now.Sub(t.Started).Seconds(), CPU: t.Rate,
 			Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
 			probe: r.probe, members: r.members,
 		})

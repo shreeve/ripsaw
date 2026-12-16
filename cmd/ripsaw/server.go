@@ -45,11 +45,13 @@ type server struct {
 	coreClasses []meter.CoreClass
 	memory      pressure.Reading
 	memorySince time.Time
+	starts      uint64
 }
 type batch struct {
-	solo   *soloView
-	client *client
-	result reply
+	submittedMS int64
+	solo        *soloView
+	client      *client
+	result      reply
 }
 type process struct {
 	pid     int
@@ -278,16 +280,13 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 func (s *server) request(c *client) (stop bool) {
 	switch c.Op {
 	case "run":
-		var dequeued time.Time
-		if s.cfg.trace {
-			dequeued = time.Now()
-		}
+		dequeued := time.Now()
 		j := s.pool.Add(c.Spec)
 		if s.cfg.trace {
 			fmt.Fprintf(os.Stderr, "%d recv job=%d received_ms=%d read_us=%d post_us=%d\n",
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
 		}
-		s.jobs[j] = &batch{client: c}
+		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli()}
 		if c.Detach {
 			c.out <- reply{Detached: &receipt{ID: j.ID, Dir: c.outputDir}}
 		}
@@ -397,6 +396,7 @@ func (s *server) start(t *pool.Task) {
 		return
 	}
 	pid := cmd.Process.Pid
+	s.starts++
 	r := &process{pid: pid, group: group, probe: meter.NewProbe()}
 	s.procs[t] = r
 	if c.Timeout > 0 {
@@ -473,6 +473,11 @@ func (s *server) finished(e exit) {
 		b.result.Code = 1
 		if j.Count == 1 {
 			b.result.Code = e.code
+			// A program can itself exit 124. Only the pool's final
+			// deadline should produce a timeout diagnostic.
+			if r.stopped == 124 {
+				b.result.Error = "timeout"
+			}
 		}
 	}
 	s.complete(j)

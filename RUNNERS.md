@@ -229,6 +229,13 @@ In JSON, match `jobs[].label` and `id`. Check `waiting`, `running`, `done`,
 `failed` and the optional `held` reason. Match `tasks[].job` to that ID for the
 index, attempt (`try`), PID, elapsed seconds, `cpus` and `pending` state.
 
+`now_ms`, `jobs[].submitted_ms` and `tasks[].started_ms` are server Unix
+timestamps in milliseconds. A job's submission time stays fixed across the
+batch and its retries. For a single first attempt, subtract submission time
+from start time to estimate queue delay. To catch short tasks that finish
+between snapshots, compare `starts` on the same pool PID. It counts launched
+attempts, including retries, and resets when the pool restarts.
+
 Check `accounting` for `session` or `cgroup-v2`. Both use the same commands.
 On Linux, `cgroup_fallback` explains why the pool is using sessions. Look at
 `capacity.quota_cpus` for a visible Linux quota and compare `host.idle` with
@@ -262,7 +269,9 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 
 - For a connected client or a detached job's final result, `0` means all tasks
   succeeded. A single task returns its program's exit code,
-  `124` for timeout or `128 + signal`. A batch returns `1` if any input ultimately
+  `124` for timeout or `128 + signal`. A final single-task timeout also
+  produces `ripsaw: timeout` on stderr or `"error":"timeout"` in a detached
+  result. A program can return 124 on its own. A batch returns `1` if any input ultimately
   fails. Check stderr for client or connection failures too.
 - Common diagnostics include `2` for invalid usage, `125` for a supervision
   or cgroup cleanup error, `126` for a launch failure
