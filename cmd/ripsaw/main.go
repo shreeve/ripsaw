@@ -153,6 +153,9 @@ func cli(args []string) int {
 			return fail(2, "usage: ripsaw version")
 		}
 		fmt.Println("Client", buildVersion())
+		if releaseTag != "" {
+			defer fmt.Println("Release", releaseTag)
+		}
 		r.Op = "version"
 	case "status":
 		f.BoolVar(&asJSON, "json", false, "print machine-readable status")
@@ -293,6 +296,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 			if asJSON {
 				v.ClientVersion = buildVersion()
+				v.ClientRelease = releaseTag
 				if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
 					return fail(1, err)
 				}

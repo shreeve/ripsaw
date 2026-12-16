@@ -53,7 +53,11 @@ If your installation lives elsewhere, use `RS=$(command -v ripsaw)`. Keep the
 client, working directory and shared pool under the submitting user. If the
 workload needs a temporary `HOME`, set it **after** `--` with `env HOME=...`.
 
-For a first installation from source, use Go 1.24+ and, on macOS, the
+For a first install or an upgrade, follow [Install or update](README.md#install-or-update).
+Coordinate changes to shared hosts with the owner. One release tag can be
+pinned on all machines. The installer leaves any running pool in place.
+
+For a development build from source, use Go 1.24+ and, on macOS, the
 Command Line Tools. Lean is optional. Skip the clone if you have a checkout.
 Coordinate upgrades with the pool owner and let active jobs finish first.
 
@@ -66,13 +70,15 @@ RS="$HOME/.local/bin/ripsaw"
 "$RS" run -h
 ```
 
-For a reproducible trial, run `"$RS" version` and compare both lines with
-`git -C "$repo" rev-parse HEAD`. A clean Git build reports the full commit.
+For a reproducible trial, run `"$RS" version` and compare the client and
+pool commits with the release commit or `git -C "$repo" rev-parse HEAD`.
+A clean Git build reports the full commit.
 Local changes add `+modified`. A build without version information reports
 `unknown`. An older pool can report no version at all, shown as `unreported`.
 Rebuilding the client leaves a running pool on its original version. The
 `version` command never starts one. The same values are available in
 `status --json` as `client_version` and `pool_version` when reported.
+Tagged builds also report `client_release` and `pool_release` independently.
 
 On a [managed Linux installation](PLATFORMS.md#use-a-persistent-linux-user-service),
 the first submission asks systemd to start the delegated service. Report a

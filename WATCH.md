@@ -35,7 +35,7 @@ carries these fields.
 
 | Record | Contents |
 | --- | --- |
-| `hello` | Server `version`, `hostname`, `os`, `capabilities` and `interval_ms`. Always first. |
+| `hello` | Server `version` (build revision), optional `release` (tag), `hostname`, `os`, `capabilities` and `interval_ms`. Always first. |
 | `overview` | Complete current overview immediately after hello and at the requested interval, 250 ms by default or 1 s. Also serves as a heartbeat. |
 | `solo` | The updated `solo` object or explicit `null` on release. A new owner can replace a previous one directly. |
 | `job_finished` | One terminal `job` with `id`, `label`, `total`, `done`, `failed`, `result` (`success`, `failure` or `cancelled`) and `code`. A retry is part of its job. |

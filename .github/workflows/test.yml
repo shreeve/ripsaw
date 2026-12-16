@@ -1,5 +1,9 @@
 name: Test
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -19,7 +23,12 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
       - run: go test -race -timeout=90s ./...
-      - run: go build -o bin/ripsaw ./cmd/ripsaw
+      - run: go test -ldflags '-X main.releaseTag=v0.0.0' -run '^TestVersion$' ./cmd/ripsaw
+      - name: Test the release archive and both installers
+        run: |
+          scripts/package-release.sh v0.0.0
+          scripts/test-install.sh dist/*.tar.gz
+        if: github.ref_type != 'tag'
       - name: Exercise delegated cgroup v2 as an unprivileged user
         if: runner.os == 'Linux'
         run: |

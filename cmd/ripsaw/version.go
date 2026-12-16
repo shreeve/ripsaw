@@ -6,6 +6,10 @@ import (
 	"sync"
 )
 
+// Set only by the release build. The Git revision is still the identity
+// used to compare a client with an already running pool.
+var releaseTag string
+
 // Read the build embedded in this process. The file it started from might
 // already have been replaced, and the client and pool can be different builds.
 var buildVersion = sync.OnceValue(func() string {

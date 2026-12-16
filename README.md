@@ -8,22 +8,67 @@ Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, it
 
 **[Linux and macOS](PLATFORMS.md)** covers CPU wait measurements, automatic container sizing and optional Linux cgroup v2 support for sharing CPU among running projects.
 
-## Try it
+## Install or update
 
-Go 1.24 or newer on Linux or macOS. macOS also needs the Command Line Tools for the native CPU meter. No third-party Go modules.
+On macOS and Linux (Apple Silicon, ARM64 or x86-64), run the same command
+for an initial install or an update. No Go toolchain or sudo required.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-go build -o "$HOME/.local/bin/ripsaw" ./cmd/ripsaw
-export PATH="$HOME/.local/bin:$PATH"
-ripsaw run -- go build ./...
+curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
+```
+
+The installer puts the latest release in `~/.local/bin/ripsaw`. Add
+`export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed.
+Use `ripsaw version` to compare the **client** and **pool** commits. The
+`Release` line identifies the installed client. A running pool keeps its
+original build and finishes its jobs. The next pool uses the new binary.
+
+To switch immediately after work drains, pause new submissions and run
+`ripsaw stop`. It refuses while jobs remain. An ordinary pool restarts on
+the next submission. For the [persistent Linux service](PLATFORMS.md#use-a-persistent-linux-user-service),
+run `systemctl --user start ripsaw.service` after the idle stop. Recheck
+`ripsaw version`. Reapply any settings that only lived in the old pool.
+
+<details>
+<summary>Pin a version, install offline, verify a download or uninstall</summary>
+
+```sh
+url=https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh
+curl -fsSL "$url" | bash -s -- v0.1.0
+```
+
+Pin the same tag on multiple machines. To roll back, install the previous
+tag and use the same idle handoff. To change the destination, use
+`curl -fsSL "$url" | BIN="$HOME/bin" bash`.
+
+The [installer](install.sh) checks SHA-256, stages the executable on the
+destination filesystem, checks its embedded tag and commit, then renames
+it into place. With a recent authenticated GitHub CLI it also verifies
+build provenance against this repository, release workflow and tag.
+Verification failure stops the install. Use `RIPSAW_REQUIRE_PROVENANCE=1 bash`
+on the right of the pipe to require that check even when `gh` is missing.
+
+For an offline install, download the matching archive and checksums from
+[Releases](https://github.com/shreeve/ripsaw/releases). Match `shasum -a 256`
+or `sha256sum` against `ripsaw-<tag>-checksums.txt` before extracting.
+Run `./install.sh` inside the extracted directory. You can also run the
+binary from that directory. The Linux service unit is optional.
+
+To uninstall, drain all pools and retire any managed service first. Run
+`curl -fsSL "$url" | bash -s -- --uninstall`. It removes only the command
+and preserves configuration and job data.
+
+</details>
+
+## Try it
+
+```sh
+ripsaw run -- echo 'Hello from Ripsaw'
 ripsaw run -l demo:batch -n 12 --progress -- sh -c 'echo "$RIPSAW_INDEX of $RIPSAW_COUNT"'
 ripsaw status
 ```
 
 The first run starts a pool for your user. Other shells and agents join it automatically. Use `ripsaw run -- command` without estimating parallelism. Use `-n` only to submit multiple independent tasks. Bare `ripsaw` connects or starts the pool and prints its status. The background pool exits after one idle minute.
-
-Put `~/.local/bin` on your shell's PATH to use the same executable from other terminals. Linux operators can also [enable a delegated user service](PLATFORMS.md#use-a-persistent-linux-user-service).
 
 Try this from a second terminal to see idle tasks give back their tokens.
 
@@ -130,10 +175,21 @@ Each command gets the original working directory and environment, plus `RIPSAW_I
 
 ## Development
 
+Use Go 1.24 or later on Linux or macOS. The native macOS meter needs the
+Command Line Tools. The Go build has no third-party modules.
+
 ```sh
+go build -o bin/ripsaw ./cmd/ripsaw
 go vet ./...
 go test -race ./...
 ```
+
+For [release builds](.github/workflows/release.yml), a `vX.Y.Z` tag runs
+the test suite and builds and tests four native archives before publishing
+their checksums and build attestations. A manual workflow run builds
+test archives without publishing. From a clean checkout, run
+`scripts/package-release.sh v0.0.0` and pass the resulting tarball to
+`scripts/test-install.sh` to exercise upgrades in a temporary home.
 
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [internal/cgroup](internal/cgroup) reads CPU limits and manages delegated Linux workers. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
 

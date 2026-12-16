@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Exercise both installers with the native release archive, a throwaway HOME,
+# an actual running pool and local stand-ins for the GitHub endpoints.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { printf 'test-install: %s\n' "$*" >&2; exit 1; }
+reject() { if "$@" > "$tmp/rejected" 2>&1; then fail "accepted $*"; fi; }
+
+[[ $# == 1 && -f "$1" ]] || fail "pass one local release archive"
+tmp=$(mktemp -d /tmp/rs-test.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+export files="$tmp/downloads"
+mkdir -p "$tmp/tools" "$files"
+archive=${1##*/}
+name=${archive%.tar.gz}
+tag=${name#ripsaw-}
+tag=${tag%%-*}
+export MOCK_TAG="$tag"
+cp "$1" "$files/$archive"
+tar -xzf "$1" -C "$tmp"
+if command -v sha256sum >/dev/null; then
+  (cd "$files"; sha256sum "$archive") > "$tmp/checksum"
+else
+  (cd "$files"; shasum -a 256 "$archive") > "$tmp/checksum"
+fi
+sums="$files/ripsaw-$tag-checksums.txt"
+cp "$tmp/checksum" "$sums"
+cat > "$tmp/tools/curl" <<'CURL'
+#!/usr/bin/env bash
+set -eu
+while [[ $# -gt 1 ]]; do
+  if [[ $1 == -o ]]; then shift; output=$1; fi
+  shift
+done
+case $1 in
+  https://github.com/shreeve/ripsaw/releases/latest)
+    printf 'https://github.com/shreeve/ripsaw/releases/tag/%s' "$MOCK_TAG" ;;
+  https://github.com/shreeve/ripsaw/releases/download/"$MOCK_TAG"/*)
+    cp "$files/${1##*/}" "$output" ;;
+  *) exit 22 ;;
+esac
+CURL
+cat > "$tmp/tools/gh" <<'GH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'auth status --hostname github.com') [[ ${provenance:-} != unavailable ]] ;;
+  'attestation verify --help') echo --source-ref ;;
+  "attestation verify "*" -R shreeve/ripsaw --signer-workflow shreeve/ripsaw/.github/workflows/release.yml --source-ref refs/tags/$MOCK_TAG --deny-self-hosted-runners")
+    [[ ${provenance:-} != failed ]] ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$tmp/tools/"*
+export PATH="$tmp/tools:$PATH"
+# Build a genuine older CLI without a release stamp before isolating HOME.
+go build -trimpath -buildvcs=true -o "$tmp/source" ./cmd/ripsaw
+unset BIN RIPSAW_HOME RIPSAW_ACTIVE RIPSAW_REQUIRE_PROVENANCE
+export HOME="$tmp/home with spaces" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" TMPDIR="$tmp"
+dest="$HOME/.local/bin/ripsaw"
+mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME/ripsaw"
+printf 'keep\n' > "$XDG_CONFIG_HOME/ripsaw/example"
+reject bash install.sh '../bad'
+reject bash install.sh "$tag" extra
+reject env BIN=relative bash install.sh "$tag"
+reject env BIN="$tmp/missing" bash install.sh v9.9.99999
+ln -s "$tmp/source" "$dest"
+reject bash install.sh "$tag"
+[[ -L $dest ]]
+rm "$dest"
+printf 'unrelated\n' > "$dest"
+reject bash install.sh "$tag"
+reject bash install.sh --uninstall
+[[ $(<"$dest") == unrelated ]]
+cp "$tmp/source" "$dest"
+chmod 0755 "$dest"
+
+# Failure before rename must leave both the command and configuration intact.
+printf '%064d  %s\n' 0 "$archive" > "$sums"
+reject bash install.sh
+cat "$tmp/checksum" "$tmp/checksum" > "$sums"
+reject bash install.sh
+cp "$tmp/checksum" "$sums"
+reject env provenance=failed bash install.sh
+reject env provenance=unavailable RIPSAW_REQUIRE_PROVENANCE=1 bash install.sh
+cp "$tmp/$name/RELEASE" "$tmp/identity"
+printf '%s %040d\n' "$tag" 0 > "$tmp/$name/RELEASE"
+reject bash "$tmp/$name/install.sh"
+cp "$tmp/identity" "$tmp/$name/RELEASE"
+cmp "$dest" "$tmp/source"
+[[ $("$dest" version) == *'Pool   not running'* ]]
+
+# Keep one real client connected while installing. The guard in stop must
+# still recognize that client and the new executable must join the old pool.
+cleanup() {
+  touch "$tmp/finish"
+  wait "$job" || true
+  "$tmp/source" stop >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+"$dest" run -t 30s -- sh -c 'touch "$1/ready"; while [ ! -f "$1/finish" ]; do sleep 0.05; done' sh "$tmp" &
+job=$!
+trap cleanup EXIT
+for ((i=0; i<100; i++)); do [[ ! -e "$tmp/ready" ]] || break; sleep 0.05; done
+[[ -f "$tmp/ready" ]] || fail "test client never started"
+before=$("$dest" version | grep '^Pool ')
+bash install.sh
+cmp "$tmp/$name/ripsaw" "$dest"
+[[ $("$dest" version | grep '^Pool ') == "$before" ]]
+[[ $("$dest" version | tail -1) == "Release $tag" ]]
+reject "$dest" stop
+reject bash install.sh --uninstall
+touch "$tmp/finish"
+wait "$job"
+"$dest" stop
+trap 'rm -rf "$tmp"' EXIT
+
+# Repeating the pinned install is a no-op. Also exercise the piped form.
+provenance=unavailable bash -s -- "$tag" < install.sh | grep 'Already installed'
+BIN="$tmp/other bin" "$tmp/$name/install.sh"
+cmp "$tmp/other bin/ripsaw" "$dest"
+touch "$XDG_CONFIG_HOME/ripsaw/autostart"
+reject bash install.sh --uninstall
+rm "$XDG_CONFIG_HOME/ripsaw/autostart"
+bash install.sh --uninstall
+[[ ! -e $dest && $(<"$XDG_CONFIG_HOME/ripsaw/example") == keep ]]
+printf 'Installer checks passed for %s\n' "$name"

@@ -17,6 +17,7 @@ const (
 
 type watchHello struct {
 	Version      string   `json:"version"`
+	Release      string   `json:"release,omitempty"`
 	Hostname     string   `json:"hostname"`
 	OS           string   `json:"os"`
 	Interval     int64    `json:"interval_ms"`

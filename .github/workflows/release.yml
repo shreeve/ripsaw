@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15,        platform: osx-arm64 }
+          - { runner: macos-15-intel,  platform: osx-amd64 }
+          - { runner: ubuntu-24.04,     platform: linux-amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build and test the archive on its target platform
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          tag=v0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          scripts/package-release.sh "$tag" "$PLATFORM"
+          scripts/test-install.sh "dist/ripsaw-$tag-$PLATFORM.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ripsaw-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  attest:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+  publish:
+    needs: attest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Verify all four files and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          tag="$GITHUB_REF_NAME"
+          assets=()
+          for platform in linux-amd64 linux-arm64 osx-amd64 osx-arm64; do
+            file="ripsaw-$tag-$platform.tar.gz"
+            test -s "$file"
+            test "$(tar -xOf "$file" "${file%.tar.gz}/RELEASE")" = "$tag $GITHUB_SHA"
+            assets+=("$file")
+          done
+          sums="ripsaw-$tag-checksums.txt"
+          sha256sum "${assets[@]}" > "$sums"
+          sha256sum -c "$sums"
+          gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "Ripsaw $tag" --generate-notes \
+            --notes "Native macOS and Linux binaries for ARM64 and x86-64. Each archive includes an offline installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
+            "${assets[@]}" "$sums"
