@@ -7,6 +7,7 @@ type soloView struct {
 	Label    string `json:"label"`
 	State    string `json:"state"`
 	Draining int    `json:"draining,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
 func (s *server) soloStatus() *soloView {
@@ -15,6 +16,9 @@ func (s *server) soloStatus() *soloView {
 		return nil
 	}
 	v := &soloView{ID: j.ID, Label: j.Label, State: "active", Draining: len(s.pool.Live) - j.Running}
+	if b := s.jobs[j]; b != nil {
+		v.Why = b.client.Why
+	}
 	if j.Cancelled {
 		v.State = "ending"
 	} else if v.Draining > 0 {
@@ -23,7 +27,13 @@ func (s *server) soloStatus() *soloView {
 	return v
 }
 
-func (v *soloView) title() string { return fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label) }
+func (v *soloView) title() string {
+	title := fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label)
+	if v.Why != "" {
+		title += " [" + v.Why + "]"
+	}
+	return title
+}
 
 func (v *soloView) message() string {
 	switch v.State {

@@ -15,7 +15,7 @@ import (
 )
 
 // The socket lives in a private directory. Commands, environment, cwd and stdio
-// travel once per batch. No shell command line, spool files or persisted secrets.
+// travel once per batch. The pool never spools the request to disk.
 type request struct {
 	Changes   changes
 	Op        string
@@ -24,7 +24,9 @@ type request struct {
 	Path, Dir string
 	Args, Env []string
 	Timeout   time.Duration
-	MemoryMax int64 `json:",omitempty"`
+	MemoryMax int64  `json:",omitempty"`
+	Why       string `json:",omitempty"`
+	Detach    bool   `json:",omitempty"`
 	Progress  bool
 	Notices   bool // understands intermediate notices without progress updates
 }
@@ -32,12 +34,13 @@ type request struct {
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
 
 type reply struct {
-	Notice string    `json:"notice,omitempty"`
-	More   bool      `json:"more,omitempty"`
-	Error  string    `json:"error,omitempty"`
-	Code   int       `json:"code,omitempty"`
-	Status *snapshot `json:"status,omitempty"`
-	Update *jobView  `json:"progress,omitempty"`
+	Detached *receipt  `json:"detached,omitempty"`
+	Notice   string    `json:"notice,omitempty"`
+	More     bool      `json:"more,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Code     int       `json:"code,omitempty"`
+	Status   *snapshot `json:"status,omitempty"`
+	Update   *jobView  `json:"progress,omitempty"`
 }
 
 func endpoint() (string, error) {
@@ -115,12 +118,17 @@ const protocol = 1
 
 func send(c *net.UnixConn, r request) error {
 	var rights []byte
-	if r.Op == "run" {
+	if r.Op == "run" && r.Detach {
+		// The caller may go away. The pool supplies its own stdio.
+		r.Op = "detach"
+	} else if r.Op == "run" {
 		rights = syscall.UnixRights(0, 1, 2)
 		r.Notices = true
 		// Older pools must reject this request, never silently run a
 		// timing-sensitive command with other jobs.
-		if r.limited() {
+		if r.Why != "" {
+			r.Op = "solo-reason"
+		} else if r.limited() {
 			// A pool that ignores unknown JSON fields must never run an
 			// unlimited task when the client asked for a hard limit.
 			r.Op = "limited"
@@ -138,6 +146,7 @@ type client struct {
 	request
 	conn               *net.UnixConn
 	files              []*os.File
+	outputDir          string
 	out                chan reply
 	accepted, received time.Time // server-local trace only
 }
@@ -178,14 +187,20 @@ func (c *client) receive() error {
 	if err := json.NewDecoder(io.LimitReader(conn, 16<<20)).Decode(&c.request); err != nil {
 		return err
 	}
-	if c.Op == "solo" {
+	c.Detach = c.Op == "detach"
+	if c.Op == "solo" || c.Op == "solo-reason" {
 		c.Op, c.Spec.Solo = "run", true
 	}
-	if c.Op == "limited" {
+	if c.Op == "limited" || c.Detach {
 		c.Op = "run"
 	}
 	if c.Op == "run" {
-		if len(c.files) != 3 || len(c.Args) == 0 || c.Path == "" || !filepath.IsAbs(c.Dir) {
+		want := 3
+		if c.Detach {
+			want = 0
+			c.Notices = false
+		}
+		if len(c.files) != want || len(c.Args) == 0 || c.Path == "" || !filepath.IsAbs(c.Dir) {
 			return errors.New("invalid run request")
 		}
 		return validate(c.request)

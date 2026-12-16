@@ -17,7 +17,8 @@ From the project directory, wrap the command you would normally run. For example
 - **Submit once** for a complete suite or build. Use `-n N` only for N independent
   inputs selected by `RIPSAW_INDEX` (1 through N). Each task repeats the same command.
 - **Share the pool.** Use the same user and socket. The first run starts it.
-  Keep the client connected. Run batches from outside other Ripsaw tasks.
+  Keep the client connected unless you explicitly [detach](#work-that-outlives-the-shell).
+  Run batches from outside other Ripsaw tasks.
 - **Inspect before intervening.** Check `status --json` and the waiting job's
   `held` reason. A negative balance during a burst is expected. Avoid changing
   shared limits or requesting `--solo` without an explicit reason.
@@ -149,17 +150,43 @@ the next stage. Tasks may finish in any order.
 ## What a runner must do
 
 - Start `ripsaw run` in the desired directory with the intended environment.
-  Keep the client connected until it returns. A disconnect cancels that job.
+  By default, keep the client connected until it returns. A disconnect cancels that job.
   Set any outer agent timeout long enough for queueing, execution and retries.
 - Keep the worker in the foreground and wait for its children. Changing sessions
   can escape session accounting. Ripsaw kills leftover processes in the original
   process group or, with delegated Linux accounting, the attempt's entire cgroup.
 - Submit batches at the top level. Inside a task, a nested single `run` executes
   directly in the current session. Submit batches, retries, timeouts, solo
-  requests, label limits and hard memory limits at the top level.
+  requests, detached jobs, label limits and hard memory limits at the top level.
 - Capture the exit status and both output streams. Only a single task inherits
-  stdin. Concurrent output can interleave. Progress and solo notices go to stderr.
+  stdin by default. Concurrent output can interleave. Progress and solo notices go to stderr.
   Use per-input result files when you need a complete failure list.
+
+## Work that outlives the shell
+
+Use `--detach` for an unattended command, for example when the SSH connection
+will close. Keep the program itself in the foreground. Use a pool that will
+survive logout, such as a [delegated user service](PLATFORMS.md#start-a-delegated-linux-pool).
+
+```sh
+dir=$("$RS" run --detach -l project:long-test -t 1h -- make test) || exit $?
+printf 'Results on this host in %s\n' "$dir"
+```
+
+**A zero submission status means the job was accepted.** The client prints
+the private output directory on stdout and the job ID on stderr. The worker
+gets empty stdin. Ripsaw captures its streams in `stdout` and `stderr` and
+publishes `result.json` after completion. Read its `code` for the final exit
+status, including failures, cancellations and timeouts. For example, after
+completion, `cat "$dir/result.json"` might show `{"id":7,"code":0}`.
+
+While the job is queued or running, find it by label, ID and `output_dir` in
+`"$RS" status --json`. Check there if the connection failed during submission.
+Missing results do not establish success or failure. Verify the work before
+resubmitting. A server crash or machine restart can still lose work. There
+is no replay. Keep any logs you need and clean up your own result directory
+afterward. Output may contain sensitive information. Avoid `--progress` with
+`--detach` because the progress stream requires a connected client.
 
 ## Use limits only when the work needs them
 
@@ -172,7 +199,7 @@ the next stage. Tasks may finish in any order.
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
 | `--progress` | Print finished, live and failed counts and throughput to stderr. |
 | `--weight 2` | Give the project twice the default weight for new starts. On delegated Linux pools it also affects running projects under contention. The first active job sets the weight until the project drains. Coordinate before changing it. |
-| `--solo` | For an explicitly requested quiet measurement. Announce it first. It pauses new starts for every other job in the pool. |
+| `--solo --why "compare build timings"` | For an explicitly requested quiet measurement. It pauses new starts for every other job in the pool. The optional reason appears in status and notices. Keep it short and free of private details. |
 
 Solo requests take turns in arrival order. All other live commands, even sleepers,
 must finish before the solo job starts. It keeps the pool through its final attempt.
@@ -232,7 +259,8 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 
 ## Finish, cancel and report
 
-- `0` means all tasks succeeded. A single task returns its program's exit code,
+- For a connected client or a detached job's final result, `0` means all tasks
+  succeeded. A single task returns its program's exit code,
   `124` for timeout or `128 + signal`. A batch returns `1` if any input ultimately
   fails. Check stderr for client or connection failures too.
 - Common diagnostics include `2` for invalid usage, `125` for a supervision

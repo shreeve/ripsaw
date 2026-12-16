@@ -21,7 +21,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
              [-r retries] [-t duration] [--weight n] [--memory-max size]
-             [--solo] [--progress] -- command [args...]
+             [--solo [--why reason]] [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw version
   ripsaw cancel ID
@@ -90,6 +90,8 @@ func cli(args []string) int {
 		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
 		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
 		f.BoolVar(&s.Solo, "solo", false, "wait for running tasks to finish, then give this job the pool")
+		f.StringVar(&r.Why, "why", "", "explain a solo request to everyone waiting")
+		f.BoolVar(&r.Detach, "detach", false, "return the output directory once the pool accepts the job")
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
@@ -172,6 +174,12 @@ func cli(args []string) int {
 
 func validate(r request) error {
 	j := r.Spec
+	if r.Detach && r.Progress {
+		return errors.New("--detach and --progress cannot be combined")
+	}
+	if r.Why != "" && (!j.Solo || strings.TrimSpace(r.Why) == "" || len(r.Why) > 256 || strings.IndexFunc(r.Why, unicode.IsControl) >= 0) {
+		return errors.New("--why needs --solo and a single line of text up to 256 bytes")
+	}
 	if j.Count < 1 || j.Max < 0 || j.MaxLabel < 0 || r.MemoryMax < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
 		return errors.New("invalid count, limit, retries, weight or timeout")
 	}
@@ -228,6 +236,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
+				return fail(2, "the running pool does not support this request. Check ripsaw version")
+			}
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
 			}
@@ -235,6 +246,14 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
 			}
 			return fail(msg.Code, msg.Error)
+		}
+		if d := msg.Detached; d != nil {
+			if r.Spec.Solo {
+				fmt.Fprintf(os.Stderr, "ripsaw: SOLO job %d requested for %s\n", d.ID, r.Spec.Label)
+			}
+			fmt.Fprintln(os.Stderr, "ripsaw: detached job", d.ID)
+			fmt.Println(d.Dir)
+			return 0
 		}
 		if v := msg.Status; v != nil {
 			if version {
@@ -260,7 +279,7 @@ func nested(r request) int {
 	if r.Spec.Solo {
 		return fail(2, "request --solo on the outermost run")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

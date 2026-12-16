@@ -53,6 +53,10 @@ func TestRefuseUnsupportedLimit(t *testing.T) {
 	if !strings.Contains(msg, "delegated") || strings.Contains(msg, "EXECUTED") {
 		t.Fatal(msg)
 	}
+	check(t, 2, "run", "--detach", "--memory-max", "1G", "--", "true")
+	if entries, err := filepath.Glob(filepath.Join(os.Getenv("RIPSAW_HOME"), "job-*")); err != nil || len(entries) != 0 {
+		t.Fatalf("unaccepted request left output directories: %v %v", entries, err)
+	}
 	check(t, 2, "run", "--max-label", "-1", "--", "true")
 	t.Setenv("RIPSAW_ACTIVE", "1")
 	for _, arg := range []string{"--max-label=1", "--memory-max=512M"} {

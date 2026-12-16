@@ -1,0 +1,96 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type receipt struct {
+	ID  int    `json:"id"`
+	Dir string `json:"dir"`
+}
+
+// The connection handler owns these files through the final reply. It does
+// all disk I/O off the scheduler loop. A disconnected submitter has no file
+// descriptors in the task, so its terminal or pipe can close immediately.
+func (s *server) detached(c *client, enc *json.Encoder) {
+	dir, err := os.MkdirTemp(filepath.Dir(c.conn.LocalAddr().String()), "job-")
+	if err != nil {
+		enc.Encode(reply{Error: err.Error(), Code: 125})
+		return
+	}
+	c.outputDir = dir
+	accepted := false
+	defer func() {
+		if !accepted {
+			c.closeFiles()
+			for _, name := range []string{"stdout", "stderr"} {
+				os.Remove(filepath.Join(dir, name))
+			}
+			os.Remove(dir)
+		}
+	}()
+	if err := c.openOutput(); err != nil {
+		enc.Encode(reply{Error: err.Error(), Code: 125})
+		return
+	}
+	if !s.post(c) {
+		return
+	}
+	// Either the request was refused, or there are precisely two replies:
+	// acceptance and final completion. Detached jobs have no progress stream.
+	first := <-c.out
+	accepted = first.Detached != nil
+	c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	enc.Encode(first)
+	c.conn.Close()
+	if !accepted {
+		return
+	}
+	result := <-c.out
+	c.closeFiles()
+	if err := first.Detached.complete(result); err != nil {
+		fmt.Fprintf(os.Stderr, "ripsaw: writing job %d result: %v\n", first.Detached.ID, err)
+	}
+}
+
+func (c *client) openOutput() error {
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		return err
+	}
+	c.files = append(c.files, in)
+	for _, name := range []string{"stdout", "stderr"} {
+		f, err := os.OpenFile(filepath.Join(c.outputDir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return err
+		}
+		c.files = append(c.files, f)
+	}
+	return nil
+}
+
+// A missing result is inconclusive. Publish even a zero exit code explicitly,
+// with a single rename so readers never see a partially written result.
+func (d receipt) complete(r reply) error {
+	result := struct {
+		ID    int    `json:"id"`
+		Code  int    `json:"code"`
+		Error string `json:"error,omitempty"`
+	}{d.ID, r.Code, r.Error}
+	f, err := os.CreateTemp(d.Dir, ".result-")
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(f).Encode(result)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(d.Dir, "result.json"))
+}

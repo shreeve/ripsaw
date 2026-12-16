@@ -110,8 +110,18 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		enc.Encode(reply{Error: err.Error(), Code: 2})
 		return
 	}
+	// Controller availability is fixed at startup. Refuse before a detached
+	// request creates any output files, and before the job enters the queue.
+	if c.Op == "run" && c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
+		enc.Encode(reply{Error: "--memory-max requires a delegated Linux pool with the memory controller", Code: 2})
+		return
+	}
 	if trace {
 		c.received = time.Now()
+	}
+	if c.Detach {
+		s.detached(c, enc)
+		return
 	}
 	if !s.post(c) {
 		return
@@ -268,10 +278,6 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 func (s *server) request(c *client) (stop bool) {
 	switch c.Op {
 	case "run":
-		if c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
-			c.finish(reply{Error: "--memory-max requires a delegated Linux pool with the memory controller", Code: 2})
-			return false
-		}
 		var dequeued time.Time
 		if s.cfg.trace {
 			dequeued = time.Now()
@@ -282,6 +288,9 @@ func (s *server) request(c *client) (stop bool) {
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
 		}
 		s.jobs[j] = &batch{client: c}
+		if c.Detach {
+			c.out <- reply{Detached: &receipt{ID: j.ID, Dir: c.outputDir}}
+		}
 		if s.pool.Solo() != nil {
 			s.notifySolo()
 		}

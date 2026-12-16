@@ -57,7 +57,7 @@ bin/ripsaw run --solo -l perf:timing -- go test -run '^$' -bench . ./...
 
 A solo request **pauses new starts for other jobs**. Running tasks finish naturally, even if they're asleep. Once they have all exited, the solo job gets the pool through its last attempt. A solo batch can use several CPUs. Add `--max 1` to run its tasks one at a time.
 
-The requester and callers waiting behind it get notices on stderr, even without `--progress`. The command's stdout stays clean. `status` names the job holding the pool and shows whether it is draining or active.
+Connected callers waiting behind it get notices on stderr, even without `--progress`. The command's stdout stays clean. `status` names the job holding the pool and shows whether it is draining or active. Include `--why "compare compiler timings"` to explain the pause in notices and status.
 
 ```text
 ripsaw: SOLO job 7 (perf:timing) draining. New starts paused until 2 running tasks finish.
@@ -90,6 +90,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
+| `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The job survives client exit. Read `result.json` for the actual result. |
 | `set` | Change the pool's `--cpus`, `--max`, `--sample` or `--idle`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
@@ -97,14 +98,14 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
-Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. Standard output and error go directly to the caller, so concurrent output can interleave. Only a one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
+Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
 
 ## Scope of this first version
 
 * The budget is a soft admission target in logical CPUs. Automatic sizing considers the CPU count and Go's parallelism setting. On Linux it also checks affinity, effective CPU sets and visible cgroup v2 quotas. The optional `demand` reading estimates threads waiting for CPU. Work outside the pool still competes for the same hardware.
 * For a CPU budget of N, the pool normally allows 4N live commands. If those include confirmed sleepers, other jobs can use up to N additional places while memory pressure is known to be normal and tokens are available. The absolute automatic limit is 5N. A positive `set --max` or `serve --max` sets a fixed ceiling instead. These bounds count root commands only.
 * A macOS memory warning allows ordinary work to continue. Critical pressure or high Linux memory stalls prevent additional starts until conditions improve or the pool empties. `status --json` shows the [memory reading and recovery rules](DESIGN.md#memory-pressure). The pool does not reserve predicted memory for future work.
-* Ripsaw supervises foreground commands. A disconnected caller cancels its job. A nested single command inherits the current session. Submit batches at the top level. With session accounting, creating a new session or process group can escape measurement or cleanup. With cgroup accounting, changing sessions keeps the command inside the attempt. Avoid daemonizing commands.
+* Ripsaw supervises foreground commands. A disconnect cancels the job unless you explicitly submit with `--detach`. A nested single command inherits the current session. Submit batches at the top level. With session accounting, creating a new session or process group can escape measurement or cleanup. With cgroup accounting, changing sessions keeps the command inside the attempt. Avoid daemonizing commands.
 * The queue lives in memory. A pool crash loses queued work and may leave running commands. There is no automatic replay. Use a private directory with mode 0700 in `RIPSAW_HOME` for an isolated pool. The default is under your user cache directory.
 
 ## Development
