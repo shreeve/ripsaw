@@ -42,5 +42,9 @@ func (v *snapshot) versionLine() string {
 	if pool == "" {
 		pool = "unreported"
 	}
-	return fmt.Sprintf("Pool   %s (PID %d)", pool, v.PID)
+	line := fmt.Sprintf("Pool   %s (PID %d)", pool, v.PID)
+	if v.PendingRelease != "" {
+		line += " · switching to " + v.PendingRelease + " when idle"
+	}
+	return line
 }

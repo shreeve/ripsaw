@@ -18,6 +18,9 @@ observer leaves the jobs alone. A missing pool exits 1 with `no running pool`
 on stderr. Invalid options and an older pool without watch support exit 2.
 A transport failure or EOF exits 1. Mark previous readings stale on lost
 contact. Reconnect with backoff and begin again from the new snapshot.
+An idle update can keep the manager PID while changing `pool_id`. Use
+the generation from `hello` to detect that boundary, even when no job
+numbers were reused.
 
 ## Version 1
 

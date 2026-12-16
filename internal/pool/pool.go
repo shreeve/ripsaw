@@ -89,6 +89,12 @@ func New(budget, maxLive int, period time.Duration) *Pool {
 	return p
 }
 
+// JobSequence survives an idle binary handoff, so an old cancel ID cannot
+// accidentally name a newly submitted job in the same manager process.
+func (p *Pool) JobSequence() int { return p.nextID }
+
+func (p *Pool) ResumeAfter(id int) { p.nextID = max(p.nextID, id) }
+
 // Configure changes admission in place. A lower ceiling can leave the pool
 // temporarily over budget. Running tasks keep their history and queue position.
 func (p *Pool) Configure(budget, maxLive int, period time.Duration) {

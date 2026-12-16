@@ -55,6 +55,7 @@ chmod +x "$tmp/tools/"*
 export PATH="$tmp/tools:$PATH"
 # Build a genuine older CLI without a release stamp before isolating HOME.
 go build -trimpath -buildvcs=true -o "$tmp/source" ./cmd/ripsaw
+go build -trimpath -buildvcs=true -ldflags '-X main.releaseTag=v0.0.0' -o "$tmp/older" ./cmd/ripsaw
 unset BIN RIPSAW_HOME RIPSAW_ACTIVE RIPSAW_REQUIRE_PROVENANCE
 export HOME="$tmp/home with spaces" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" TMPDIR="$tmp"
 dest="$HOME/.local/bin/ripsaw"
@@ -124,4 +125,71 @@ reject bash install.sh --uninstall
 rm "$XDG_CONFIG_HOME/ripsaw/autostart"
 bash install.sh --uninstall
 [[ ! -e $dest && $(<"$XDG_CONFIG_HOME/ripsaw/example") == keep ]]
+
+# The updater must wait for queued and detached work even when CPU usage
+# falls to zero. An observer is allowed to stay connected through drain.
+export RIPSAW_HOME="$tmp/private"
+cp "$tmp/older" "$dest"
+reject env RIPSAW_ACTIVE=1 "$dest" update
+reject env provenance=failed "$dest" update
+cmp "$dest" "$tmp/older"
+start_server() {
+  "$dest" serve --idle 45s --disk off --cpus 1 --max 1 --sample 50ms > "$tmp/server.log" 2>&1 &
+  server=$!
+  for ((i=0; i<100; i++)); do [[ ! -S "$RIPSAW_HOME/pool.sock" ]] || return 0; sleep 0.05; done
+  cat "$tmp/server.log" >&2
+  fail "server startup"
+}
+finish_server() {
+  touch "$tmp/release" "$tmp/second"
+  for ((i=0;i<100;i++)); do
+    if "$dest" stop >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$server" 2>/dev/null; then break; fi
+    sleep 0.05
+  done
+  wait "$server" || true
+  cat "$tmp/server.log" >&2
+  rm -rf "$tmp"
+}
+start_server
+trap finish_server EXIT
+"$dest" run -t 30s -- sh -ec 'touch "$1/first"; while [ ! -f "$1/release" ];do sleep 0.05;done' sh "$tmp" &
+job=$!
+for ((i=0;i<100;i++)); do [[ ! -f "$tmp/first" ]] || break; sleep 0.05; done
+[[ -f "$tmp/first" ]]
+receipt=$("$dest" run --detach -t 30s -- sh -ec 'touch "$1/next"; while [ ! -f "$1/second" ]; do sleep 0.05; done; echo once' sh "$tmp")
+"$dest" update | grep 'pending'
+cmp "$dest" "$tmp/$name/ripsaw"
+"$dest" version | grep "PID $server).*switching to $tag"
+[[ ! -e "$tmp/next" ]]
+touch "$tmp/release"
+wait "$job"
+for ((i=0;i<100;i++)); do [[ ! -f "$tmp/next" ]] || break; sleep 0.05; done
+[[ -f "$tmp/next" ]]
+"$dest" version | grep "switching to $tag"
+"$dest" set --sample 80ms >/dev/null
+touch "$tmp/second"
+for ((i=0;i<100;i++)); do
+  if state=$("$dest" status --json 2>/dev/null) && [[ $state == *"\"pool_release\":\"$tag\""* ]]; then break; fi
+  sleep 0.05
+done
+[[ $state == *"\"pool_release\":\"$tag\""* && $state == *'"sample_ms":80'* && $state == *'"max_live":1'* && $state == *'"budget":1'* ]]
+[[ $(<"$receipt/stdout") == once && $(<"$receipt/result.json") == *'"code":0'* ]]
+"$dest" version | grep "PID $server)"
+[[ $state == *'"starts":2'* ]]
+"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' | grep -x 3
+"$dest" update | grep 'current'
+"$dest" stop
+wait "$server"
+[[ ! -e "$RIPSAW_HOME/pool.sock" ]]
+cp "$tmp/older" "$dest"
+start_server
+"$dest" update | grep 'current'
+"$dest" version | grep "PID $server)"
+"$dest" stop
+wait "$server"
+cp "$tmp/older" "$dest"
+"$dest" update | grep 'no running pool'
+[[ ! -e "$RIPSAW_HOME/pool.sock" ]]
+trap 'rm -rf "$tmp"' EXIT
 printf 'Installer checks passed for %s\n' "$name"

@@ -37,7 +37,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          tag=v0.0.0
+          tag=v0.0.1
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
           scripts/package-release.sh "$tag" "$PLATFORM"
           scripts/test-install.sh "dist/ripsaw-$tag-$PLATFORM.tar.gz"

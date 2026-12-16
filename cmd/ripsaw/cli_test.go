@@ -16,6 +16,15 @@ import (
 // Run the actual client and server from the test binary. This also exercises
 // both sides of the socket when these tests are built with the race detector.
 func TestMain(m *testing.M) {
+	// Model two tagged releases of this test binary across an actual exec.
+	if len(os.Args) > 1 && os.Getenv("RIPSAW_TEST_HANDOFF") == "1" {
+		if os.Args[1] == "serve" {
+			releaseTag = "v0.0.0"
+		}
+		if os.Args[1] == "_resume" {
+			releaseTag = "v0.0.1"
+		}
+	}
 	if (len(os.Args) == 1 && os.Getenv("RIPSAW_CLI_TEST") == "1") ||
 		(len(os.Args) > 1 && (!strings.HasPrefix(os.Args[1], "-") || os.Args[1] == "--version")) {
 		os.Exit(cli(os.Args[1:]))

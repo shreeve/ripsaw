@@ -26,7 +26,7 @@ jobs:
       - run: go test -ldflags '-X main.releaseTag=v0.0.0' -run '^TestVersion$' ./cmd/ripsaw
       - name: Test the release archive and both installers
         run: |
-          scripts/package-release.sh v0.0.0
+          scripts/package-release.sh v0.0.1
           scripts/test-install.sh dist/*.tar.gz
         if: github.ref_type != 'tag'
       - name: Exercise delegated cgroup v2 as an unprivileged user

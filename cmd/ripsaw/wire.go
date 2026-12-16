@@ -17,7 +17,10 @@ import (
 // The socket lives in a private directory. Commands, environment, cwd and stdio
 // travel once per batch. The pool never spools the request to disk.
 type request struct {
-	IntervalMS int64 `json:",omitempty"`
+	Release    string `json:",omitempty"`
+	Revision   string `json:",omitempty"`
+	Digest     string `json:",omitempty"`
+	IntervalMS int64  `json:",omitempty"`
 	Changes    changes
 	Op         string
 	ID         int
@@ -36,6 +39,9 @@ type request struct {
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
 
 type reply struct {
+	Retry    bool      `json:"retry,omitempty"`
+	Reload   bool      `json:"reload,omitempty"`
+	Pending  bool      `json:"pending,omitempty"`
 	Detached *receipt  `json:"detached,omitempty"`
 	Notice   string    `json:"notice,omitempty"`
 	More     bool      `json:"more,omitempty"`

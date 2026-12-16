@@ -10,35 +10,76 @@ Give Ripsaw the work. A task borrows one CPU token at launch. As it fans out, it
 
 ## Install or update
 
-On macOS and Linux (Apple Silicon, ARM64 or x86-64), run the same command
-for an initial install or an update. No Go toolchain or sudo required.
+### First install
+
+Run this once on each Mac or Linux host as the user who runs the jobs.
+The installer selects the native ARM64 or x86-64 binary. No Go or sudo required.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+ripsaw version
 ```
 
-The installer puts the latest release in `~/.local/bin/ripsaw`. Add
-`export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed.
-Use `ripsaw version` to compare the **client** and **pool** commits. The
-`Release` line identifies the installed client. A running pool keeps its
-original build and finishes its jobs. The next pool uses the new binary.
+Keep the PATH line in your shell profile if needed. The executable lives at
+`~/.local/bin/ripsaw`.
 
-To switch immediately after work drains, pause new submissions and run
-`ripsaw stop`. It refuses while jobs remain. An ordinary pool restarts on
-the next submission. For the [persistent Linux service](PLATFORMS.md#use-a-persistent-linux-user-service),
-run `systemctl --user start ripsaw.service` after the idle stop. Recheck
-`ripsaw version`. Reapply any settings that only lived in the old pool.
+### Update to the latest release
+
+```sh
+ripsaw update
+```
+
+Run this on each host as the installing user, outside any Ripsaw task.
+Leave `RIPSAW_HOME` unset to reach the shared pool. The command updates
+the executable you invoked to the latest stable release. If the pool is
+busy, the command returns once the
+pool has accepted the update. You can close the terminal. New submissions
+continue normally. The pool switches **at the first idle moment**, even if
+its usual idle timeout is disabled.
+
+A sleeping job still counts. Queued, detached, solo and retrying work must
+finish too. No running pool means the next launch uses the new executable.
+An idle pool switches immediately. The built-in and delegated Linux pools
+keep their socket, PID, job numbering and settings. Observers should
+reconnect to the new stream after the handoff.
+Continuous work can defer a switch indefinitely.
+
+```sh
+ripsaw version
+ripsaw status --json    # when a pool is running
+```
+
+`Client` and `Pool` show the two Git commits. `Release` identifies the installed
+client. While a switch is pending, the Pool line names the target.
+JSON reports `client_release`, `pool_release` and, during a wait,
+`pending_release`. On an idle laptop, `Pool   not running` is normal.
+
+### Upgrade from v0.1.0 or a source build
+
+The command requires a release installation starting at v0.1.1.
+For an older version or a development build, run the first-install command again.
+The installer replaces only the file. An on-demand pool will exit naturally
+and pick up the new binary on its next start.
+
+For a persistent pool, pause submissions, let all jobs finish, then run
+`ripsaw stop`. A busy refusal means wait and retry. After a successful stop,
+start the [Linux user service](PLATFORMS.md#use-a-persistent-linux-user-service)
+with `systemctl --user start ripsaw.service` if you use it. Reapply any
+temporary settings after this one-time manual restart. Check
+`ripsaw version` again. Future releases use `ripsaw update`.
 
 <details>
 <summary>Pin a version, install offline, verify a download or uninstall</summary>
 
 ```sh
 url=https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh
-curl -fsSL "$url" | bash -s -- v0.1.0
+curl -fsSL "$url" | bash -s -- v0.1.1
 ```
 
 Pin the same tag on multiple machines. To roll back, install the previous
-tag and use the same idle handoff. To change the destination, use
+tag and follow the manual idle handoff above. The update command refuses
+downgrades. To change the destination, use
 `curl -fsSL "$url" | BIN="$HOME/bin" bash`.
 
 The [installer](install.sh) checks SHA-256, stages the executable on the
@@ -47,6 +88,7 @@ it into place. With a recent authenticated GitHub CLI it also verifies
 build provenance against this repository, release workflow and tag.
 Verification failure stops the install. Use `RIPSAW_REQUIRE_PROVENANCE=1 bash`
 on the right of the pipe to require that check even when `gh` is missing.
+The same option works with `RIPSAW_REQUIRE_PROVENANCE=1 ripsaw update`.
 
 For an offline install, download the matching archive and checksums from
 [Releases](https://github.com/shreeve/ripsaw/releases). Match `shasum -a 256`
@@ -158,6 +200,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
+| `update` | Install the latest release and switch the local pool once idle. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
@@ -188,7 +231,7 @@ For [release builds](.github/workflows/release.yml), a `vX.Y.Z` tag runs
 the test suite and builds and tests four native archives before publishing
 their checksums and build attestations. A manual workflow run builds
 test archives without publishing. From a clean checkout, run
-`scripts/package-release.sh v0.0.0` and pass the resulting tarball to
+`scripts/package-release.sh v0.0.1` and pass the resulting tarball to
 `scripts/test-install.sh` to exercise upgrades in a temporary home.
 
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [internal/cgroup](internal/cgroup) reads CPU limits and manages delegated Linux workers. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.

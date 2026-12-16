@@ -17,6 +17,7 @@ func TestDelegatedPool(t *testing.T) {
 		t.Fatal("run this test as a delegated user")
 	}
 	dir := private(t)
+	t.Setenv("RIPSAW_TEST_HANDOFF", "1")
 	t.Chdir(dir)
 	srv := command("serve", "--cgroup=required", "--cpu-max=0.5", "--memory-high=67108864", "--sample=40ms")
 	srv.Stderr = os.Stderr
@@ -123,6 +124,14 @@ func TestDelegatedPool(t *testing.T) {
 	}
 	check(t, 124, "run", "-t", "100ms", "--", "sh", "-c", "trap '' TERM; exec sleep 30")
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && v.Balance == 1 })
+	if !requestUpgrade(t).Reload {
+		t.Fatal("delegated idle handoff refused")
+	}
+	upgraded := until(t, func(v snapshot) bool { return v.PoolRelease == "v0.0.1" })
+	if upgraded.PID != initial.PID || upgraded.Accounting != "cgroup-v2" || upgraded.Capacity.Quota != .5 || upgraded.Resources == nil || upgraded.Resources.MemoryHigh == nil || *upgraded.Resources.MemoryHigh != 67108864 {
+		t.Fatalf("lost delegated settings after update: %+v", upgraded)
+	}
+	check(t, 0, "run", "--memory-max", "32M", "--", "true")
 	check(t, 0, "stop")
 	if err := srv.Wait(); err != nil {
 		t.Fatal(err)

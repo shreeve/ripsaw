@@ -25,6 +25,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
+  ripsaw update
   ripsaw cancel ID
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
@@ -62,6 +63,23 @@ func cli(args []string) int {
 	f := flag.NewFlagSet(r.Op, flag.ContinueOnError)
 	var asJSON bool
 	switch r.Op {
+	case "update":
+		f.Usage = func() { fmt.Fprintln(f.Output(), "usage: ripsaw update") }
+		if code := parse(f, args[1:]); code >= 0 {
+			return code
+		}
+		if f.NArg() != 0 {
+			return fail(2, "usage: ripsaw update")
+		}
+		if err := update(); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "_resume":
+		if err := resumePool(args[1:]); err != nil {
+			return fail(1, err)
+		}
+		return 0
 	case "watch":
 		return watchCLI(f, args[1:])
 	case "_exec-on":
@@ -196,8 +214,25 @@ func cli(args []string) int {
 		}
 		return fail(1, err)
 	}
+	code := call(c, r, asJSON)
+	c.Close()
+	if code != retryHandoff {
+		return code
+	}
+	// Only an explicit refusal before admission is safe to replay. In
+	// particular, a broken connection may mean a detached job already ran.
+	if !auto {
+		return fail(1, "pool updated, retry the command")
+	}
+	c, err = connect(path, true)
+	if err != nil {
+		return fail(1, err)
+	}
 	defer c.Close()
-	return call(c, r, asJSON)
+	if code = call(c, r, asJSON); code == retryHandoff {
+		return fail(1, "pool updating, retry the command")
+	}
+	return code
 }
 
 func validate(r request) error {
@@ -230,6 +265,8 @@ func projectName(dir string) string {
 	return filepath.Base(dir)
 }
 
+const retryHandoff = -2
+
 func call(c *net.UnixConn, r request, asJSON bool) int {
 	start := time.Now()
 	version := r.Op == "version"
@@ -240,10 +277,13 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		return fail(1, err)
 	}
 	dec := json.NewDecoder(c)
-	for {
+	for first := true; ; first = false {
 		var msg reply
 		if err := dec.Decode(&msg); err != nil {
 			return fail(1, fmt.Errorf("lost pool: %w", err))
+		}
+		if first && msg.Retry {
+			return retryHandoff
 		}
 		if msg.Notice != "" {
 			if r.Progress {

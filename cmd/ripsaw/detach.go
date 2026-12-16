@@ -38,6 +38,7 @@ func (s *server) detached(c *client, enc *json.Encoder) {
 		return
 	}
 	if !s.post(c) {
+		s.refuseDuringHandoff(c.conn, enc)
 		return
 	}
 	// Either the request was refused, or there are precisely two replies:

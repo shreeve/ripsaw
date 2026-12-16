@@ -81,6 +81,11 @@ main() {
     *) tag=$1 ;;
   esac
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$usage"
+  # The embedded updater already knows the running CLI's release tag.
+  if [[ ${RIPSAW_UPDATE_CURRENT:-} == "$tag" ]]; then
+    printf 'Current %s\n' "$tag"
+    return
+  fi
   name="ripsaw-$tag-$(platform)"
   base="https://github.com/$repo/releases/download/$tag"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ripsaw.XXXXXXXX")

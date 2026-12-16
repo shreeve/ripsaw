@@ -23,6 +23,8 @@ import (
 )
 
 type config struct {
+	priorJobs     int
+	priorStarts   uint64
 	budget, limit int
 	period, idle  time.Duration
 	trace         bool
@@ -32,23 +34,27 @@ type config struct {
 }
 
 type server struct {
-	watch       watchHub
-	pool        *pool.Pool
-	jobs        map[*pool.Job]*batch
-	procs       map[*pool.Task]*process
-	events      chan any
-	closed      chan struct{}
-	cfg         config
-	groups      *cgroup.Manager
-	capacity    cgroup.Capacity
-	lastLimits  time.Time
-	disk        diskMonitor
-	scanErr     error
-	host        *meter.Host
-	coreClasses []meter.CoreClass
-	memory      pressure.Reading
-	memorySince time.Time
-	starts      uint64
+	executable    string
+	upgrade       handoff
+	reloading     bool
+	upgradeClient *client
+	watch         watchHub
+	pool          *pool.Pool
+	jobs          map[*pool.Job]*batch
+	procs         map[*pool.Task]*process
+	events        chan any
+	closed        chan struct{}
+	cfg           config
+	groups        *cgroup.Manager
+	capacity      cgroup.Capacity
+	lastLimits    time.Time
+	disk          diskMonitor
+	scanErr       error
+	host          *meter.Host
+	coreClasses   []meter.CoreClass
+	memory        pressure.Reading
+	memorySince   time.Time
+	starts        uint64
 }
 type batch struct {
 	submittedMS  int64
@@ -128,6 +134,12 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		s.watchConn(conn, c.IntervalMS)
 		return
 	}
+	if c.Op == "upgrade-v1" && c.Release != releaseTag {
+		if hash, err := binaryHash(s.executable); err != nil || hash != c.Digest {
+			enc.Encode(reply{Code: 1, Error: "pool executable does not match the installed update"})
+			return
+		}
+	}
 	// Controller availability is fixed at startup. Refuse before a detached
 	// request creates any output files, and before the job enters the queue.
 	if c.Op == "run" && c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
@@ -142,6 +154,7 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		return
 	}
 	if !s.post(c) {
+		s.refuseDuringHandoff(conn, enc)
 		return
 	}
 	go func() {
@@ -180,8 +193,16 @@ func serveWithMeters(path string, cfg config, readPressure func() pressure.Readi
 	if err != nil {
 		return err
 	}
+	return serveListener(l, lock, cfg, readPressure, readDisk)
+}
+
+func serveListener(l *net.UnixListener, lock *os.File, cfg config, readPressure func() pressure.Reading, readDisk diskReader) error {
 	defer lock.Close()
+	var err error
 	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
+	s.executable, _ = executablePath()
+	s.starts = cfg.priorStarts
+	s.pool.ResumeAfter(cfg.priorJobs)
 	s.disk.read = readDisk
 	s.groups, err = cgroup.Discover().Open(cfg.groups)
 	if err != nil {
@@ -205,10 +226,48 @@ func serveWithMeters(path string, cfg config, readPressure func() pressure.Readi
 		}
 	}()
 	err = s.loop(readPressure)
-	close(s.closed)
+	var socket *os.File
+	if s.reloading {
+		socket, err = l.File()
+		if err == nil {
+			defer socket.Close()
+			l.SetUnlinkOnClose(false)
+		}
+	}
 	l.Close()
+	close(s.closed)
+	if c := s.upgradeClient; c != nil {
+		// Only acknowledge after the old accept loop has stopped. The
+		// client's verification request now queues on the inherited socket.
+		if socket == nil {
+			c.finish(reply{Code: 1, Error: "could not retain the pool socket"})
+		} else {
+			c.finish(reply{Reload: true})
+		}
+	}
 	wg.Wait()
-	return errors.Join(err, s.groups.Close())
+	err = errors.Join(err, s.groups.Close())
+	if socket != nil {
+		if err == nil {
+			err = s.replaceProcess(socket, lock)
+		}
+		// A replaced file or an exec error must not strand the backlog.
+		// The old image is still resident. Reopen it with the same settings.
+		syscall.CloseOnExec(int(socket.Fd()))
+		syscall.CloseOnExec(int(lock.Fd()))
+		fmt.Fprintln(os.Stderr, "ripsaw: keeping previous pool after failed update:", err)
+		raw, openErr := net.FileListener(socket)
+		if openErr != nil {
+			os.Remove(l.Addr().String())
+			return errors.Join(err, openErr)
+		}
+		socket.Close()
+		next := raw.(*net.UnixListener)
+		next.SetUnlinkOnClose(true)
+		s.cfg.priorJobs, s.cfg.priorStarts = s.pool.JobSequence(), s.starts
+		return serveListener(next, lock, s.cfg, readPressure, readDisk)
+	}
+	return err
 }
 
 func (s *server) loop(readPressure func() pressure.Reading) error {
@@ -303,6 +362,10 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 				s.stopTask(v.task, 124, v.hard)
 			}
 		}
+		if !stopping && s.upgrade.Release != "" && len(s.jobs) == 0 {
+			s.reloading = true
+			return nil
+		}
 		if stopping {
 			for j := range s.jobs {
 				s.cancel(j)
@@ -331,6 +394,13 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 
 func (s *server) request(c *client) (stop bool) {
 	switch c.Op {
+	case "upgrade-v1":
+		result := s.scheduleUpgrade(c.request)
+		if result.Reload {
+			s.upgradeClient = c
+		} else {
+			c.finish(result)
+		}
 	case "run":
 		dequeued := time.Now()
 		j := s.pool.Add(c.Spec)

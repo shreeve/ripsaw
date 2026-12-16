@@ -51,12 +51,13 @@ type taskView struct {
 	members   []int
 }
 type snapshot struct {
-	NowMS         int64   `json:"now_ms,omitempty"`
-	Starts        *uint64 `json:"starts,omitempty"` // absent from older pools, zero in a fresh pool
-	PoolVersion   string  `json:"pool_version,omitempty"`
-	ClientVersion string  `json:"client_version,omitempty"`
-	PoolRelease   string  `json:"pool_release,omitempty"`
-	ClientRelease string  `json:"client_release,omitempty"`
+	NowMS          int64   `json:"now_ms,omitempty"`
+	Starts         *uint64 `json:"starts,omitempty"` // absent from older pools, zero in a fresh pool
+	PoolVersion    string  `json:"pool_version,omitempty"`
+	ClientVersion  string  `json:"client_version,omitempty"`
+	PoolRelease    string  `json:"pool_release,omitempty"`
+	PendingRelease string  `json:"pending_release,omitempty"`
+	ClientRelease  string  `json:"client_release,omitempty"`
 
 	Solo        *soloView         `json:"solo,omitempty"`
 	PID         int               `json:"pid"`
@@ -124,7 +125,8 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(), PoolRelease: releaseTag,
-		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		PendingRelease: s.upgrade.Release,
+		Solo:           s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
@@ -223,6 +225,9 @@ func (v *snapshot) write(w io.Writer) {
 		if r.MemoryHigh != nil {
 			fmt.Fprintf(w, "Pool memory.high %d bytes   •   %d high events\n", *r.MemoryHigh, r.MemoryEvents["high"])
 		}
+	}
+	if v.PendingRelease != "" {
+		fmt.Fprintln(w, "Update pending • switching to", v.PendingRelease, "when idle")
 	}
 	if v.Solo != nil {
 		fmt.Fprintln(w, v.Solo.message())
