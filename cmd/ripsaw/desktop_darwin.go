@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -55,16 +56,7 @@ func inspectApp(path string) (appInfo, error) {
 	if !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || st.Mode().Perm()&0022 != 0 {
 		return app, fmt.Errorf("expected a protected application owned by this user at %s", path)
 	}
-	// The release bundle contains no frameworks, links or special files.
-	if err := filepath.WalkDir(path, func(p string, item os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !item.IsDir() && !item.Type().IsRegular() {
-			return fmt.Errorf("unexpected file in Ripsaw.app: %s", p)
-		}
-		return nil
-	}); err != nil {
+	if err := bundleFiles(path); err != nil {
 		return app, err
 	}
 	raw, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", filepath.Join(path, "Contents", "Info.plist")).Output()
@@ -75,6 +67,44 @@ func inspectApp(path string) (appInfo, error) {
 		return app, fmt.Errorf("Ripsaw.app signature verification failed: %w (%s)", err, out)
 	}
 	return app, nil
+}
+
+// bundleFiles accepts regular files only, except the relative links inside
+// an embedded framework (Sparkle's Versions/Current and its aliases).
+func bundleFiles(path string) error {
+	frameworks := filepath.Join(path, "Contents", "Frameworks")
+	return filepath.WalkDir(path, func(p string, item os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if item.IsDir() || item.Type().IsRegular() || frameworkLink(frameworks, p, item) {
+			return nil
+		}
+		return fmt.Errorf("unexpected file in Ripsaw.app: %s", p)
+	})
+}
+
+// frameworkLink accepts a relative symlink in Contents/Frameworks/X.framework
+// that resolves inside that same framework.
+func frameworkLink(frameworks, p string, item os.DirEntry) bool {
+	if item.Type()&os.ModeSymlink == 0 {
+		return false
+	}
+	rel, err := filepath.Rel(frameworks, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	top := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+	if !strings.HasSuffix(top, ".framework") {
+		return false
+	}
+	target, err := os.Readlink(p)
+	if err != nil || target == "" || filepath.IsAbs(target) {
+		return false
+	}
+	root := filepath.Join(frameworks, top)
+	inside, err := filepath.Rel(root, filepath.Join(filepath.Dir(p), target))
+	return err == nil && inside != "." && !strings.HasPrefix(inside, "..")
 }
 
 // Publish the whole bundle in one operation. An open viewer can keep

@@ -91,3 +91,38 @@ func TestDesktopBundle(t *testing.T) {
 		t.Fatal("replaced unrelated directory")
 	}
 }
+
+// Sparkle.framework carries relative links; they pass only inside their framework.
+func TestDesktopBundleFrameworkLinks(t *testing.T) {
+	app := testBundle(t, "0.2.6", "a")
+	fw := filepath.Join(app, "Contents", "Frameworks", "Sparkle.framework")
+	if err := os.MkdirAll(filepath.Join(fw, "Versions", "B"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fw, "Versions", "B", "Sparkle"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"Versions/Current": "B", "Sparkle": "Versions/Current/Sparkle"} {
+		if err := os.Symlink(target, filepath.Join(fw, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bundleFiles(app); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct{ at, target string }{
+		{"Contents/Frameworks/Sparkle.framework/Escape", "../../../MacOS/Ripsaw"},
+		{"Contents/Frameworks/Sparkle.framework/Absolute", "/usr/bin/true"},
+		{"Contents/Frameworks/Loose", "Sparkle.framework/Sparkle"},
+		{"Contents/MacOS/Link", "Ripsaw"},
+	} {
+		at := filepath.Join(app, bad.at)
+		if err := os.Symlink(bad.target, at); err != nil {
+			t.Fatal(err)
+		}
+		if bundleFiles(app) == nil {
+			t.Fatalf("accepted %s -> %s", bad.at, bad.target)
+		}
+		os.Remove(at)
+	}
+}
