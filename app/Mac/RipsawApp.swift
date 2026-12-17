@@ -317,10 +317,9 @@ struct Dashboard: View {
                 Button(m.endpoint.name) { m.sheet = .settings }.foregroundStyle(Ink.main).bold()
             }
             if let name = m.connecting { Text("Connecting to " + name + "…") }
-            else if let p = m.current?.pool {
+            else if locked, let p = m.current?.pool {
                 Divider().frame(height:16)
-                if locked { Text("\(p.live) live · \(p.queued) queued") }
-                else { Button("\(p.budget) CPU budget") { m.sheet = .help } }
+                Text("\(p.live) live · \(p.queued) queued")
             }
             Spacer()
             if m.session.oneShot && !m.paused { Button("Snapshot · Refresh") { m.start() } }

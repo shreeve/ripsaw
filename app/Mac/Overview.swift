@@ -358,7 +358,8 @@ struct Machine: View {
             title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
             Spacer(minLength:8)
             let spare = r.pool.balance
-            Text(available(spare))
+            let cpus = r.system.host?.cpus ?? r.pool.budget
+            Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) available")
                 .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
                 .foregroundStyle(spare >= 1 ? Ink.good : spare >= 0 ? Ink.warn : Ink.bad)
                 .accessibilityLabel("\(balance(spare)) CPUs available")
