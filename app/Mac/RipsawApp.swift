@@ -109,12 +109,18 @@ func elapsed(_ seconds: Int) -> String {
     let n = max(0,seconds)
     return String(format:"%02d:%02d",n/60,n%60)
 }
+/// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
+/// A value that would round to 1000 moves to the next unit instead.
 func bytes(_ v: Double?) -> String {
     guard let v else { return "—" }
-    if v >= 10e6 { return String(format:"%.0f MB/s", v/1e6) }
-    if v >= 1e6 { return String(format:"%.1f MB/s", v/1e6) }
-    if v >= 1e3 { return String(format:"%.0f KB/s", v/1e3) }
-    return String(format:"%.0f B/s", v)
+    if v < 999.5 { return String(format:"%.0f B/s", max(0,v)) }
+    var n = v
+    for unit in ["KB","MB","GB","TB"] {
+        n /= 1000
+        if n < 9.95 { return String(format:"%.1f %@/s", n, unit) }
+        if n < 999.5 || unit == "TB" { return String(format:"%.0f %@/s", n, unit) }
+    }
+    return "—"
 }
 
 struct Mark: View {
