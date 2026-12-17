@@ -225,6 +225,13 @@ struct Group: Codable, Identifiable {
         return ([c.finished] + failed + [c.rest]).filter { !$0.isEmpty }.joined(separator:" · ")
     }
 
+    /// The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks. With
+    /// fewer than two running it would only repeat the total, so it's omitted.
+    func each(_ cpus: Double?) -> String? {
+        guard live >= 2, let cpus else { return nil }
+        return String(format:"%.1f each",cpus/Double(live))
+    }
+
     var reason: String {
         if holds.count > 1 { return "\(holds.count) reasons" }
         return holds.keys.first ?? ""

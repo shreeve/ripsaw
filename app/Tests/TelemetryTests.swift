@@ -958,3 +958,17 @@ extension TelemetryTests {
         XCTAssertNotEqual(h.steadyCPUs(g),at3000)
     }
 }
+
+extension TelemetryTests {
+    func testEachShowsOnlyWithTwoOrMoreRunning() {
+        var g = Group(label:"one",jobs:1,live:0,cpus:0)
+        XCTAssertNil(g.each(0))
+        g.live = 1
+        XCTAssertNil(g.each(0.9))
+        g.live = 2
+        XCTAssertEqual(g.each(1.5),"0.8 each")
+        g.live = 30
+        XCTAssertEqual(g.each(10),"0.3 each")
+        XCTAssertNil(g.each(nil))
+    }
+}

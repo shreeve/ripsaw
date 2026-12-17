@@ -255,6 +255,9 @@ private struct WorkloadRow: View {
                         if let p = group.progress, p.failed > 0, p.total > 1 {
                             Text("· \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
                         }
+                        if let p = group.progress, p.withdrawn > 0 {
+                            Text("· \(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn)
+                        }
                         if !c.rest.isEmpty { Text("· " + c.rest).fontWeight(.semibold).layoutPriority(1) }
                     } else {
                         Text(group.taskSummary).fontWeight(.semibold).layoutPriority(1)
@@ -275,14 +278,7 @@ private struct WorkloadRow: View {
                     // The feed has no per-job CPU; the label row above carries it.
                     let cpus = history.steadyCPUs(group)
                     if !member { Text(decimal(cpus) + " CPUs").fontWeight(.semibold) }
-                    // The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks.
-                    if group.live > 0, let cpus {
-                        Text(decimal(cpus/Double(group.live)) + " each").foregroundStyle(Ink.muted)
-                    }
-                    if let p = group.progress {
-                        if p.failed > 0 { Text("\(p.failed.formatted()) failed").foregroundStyle(Ink.bad) }
-                        else if p.withdrawn > 0 { Text("\(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn) }
-                    }
+                    if let each = group.each(cpus) { Text(each).foregroundStyle(Ink.muted) }
                 }.frame(width:110,alignment:.trailing)
             } else {
                 Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:110,alignment:.trailing)
