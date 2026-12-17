@@ -1,41 +1,19 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/shreeve/ripsaw/internal/cpuset"
 )
 
-// The client resolves names once, then submits an ordinary foreground
-// command. Even an older pool runs the placement step inside the attempt.
-func place(r *request, target string) error {
-	cpus := target
-	if target[0] < '0' || target[0] > '9' {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		path := filepath.Join(base, "ripsaw", "cpus.json")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("resolve --on %q: %w", target, err)
-		}
-		var groups map[string]string
-		if err := json.Unmarshal(data, &groups); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		cpus = groups[target]
-		if cpus == "" {
-			return fmt.Errorf("unknown CPU group %q in %s", target, path)
-		}
-	}
+// Placement runs inside the attempt, so even an older pool applies it.
+func place(r *request, cpus string) error {
 	if _, err := parseMask(cpus); err != nil {
 		return err
 	}
@@ -53,28 +31,38 @@ func place(r *request, target string) error {
 type cpuMask [8192 / strconv.IntSize]uintptr
 
 func parseMask(list string) (cpuMask, error) {
-	var mask cpuMask
-	prev := -1
-	for _, part := range strings.Split(list, ",") {
-		first, last, pair := strings.Cut(part, "-")
-		if !pair {
-			last = first
-		}
-		lo, e1 := strconv.ParseUint(first, 10, 13)
-		hi, e2 := strconv.ParseUint(last, 10, 13)
-		if e1 != nil || e2 != nil || int(lo) <= prev || hi < lo {
-			return cpuMask{}, fmt.Errorf("invalid CPU list %q, use increasing disjoint ranges such as 0-2,6", list)
-		}
-		for i := lo; i <= hi; i++ {
-			mask[i/strconv.IntSize] |= 1 << (i % strconv.IntSize)
-		}
-		prev = int(hi)
+	set, err := cpuset.Parse(list)
+	if err != nil {
+		return cpuMask{}, err
 	}
-	return mask, nil
+	return maskOf(set), nil
 }
 
-func affinity(op uintptr, mask *cpuMask) error {
-	_, _, err := syscall.RawSyscall(op, 0, unsafe.Sizeof(*mask), uintptr(unsafe.Pointer(mask)))
+func maskOf(set cpuset.Set) (mask cpuMask) {
+	for _, cpu := range set {
+		mask[cpu/strconv.IntSize] |= 1 << (cpu % strconv.IntSize)
+	}
+	return mask
+}
+
+func setOf(mask cpuMask) cpuset.Set {
+	var set cpuset.Set
+	for i, word := range mask {
+		for bit := 0; word != 0; bit++ {
+			if word&1 != 0 {
+				set = append(set, i*strconv.IntSize+bit)
+			}
+			word >>= 1
+		}
+	}
+	return set
+}
+
+func affinity(op uintptr, mask *cpuMask) error { return threadAffinity(op, 0, mask) }
+
+// threadAffinity reads or sets one thread's mask. Zero means the caller.
+func threadAffinity(op uintptr, tid int, mask *cpuMask) error {
+	_, _, err := syscall.RawSyscall(op, uintptr(tid), unsafe.Sizeof(*mask), uintptr(unsafe.Pointer(mask)))
 	if err != 0 {
 		return err
 	}
@@ -83,8 +71,9 @@ func affinity(op uintptr, mask *cpuMask) error {
 
 // Only the new process changes affinity. Pin the goroutine to its thread
 // through exec. Check both the inherited set and what the kernel granted:
-// Linux may silently narrow a mask to a subset of available CPUs.
-func execOn(cpus, path string, args []string) error {
+// Linux may silently narrow a mask to a subset of available CPUs. A task
+// the pool keeps off a solo's reserved CPUs is not told about it.
+func execOn(cpus, path string, args []string, export bool) error {
 	want, err := parseMask(cpus)
 	if err != nil {
 		return err
@@ -107,6 +96,9 @@ func execOn(cpus, path string, args []string) error {
 	}
 	if got != want {
 		return errors.New("kernel could not apply the full CPU list")
+	}
+	if !export {
+		return syscall.Exec(path, args, os.Environ())
 	}
 	if err := os.Setenv("RIPSAW_CPUS", cpus); err != nil {
 		return err

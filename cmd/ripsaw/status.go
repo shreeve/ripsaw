@@ -26,12 +26,14 @@ type jobView struct {
 	Running     int    `json:"running"`
 	Done        int    `json:"done"`
 	Failed      int    `json:"failed"`
+	Cancelled   int    `json:"cancelled,omitempty"` // inputs that will never start
 	Held        string `json:"held,omitempty"`
 	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
+	After       []int  `json:"after,omitempty"` // prerequisites still outstanding
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
@@ -100,6 +102,7 @@ type snapshot struct {
 	PoolRelease    string  `json:"pool_release,omitempty"`
 	PendingRelease string  `json:"pending_release,omitempty"`
 	Draining       bool    `json:"update_draining,omitempty"`
+	UpdateError    string  `json:"update_error,omitempty"` // why the last handover was rolled back
 	ClientRelease  string  `json:"client_release,omitempty"`
 
 	Solo        *soloView         `json:"solo,omitempty"`
@@ -123,8 +126,10 @@ type snapshot struct {
 	Disk        *diskView         `json:"disk,omitempty"`
 	MemoryAge   int64             `json:"memory_state_ms"`
 	Warning     string            `json:"warning,omitempty"`
-	Jobs        []jobView         `json:"jobs"`
-	Tasks       []taskView        `json:"tasks"`
+	Lingering   int               `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
+
+	Jobs  []jobView  `json:"jobs"`
+	Tasks []taskView `json:"tasks"`
 
 	cpuView
 }
@@ -155,7 +160,7 @@ func (s *server) cpuView() cpuView {
 
 func view(j *pool.Job) jobView {
 	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
-		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Held: j.Blocked()}
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked()}
 }
 
 func durationText(d time.Duration) string {
@@ -194,8 +199,8 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(), PoolRelease: releaseTag,
-		PendingRelease: s.upgrade.Release,
-		Solo:           s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		PendingRelease: s.upgrade.Release, UpdateError: s.updateError,
+		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), cpuView: s.cpuView(), Limit: p.MaxLive,
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
@@ -212,6 +217,7 @@ func (s *server) status() *snapshot {
 		var share *shareView
 		row.Held, share = turns.hold(j, row.Held)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)
 		row.jobDetail = s.jobDetail(j, commandBytes)
 		row.Share = share
@@ -247,6 +253,12 @@ func (s *server) status() *snapshot {
 		if fallback > 0 {
 			v.Warning += fmt.Sprintf(", one-token fallback active for %d", fallback)
 		}
+	}
+	if v.Lingering = s.groups.Lingering(); v.Lingering > 0 {
+		if v.Warning != "" {
+			v.Warning += ". "
+		}
+		v.Warning += fmt.Sprintf("%d attempt group(s) still hold processes after their tasks ended, likely in uninterruptible I/O", v.Lingering)
 	}
 	sort.Slice(v.Tasks, func(i, j int) bool { return v.Tasks[i].PID < v.Tasks[j].PID })
 	return v
@@ -305,6 +317,9 @@ func (v *snapshot) write(w io.Writer) {
 		fmt.Fprintln(w, "Updating to", v.PendingRelease, "• new submissions waiting outside the pool while accepted jobs finish")
 	} else if v.PendingRelease != "" {
 		fmt.Fprintln(w, "Update pending • switching to", v.PendingRelease, "when idle")
+	}
+	if v.UpdateError != "" {
+		fmt.Fprintln(w, "Last update rolled back •", v.UpdateError)
 	}
 	if v.Solo != nil {
 		fmt.Fprintln(w, v.Solo.message())

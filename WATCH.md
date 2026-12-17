@@ -72,8 +72,17 @@ a solo release from a gap or disconnect.
   `why`, and `state`. `waiting` yields `ordinary_turns` starts, `draining`
   reports the number of other live commands under `draining`, `active`
   restricts launches to this job and `ending` keeps the restriction until
-  cleanup finishes. While draining, `oldest_start_ms` and `oldest_job` name
-  the oldest other live task. The same shape appears in `solo` events.
+  cleanup finishes. While draining, `oldest_start_ms`, `oldest_job`,
+  `oldest_label` and `oldest_timeout_ms` name the oldest task the solo waits
+  for. `wait_up_to_ms` bounds the wait from those tasks' `-t` limits and is
+  absent when `no_limit_tasks` have none. `wait` is the same one-line summary
+  the submitter saw. With the `solo_cpus` capability, a partitioned solo adds
+  `cpus` (reserved), `others_cpus`, `others_budget` and `moved_tasks`, and
+  `draining` counts only tasks that cannot leave the reserved CPUs. A solo
+  given `--on` that still has the whole pool gives `requested_cpus` and
+  `host_wide` (why). The same shape appears in `solo` events.
+- With the `after` capability, a hold can read `after job N`: the job waits
+  for job N to exit. Status lists the outstanding IDs in `jobs[].after`.
 - `host` can be null before the first reading. `memory`, `memory_pressure` and
   `disk` have the same meaning as in status. Disk reports at most eight
   contributors and gives `omitted_contributors` if more matched.

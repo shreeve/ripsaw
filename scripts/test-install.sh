@@ -129,8 +129,8 @@ rm "$XDG_CONFIG_HOME/ripsaw/autostart"
 bash install.sh --uninstall
 [[ ! -e $dest && $(<"$XDG_CONFIG_HOME/ripsaw/example") == keep ]]
 
-# The updater must wait for queued and detached work even when CPU usage
-# falls to zero. An observer is allowed to stay connected through drain.
+# A busy pool hands over to the new image at once. Running, queued and
+# detached work, settings and job numbering carry over in the same process.
 export RIPSAW_HOME="$tmp/private"
 cp "$tmp/older" "$dest"
 reject env RIPSAW_ACTIVE=1 "$dest" update
@@ -162,54 +162,24 @@ job=$!
 for ((i=0;i<100;i++)); do [[ ! -f "$tmp/first" ]] || break; sleep 0.05; done
 [[ -f "$tmp/first" ]]
 receipt=$("$dest" run --detach -t 30s -- sh -ec 'touch "$1/next"; while [ ! -f "$1/second" ]; do sleep 0.05; done; echo once' sh "$tmp")
-"$dest" update | grep 'pending'
+"$dest" set --sample 80ms >/dev/null
+reject "$dest" update --drain=-1s
+"$dest" update | grep 'current'
 cmp "$dest" "$tmp/$name/ripsaw"
-"$dest" version | grep "PID $server).*switching to $tag"
+"$dest" version | grep "PID $server)"
+state=$("$dest" status --json)
+[[ $state == *"\"pool_release\":\"$tag\""* && $state == *'"sample_ms":80'* && $state == *'"max_live":1'* && $state == *'"budget":1'* ]]
+# The detached job is still queued behind the attached one (--max 1).
 [[ ! -e "$tmp/next" ]]
 touch "$tmp/release"
 wait "$job"
 for ((i=0;i<100;i++)); do [[ ! -f "$tmp/next" ]] || break; sleep 0.05; done
 [[ -f "$tmp/next" ]]
-"$dest" version | grep "switching to $tag"
-"$dest" set --sample 80ms >/dev/null
-# An operator can give a pending update a bounded window, even with
-# detached work running. Killing only the private updater releases its lock.
-wait_drain() {
-  for ((i=0;i<100;i++)); do
-    if "$dest" status --json | grep -q '"update_draining":true'; then return 0; fi
-    sleep 0.05
-  done
-  fail "drain never active"
-}
-reject "$dest" update --drain=-1s
-"$dest" update --drain 15s &
-drainer=$!
-wait_drain
-kill -TERM "$drainer"
-wait "$drainer" || true
-"$dest" version | grep "switching to $tag"
-"$dest" update --drain 15s &
-drainer=$!
-wait_drain
-"$dest" version | grep "draining for $tag"
-"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' > "$tmp/late.id" 2>"$tmp/late.notice" &
-late=$!
-for ((i=0;i<100;i++)); do [[ ! -s "$tmp/late.notice" ]] || break; sleep 0.05; done
-grep -q 'before submitting' "$tmp/late.notice"
-[[ ! -s "$tmp/late.id" ]]
 touch "$tmp/second"
-wait "$drainer"
-wait "$late"
-[[ $(<"$tmp/late.id") == 3 ]]
-for ((i=0;i<100;i++)); do
-  if state=$("$dest" status --json 2>/dev/null) && [[ $state == *"\"pool_release\":\"$tag\""* ]]; then break; fi
-  sleep 0.05
-done
-[[ $state == *"\"pool_release\":\"$tag\""* && $state == *'"sample_ms":80'* && $state == *'"max_live":1'* && $state == *'"budget":1'* ]]
+for ((i=0;i<200;i++)); do [[ ! -f "$receipt/result.json" ]] || break; sleep 0.05; done
 [[ $(<"$receipt/stdout") == once && $(<"$receipt/result.json") == *'"code":0'* ]]
 "$dest" version | grep "PID $server)"
-[[ $state == *'"starts":3'* ]]
-"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' | grep -x 4
+"$dest" run -- sh -ec 'echo "$RIPSAW_JOB"' | grep -x 3
 "$dest" update | grep 'current'
 "$dest" stop
 wait "$server"

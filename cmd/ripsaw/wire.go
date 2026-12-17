@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,24 +32,37 @@ type request struct {
 	MemoryMax  int64  `json:",omitempty"`
 	Why        string `json:",omitempty"`
 	Affinity   string `json:",omitempty"` // requested CPU list for status, applied by the worker
+	Reserve    string `json:",omitempty"` // CPUs a solo reserves, where the pool can pin others away
 	Detach     bool   `json:",omitempty"`
 	Progress   bool
 	Notices    bool // understands intermediate notices without progress updates
+	Receipt    bool `json:",omitempty"` // wants its job ID before the result
 }
 
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
 
 type reply struct {
-	Retry    bool      `json:"retry,omitempty"`
-	Reload   bool      `json:"reload,omitempty"`
-	Pending  bool      `json:"pending,omitempty"`
-	Detached *receipt  `json:"detached,omitempty"`
-	Notice   string    `json:"notice,omitempty"`
-	More     bool      `json:"more,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Code     int       `json:"code,omitempty"`
-	Status   *snapshot `json:"status,omitempty"`
-	Update   *jobView  `json:"progress,omitempty"`
+	Retry    bool     `json:"retry,omitempty"`
+	Reload   bool     `json:"reload,omitempty"`
+	Pending  bool     `json:"pending,omitempty"`
+	Detached *receipt `json:"detached,omitempty"`
+	Notice   string   `json:"notice,omitempty"`
+	More     bool     `json:"more,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Code     int      `json:"code,omitempty"`
+	// An attached job that ends before every task started names itself
+	// and the count. Older clients ignore both.
+	Job       int       `json:"job,omitempty"`
+	Unstarted int       `json:"unstarted,omitempty"`
+	Accepted  int       `json:"accepted,omitempty"` // job ID, sent first to a client that asked for it
+	Status    *snapshot `json:"status,omitempty"`
+	Update    *jobView  `json:"progress,omitempty"`
+	// Prerequisites of a final reply as they finished, for result.json.
+	After []afterResult `json:"after,omitempty"`
+	// A final reply's limits as they ended, and inputs that never started.
+	Max       int `json:"max,omitempty"`
+	MaxLabel  int `json:"max_label,omitempty"`
+	Cancelled int `json:"cancelled,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }
@@ -134,16 +148,26 @@ func send(c *net.UnixConn, r request) error {
 	if r.Op == "set" && r.Changes.Disk != nil {
 		r.Op = "set-disk"
 	}
+	if r.Op == "set" && (r.Changes.JobMax != nil || r.Changes.LabelMax != nil) {
+		r.Op = "set-job"
+	}
 	var rights []byte
 	if r.Op == "run" && r.Detach {
 		// The caller may go away. The pool supplies its own stdio.
 		r.Op = "detach"
+		if len(r.Spec.After) > 0 {
+			r.Op = "detach-after"
+		}
 	} else if r.Op == "run" {
 		rights = syscall.UnixRights(0, 1, 2)
-		r.Notices = true
+		r.Notices, r.Receipt = true, true
 		// Older pools must reject this request, never silently run a
 		// timing-sensitive command with other jobs.
-		if r.Why != "" {
+		// A pool that ignores unknown JSON fields must never start a job
+		// before its prerequisites. The new pool reads every field.
+		if len(r.Spec.After) > 0 {
+			r.Op = "after"
+		} else if r.Why != "" {
 			r.Op = "solo-reason"
 		} else if r.limited() {
 			// A pool that ignores unknown JSON fields must never run an
@@ -165,7 +189,26 @@ type client struct {
 	files              []*os.File
 	outputDir          string
 	out                chan reply
-	accepted, received time.Time // server-local trace only
+	broken             atomic.Bool // a write failed, so the stream may hold a partial message
+	accepted, received time.Time   // server-local trace only
+}
+
+// peer names the process that sent a request, for the pool's log and the
+// cancelled job's client. Empty if the kernel cannot say.
+func (c *client) peer() string {
+	if c.conn == nil {
+		return ""
+	}
+	raw, err := c.conn.SyscallConn()
+	if err != nil {
+		return ""
+	}
+	pid := 0
+	raw.Control(func(fd uintptr) { pid, err = peerPID(int(fd)) })
+	if err != nil || pid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" from pid %d", pid)
 }
 
 func (c *client) closeFiles() {
@@ -207,11 +250,11 @@ func (c *client) receive() error {
 	if c.Op == "set-disk" {
 		c.Op = "set"
 	}
-	c.Detach = c.Op == "detach"
+	c.Detach = c.Op == "detach" || c.Op == "detach-after"
 	if c.Op == "solo" || c.Op == "solo-reason" {
 		c.Op, c.Spec.Solo = "run", true
 	}
-	if c.Op == "limited" || c.Detach {
+	if c.Op == "limited" || c.Op == "after" || c.Detach {
 		c.Op = "run"
 	}
 	if c.Op == "run" {

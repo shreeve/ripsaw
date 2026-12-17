@@ -59,7 +59,8 @@ pinned on all machines. The installer leaves any running pool in place.
 
 For a development build from source, use Go 1.24+ and, on macOS, the
 Command Line Tools. Lean is optional. Skip the clone if you have a checkout.
-Coordinate upgrades with the pool owner and let active jobs finish first.
+Coordinate upgrades with the pool owner. `ripsaw update` hands a busy pool
+over without stopping its jobs. A connected run keeps going through it.
 
 ```sh
 repo="$HOME/Data/Code/ripsaw"
@@ -160,8 +161,26 @@ unrelated jobs as they arrive, even when a batch is in progress.
 For different arguments per task, freeze the input list before submission.
 A Python worker can select `items[int(os.environ["RIPSAW_INDEX"]) - 1]`.
 Pass file names as arguments. Keep output paths unique per run, index and attempt.
-For dependencies, wait for the prerequisite job to succeed before submitting
-the next stage. Tasks may finish in any order.
+Tasks may finish in any order.
+
+### A stage that must follow another job
+
+`--after ID` queues a job now and starts it once job `ID` has exited, every
+attempt and retry included. Repeat the flag for several prerequisites.
+
+```sh
+"$RS" run --after 41 --after 42 -l app:package -- make package
+```
+
+**It releases even if the prerequisite failed or was cancelled.** The
+client prints which on stderr, for example `job 41 (app:build) failed (exit 2);
+job 43 released anyway`. A detached job's `result.json` lists each
+prerequisite under `after` with its `outcome` (`succeeded`, `failed` or
+`cancelled`) and `code`. If the stage must not run after a failure, have it
+check the prerequisite's output itself, or wait for the prerequisite's result
+before submitting. An unknown ID is an error at submission (exit 2). An ID
+that already finished is not waited for. IDs restart with the pool, so use
+`--after` only with IDs from the current pool's `status`.
 
 ## What a runner must do
 
@@ -217,6 +236,14 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `--progress` | Print finished, live and failed counts and throughput to stderr. |
 | `--weight 2` | Give the project twice the default weight for new starts. On delegated Linux pools it also affects running projects under contention. The first active job sets the weight until the project drains. Coordinate before changing it. |
 | `--solo --why "compare build timings"` | For an explicitly requested quiet measurement. Once it takes its turn it pauses new starts for every other job in the pool. The optional reason appears in status and notices. Keep it short and free of private details. |
+| `--solo --on 0-3` | Linux only: reserve just CPUs 0-3 for the measurement. Other jobs keep running on the other CPUs with a smaller budget. Prefer this to a host-wide solo when a few CPUs are enough. On macOS it stays host-wide. |
+| `--after 41` | Start only after job 41 has exited, whatever its outcome. See [above](#a-stage-that-must-follow-another-job). |
+
+To change a limit after submission, use `"$RS" set --job ID --max N` (or `none`)
+or `"$RS" set --label LABEL --max-label N` on **your own** job. Raising takes
+effect on the next scheduling pass. Lowering never stops a task; new starts
+wait until the live count is below the limit. An unknown or finished job is
+refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
 
 Solo requests take turns in arrival order. After each solo, every ordinary job
 already waiting gets one start under the usual rules before the next solo.
@@ -224,6 +251,21 @@ Further submissions cannot extend that turn. All other live commands, even sleep
 must finish before the solo job starts. It keeps the pool through its final attempt.
 Use `--solo --max 1` to serialize a solo batch. Programs outside the pool can still
 affect timings.
+
+When a solo must wait for running work, it prints one line at once, such as
+`ripsaw: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m,
+limit 150m (may wait up to 1h56m)`. The bound comes from each task's `-t`; a task
+without one gives `no time limit`. If the wait is too long, cancel your solo and
+ask the owner rather than cancelling someone else's job. `solo.wait` in
+`status --json` repeats the line.
+
+With `--on` on Linux, the solo reserves only those CPUs. Ripsaw pins other jobs'
+new tasks to the remaining CPUs and moves running tasks, including other
+projects', off the reserved ones without asking them; they get the CPUs back
+when the solo ends. The solo waits only for tasks it cannot move (pinned there by their own
+`--on`, or refused by the kernel). `solo.cpus`, `solo.others_cpus`,
+`solo.others_budget` and `solo.moved_tasks` show the split. A job whose own
+`--on` overlaps the reserved CPUs waits as for a host-wide solo.
 
 ### A benchmark that needs the drive
 
@@ -241,6 +283,15 @@ from disk pacing. Ordinary CPU, memory, timeout and explicit concurrency limits
 still apply to Ripsaw launches. A coordinator can synchronize its own workers.
 Use an ordinary foreground coordinator when other jobs should be free to run.
 Check for programs outside the pool and record any overlap that affects results.
+
+### Hold narrowly
+
+When your work causes trouble (a jammed disk, a starved host), hold or cap
+only the work that causes it. Tighten a running job in place with
+`set --job ID --max N`, or drop its queue with `cancel --waiting ID`. When you
+write the fix, apply it by hand to the held work at once. Never hold all of
+your work until a fix merges: work waiting while CPUs are free is the failure
+this pool exists to prevent.
 
 ## Inspect a wait from another terminal
 
@@ -300,8 +351,9 @@ inconclusive. These estimates never change a task's charge. The
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |
 | `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |
+| `after job N` | Job N must exit: all its attempts, success or not. `jobs[].after` lists every prerequisite still outstanding. Cancelling job N also releases it. |
 | `waiting for ordinary jobs` | The next solo yields to waiting jobs. `solo.ordinary_turns` counts the remaining starts. |
-| `solo job N` or `draining other tasks` | Check `solo` for the owner. Other tasks must drain before it runs. Keep timing intervals short. |
+| `solo job N` or `draining other tasks` | Check `solo` for the owner and `solo.wait` for how long. Other tasks must drain before it runs; with `solo.cpus`, only tasks that cannot leave those CPUs. Keep timing intervals short. |
 
 When `held` says `disk I/O`, check `jobs[].disk_wait_ms`, `disk.waiting`,
 `disk.contributors` and `disk.release`. Each contributor includes its job,
@@ -328,9 +380,23 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 - Common diagnostics include `2` for invalid usage, `125` for a supervision
   or cgroup cleanup error, `126` for a launch failure
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
+  A cleanup failure fails only that attempt, which `-r` can retry. A launch
+  failure stops the job's remaining inputs.
+- A client that returns before its job finished prints why on stderr: who
+  cancelled it, the launch error, a lost pool connection or the signal it got,
+  with the job ID and how many tasks never started. The pool logs the same
+  line. Keep stderr, or at least its last lines.
 - To cancel **your own** job, verify the current pool PID, job ID and label
   in a fresh snapshot. Then use `"$RS" cancel ID` with the numeric job ID.
-  Never substitute a task PID.
+  Never substitute a task PID. This stops running tasks too.
+- To stop a batch early without killing work in progress, use
+  `"$RS" cancel --waiting ID LABEL`. It drops the unstarted tasks and queued
+  retries; running tasks finish. Don't make the remaining tasks exit early
+  as a no-op instead: that counts them as finished. Dropped tasks count as
+  `cancelled` in status, the watch feed and `result.json`. The job ends when
+  its running tasks exit; its client prints `ripsaw: cancelled: 6 done,
+  0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
+  Passing the label refuses a mistyped ID (exit 2).
 - Finished jobs disappear from status. The queue lives in memory. If the pool
   crashes, queued work is lost and commands may survive. Check processes and
   outputs before retrying. Only resubmit confirmed missing, safe-to-repeat work.
@@ -348,8 +414,8 @@ These affect everyone sharing the socket. Leave them alone for an ordinary run.
   `set` starts a pool if needed and changes only supplied settings. Existing
   tasks continue. `set --cpus auto` restores automatic CPU sizing.
   `set --max 0` restores automatic concurrency.
-- `set --disk observe` reports stalls without pacing. This is the default.
-  `set --disk auto` enables [same-label pacing](DESIGN.md#disk-io).
+- `set --disk auto` enables [same-label pacing](DESIGN.md#disk-io). This is the
+  default for shared pools. `set --disk observe` reports stalls without pacing.
   `set --disk off` stops disk monitoring. Changing mode clears any disk wait.
   The setting lasts for this pool. See [startup settings](PLATFORMS.md#disk-policy)
   for machine-local defaults.

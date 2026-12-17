@@ -9,9 +9,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -21,13 +23,14 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
              [-r retries] [-t duration] [--weight n] [--memory-max size] [--on cpus]
-             [--solo [--why reason]] [--progress | --detach] -- command [args...]
+             [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
-  ripsaw cancel ID [LABEL]
+  ripsaw cancel [--waiting] ID [LABEL]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
+  ripsaw set --job ID --max n|none   or   ripsaw set --label project:job --max-label n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
   ripsaw stop
@@ -65,7 +68,7 @@ func cli(args []string) int {
 	switch r.Op {
 	case "update":
 		const updateUsage = "usage: ripsaw update [--app | --cli-only] [--drain DURATION]"
-		drain := f.Duration("drain", 0, "wait this long for accepted jobs while new callers defer submission (e.g. 2m)")
+		drain := f.Duration("drain", 0, "for a pool before v0.2.2: wait this long for it to empty while new callers defer submission (e.g. 2m)")
 		app := f.Bool("app", false, "install Ripsaw.app on macOS even if absent")
 		cliOnly := f.Bool("cli-only", false, "skip the Mac app")
 		f.Usage = func() {
@@ -87,13 +90,23 @@ func cli(args []string) int {
 			return fail(1, err)
 		}
 		return 0
+	case "_handover":
+		if err := resumeHandover(args[1:]); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "_handover-check":
+		if err := checkHandover(); err != nil {
+			return fail(1, err)
+		}
+		return 0
 	case "watch":
 		return watchCLI(f, args[1:])
-	case "_exec-on":
+	case "_exec-on", "_exec-away":
 		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
 			return fail(2, "use ripsaw run --on")
 		}
-		return fail(126, execOn(args[1], args[2], args[3:]))
+		return fail(126, execOn(args[1], args[2], args[3:], r.Op == "_exec-on"))
 	case "serve", "set":
 		cfg, code := settings(f, args[1:], &r, &asJSON)
 		if code >= 0 {
@@ -112,7 +125,15 @@ func cli(args []string) int {
 	case "run":
 		s := &r.Spec
 		var on string
-		f.Func("on", "Linux CPU list or named group for this command, e.g. 6 or 0-3", func(value string) error {
+		f.Func("after", "start only once job ID has finished, whatever its outcome (repeatable)", func(value string) error {
+			id, err := strconv.Atoi(value)
+			if err != nil || id <= 0 {
+				return errors.New("expected a positive job ID")
+			}
+			s.After = append(s.After, id)
+			return nil
+		})
+		f.Func("on", "Linux CPU list or named group for this command, e.g. 6 or 0-3; with --solo, reserve those CPUs", func(value string) error {
 			if strings.TrimSpace(value) == "" {
 				return errors.New("expected a CPU list or group name")
 			}
@@ -169,7 +190,16 @@ func cli(args []string) int {
 			return nested(r)
 		}
 		if on != "" {
-			if err := place(&r, on); err != nil {
+			cpus, err := resolveCPUs(on)
+			if err != nil {
+				return fail(2, err)
+			}
+			// A solo reserves the CPUs it runs on. Without pinning (macOS)
+			// it stays host-wide, and the pool's notice says so.
+			if s.Solo {
+				r.Reserve = cpus
+			}
+			if err := place(&r, cpus); err != nil && !(s.Solo && errors.Is(err, errAffinity)) {
 				return fail(2, err)
 			}
 		}
@@ -195,15 +225,21 @@ func cli(args []string) int {
 			return fail(2, "usage: ripsaw stop")
 		}
 	case "cancel":
-		if len(args) != 2 && len(args) != 3 {
-			return fail(2, "usage: ripsaw cancel ID [LABEL]")
+		const cancelUsage = "usage: ripsaw cancel [--waiting] ID [LABEL]"
+		rest := args[1:]
+		if len(rest) > 0 && rest[0] == "--waiting" {
+			// Running tasks continue.
+			r.Op, rest = "cancel-waiting", rest[1:]
 		}
 		// With a label, cancel only if the ID still names that job. IDs
 		// restart with the pool, so a viewer's ID can outlive its job.
-		if len(args) == 3 {
-			r.Spec.Label = args[2]
+		if len(rest) == 2 {
+			r.Spec.Label, rest = rest[1], rest[:1]
 		}
-		r.ID, _ = strconv.Atoi(args[1])
+		if len(rest) != 1 {
+			return fail(2, cancelUsage)
+		}
+		r.ID, _ = strconv.Atoi(rest[0])
 		if r.ID <= 0 {
 			return fail(2, "expected a positive job ID")
 		}
@@ -258,6 +294,17 @@ func validate(r request) error {
 	if r.Why != "" && (!j.Solo || strings.TrimSpace(r.Why) == "" || len(r.Why) > 256 || strings.IndexFunc(r.Why, unicode.IsControl) >= 0) {
 		return errors.New("--why needs --solo and a single line of text up to 256 bytes")
 	}
+	if len(j.After) > 64 {
+		return errors.New("at most 64 --after jobs")
+	}
+	for _, id := range j.After {
+		if id <= 0 {
+			return errors.New("--after needs a positive job ID")
+		}
+	}
+	if r.Reserve != "" && !j.Solo {
+		return errors.New("only --solo reserves CPUs")
+	}
 	if j.Count < 1 || j.Max < 0 || j.MaxLabel < 0 || r.MemoryMax < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
 		return errors.New("invalid count, limit, retries, weight or timeout")
 	}
@@ -282,6 +329,13 @@ func projectName(dir string) string {
 
 const retryHandoff = -2
 
+func jobName(id int64) string {
+	if id == 0 {
+		return "the job"
+	}
+	return fmt.Sprintf("job %d", id)
+}
+
 func call(c *net.UnixConn, r request, asJSON bool) int {
 	start := time.Now()
 	version := r.Op == "version"
@@ -291,14 +345,39 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 	if err := send(c, r); err != nil {
 		return fail(1, err)
 	}
+	attached := r.Op == "run" && !r.Detach
+	var job atomic.Int64
+	if attached {
+		// Say why the client is leaving before its job finished, then die
+		// by the same signal as before so callers see the same status.
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(signals)
+		go func() {
+			sig, ok := <-signals
+			if !ok {
+				return
+			}
+			fmt.Fprintf(os.Stderr, "\nripsaw: %v received, leaving %s. The pool cancels a job whose client disconnects.\n", sig, jobName(job.Load()))
+			signal.Reset(sig)
+			syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+		}()
+	}
 	dec := json.NewDecoder(c)
 	for first := true; ; first = false {
 		var msg reply
 		if err := dec.Decode(&msg); err != nil {
+			if attached {
+				return fail(1, fmt.Sprintf("lost the pool connection before %s finished (%v). The pool cancels a job whose client disconnects. Check ripsaw status", jobName(job.Load()), err))
+			}
 			return fail(1, fmt.Errorf("lost pool: %w", err))
 		}
 		if first && msg.Retry {
 			return retryHandoff
+		}
+		if msg.Accepted != 0 && msg.More {
+			job.Store(int64(msg.Accepted))
+			continue
 		}
 		if msg.Notice != "" {
 			if r.Progress {
@@ -310,7 +389,11 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 		}
 		if j := msg.Update; j != nil {
-			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %s tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
+			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed)
+			if j.Cancelled > 0 {
+				fmt.Fprintf(os.Stderr, "%d cancelled   ", j.Cancelled)
+			}
+			fmt.Fprintf(os.Stderr, "%s tasks/s   ", number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
 			if j.DiskWaitMS != nil {
 				fmt.Fprintf(os.Stderr, "waiting for disk I/O (%dms)   ", *j.DiskWaitMS)
 			}
@@ -331,14 +414,26 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
 			}
+			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support this request. Check ripsaw version")
+			}
+			if len(r.Spec.After) > 0 && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --after. Check ripsaw version")
+			}
 			if r.Spec.Solo && msg.Code == 2 {
 				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
+			}
+			if msg.Unstarted > 0 {
+				return fail(msg.Code, fmt.Sprintf("job %d ended early, %s. %d of %d tasks never started", msg.Job, msg.Error, msg.Unstarted, r.Spec.Count))
 			}
 			return fail(msg.Code, msg.Error)
 		}
 		if d := msg.Detached; d != nil {
 			if r.Spec.Solo {
 				fmt.Fprintf(os.Stderr, "ripsaw: SOLO job %d requested for %s\n", d.ID, r.Spec.Label)
+			}
+			for _, notice := range d.Notices {
+				fmt.Fprintln(os.Stderr, "ripsaw:", notice)
 			}
 			fmt.Fprintln(os.Stderr, "ripsaw: detached job", d.ID)
 			fmt.Println(d.Dir)
@@ -371,6 +466,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 func nested(r request) int {
 	if r.Spec.Solo {
 		return fail(2, "request --solo on the outermost run")
+	}
+	if len(r.Spec.After) > 0 {
+		return fail(2, "request --after on the outermost run")
 	}
 	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")

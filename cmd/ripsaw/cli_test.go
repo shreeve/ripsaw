@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,8 +23,18 @@ func TestMain(m *testing.M) {
 		if os.Args[1] == "serve" {
 			releaseTag = "v0.0.0"
 		}
-		if os.Args[1] == "_resume" {
+		if os.Args[1] == "_resume" || os.Args[1] == "_handover" {
 			releaseTag = "v0.0.1"
+		}
+		// Inject a failed health check or exec to test the rollback.
+		switch os.Getenv("RIPSAW_TEST_HANDOVER_FAIL") {
+		case "check":
+			if os.Args[1] == "_handover-check" {
+				fmt.Fprintln(os.Stderr, "injected check failure")
+				os.Exit(1)
+			}
+		case "exec":
+			execHandover = func(string, []string, []string) error { return errors.New("injected exec failure") }
 		}
 	}
 	if (len(os.Args) == 1 && os.Getenv("RIPSAW_CLI_TEST") == "1") ||
@@ -56,6 +68,9 @@ func private(t *testing.T) string {
 func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	t.Helper()
 	private(t)
+	// A pool cannot claim more CPUs than the host has; CI runners have 3 or 4.
+	// Tests that need more concurrency use tasks that wait rather than spin.
+	n = min(n, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	// Admission must not depend on what else the test host is running.
 	args := []string{"serve", "--sample", "50ms", "--host-idle=false", "--cpus", strconv.Itoa(n)}
 	cmd := command(append(args, flags...)...)

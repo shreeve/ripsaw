@@ -28,7 +28,9 @@ These are interval estimates. Threads can start and exit between observations. T
 
 ## Disk policy
 
-`observe` is the default. `auto` can pace starts with a matching label.
+`auto` is the default for shared pools: it can pace starts with a matching
+label. `observe` reports stalls without pacing, and is the default for an
+isolated pool (`RIPSAW_HOME`) and for a configuration file that can't be read.
 `off` disables this meter. `ripsaw set --disk MODE` changes the live pool
 until it exits. `ripsaw serve --disk MODE` sets a foreground pool's mode.
 To change future shared startups, put one mode on a line in the user
@@ -89,10 +91,14 @@ the request in `jobs[].affinity`. CPU IDs from 0 through 8191 are supported.
 
 A bad name, malformed list or macOS request fails at submission. If the
 requested CPUs are unavailable at launch, the attempt fails with 126 without
-running the program. Both Linux accounting modes support placement. No CPUs
-are reserved, and a program can change its own affinity later. Several tasks
-with the same mask can share those CPUs. Use `--solo` separately when other
-jobs in the pool must wait.
+running the program. Both Linux accounting modes support placement. On its
+own, `--on` reserves no CPUs, and a program can change its own affinity later.
+Several tasks with the same mask can share those CPUs.
+
+With `--solo`, `--on` reserves the listed CPUs for that job instead of the
+whole pool: other jobs run pinned to the remaining CPUs and running tasks
+are moved off the reserved ones. See [partitioned solo](DESIGN.md#partitioned-solo).
+On macOS, `--solo --on` is accepted and runs host-wide.
 
 ## Start a delegated Linux pool
 
