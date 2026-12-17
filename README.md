@@ -231,11 +231,27 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. Switch the pool once idle. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
-| `cancel ID` | Cancel a job using the numeric ID in status. |
+| `cancel ID` | Cancel a job using the numeric ID in status. Running tasks are stopped. |
+| `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. The optional label must match the job's. |
+| `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
+| `set --label L --max-label N` | Change `--max-label` for every outstanding job with that exact label. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
 Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
+
+## Change a running job
+
+```sh
+ripsaw set --job 704 --max 4          # let job 704 run four tasks at once
+ripsaw set --job 704 --max none       # remove its limit
+ripsaw set --label app:test --max-label 2
+ripsaw cancel --waiting 704 app:test  # drop what has not started; let the rest finish
+```
+
+`set --job` changes one job's `--max` in place. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. `set --label` does the same for `--max-label` on every outstanding job with that exact label. Both are refused for an unknown or finished job or label. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+
+`cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command and the job's attached client print, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
 
 ## Adjust a running pool
 
@@ -303,7 +319,7 @@ On Linux, a timing run that needs a few quiet CPUs need not stop the host:
 ripsaw run --solo --on 0-3 --why "bench" -t 10m -l perf:timing -- ./bench
 ```
 
-The solo runs pinned to CPUs 0-3. While it holds its turn, other jobs start pinned to the remaining CPUs, and Ripsaw moves running tasks off 0-3 by changing each thread's affinity. The solo waits only for tasks it cannot move: those started with their own `--on` overlapping 0-3, or with a thread the kernel refuses to re-pin. Other jobs share the budget less the four reserved CPUs. When the solo ends, moved tasks get the reserved CPUs back. Notices and status name the CPUs:
+The solo runs pinned to CPUs 0-3. While it holds its turn, other jobs start pinned to the remaining CPUs, and **Ripsaw moves other projects' running tasks off 0-3 without asking them**, by changing each thread's affinity. The solo waits only for tasks it cannot move: those started with their own `--on` overlapping 0-3, or with a thread the kernel refuses to re-pin. Other jobs share the budget less the four reserved CPUs. When the solo ends, moved tasks get the reserved CPUs back. Notices and status name the CPUs:
 
 ```text
 ripsaw: SOLO job 7 (perf:timing) on CPUs 0-3 active. Only this job may start tasks on those CPUs. Other jobs keep running on CPUs 4-21.

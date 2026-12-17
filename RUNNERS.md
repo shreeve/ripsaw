@@ -238,6 +238,12 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `--solo --on 0-3` | Linux only: reserve just CPUs 0-3 for the measurement. Other jobs keep running on the other CPUs with a smaller budget. Prefer this to a host-wide solo when a few CPUs are enough. On macOS it stays host-wide. |
 | `--after 41` | Start only after job 41 has exited, whatever its outcome. See [above](#a-stage-that-must-follow-another-job). |
 
+To change a limit after submission, use `"$RS" set --job ID --max N` (or `none`)
+or `"$RS" set --label LABEL --max-label N` on **your own** job. Raising takes
+effect on the next scheduling pass. Lowering never stops a task; new starts
+wait until the live count is below the limit. An unknown or finished job is
+refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
+
 Solo requests take turns in arrival order. After each solo, every ordinary job
 already waiting gets one start under the usual rules before the next solo.
 Further submissions cannot extend that turn. All other live commands, even sleepers,
@@ -253,8 +259,9 @@ ask the owner rather than cancelling someone else's job. `solo.wait` in
 `status --json` repeats the line.
 
 With `--on` on Linux, the solo reserves only those CPUs. Ripsaw pins other jobs'
-new tasks to the remaining CPUs and moves running tasks off the reserved ones,
-so the solo waits only for tasks it cannot move (pinned there by their own
+new tasks to the remaining CPUs and moves running tasks, including other
+projects', off the reserved ones without asking them; they get the CPUs back
+when the solo ends. The solo waits only for tasks it cannot move (pinned there by their own
 `--on`, or refused by the kernel). `solo.cpus`, `solo.others_cpus`,
 `solo.others_budget` and `solo.moved_tasks` show the split. A job whose own
 `--on` overlaps the reserved CPUs waits as for a host-wide solo.
@@ -365,7 +372,15 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
 - To cancel **your own** job, verify the current pool PID, job ID and label
   in a fresh snapshot. Then use `"$RS" cancel ID` with the numeric job ID.
-  Never substitute a task PID.
+  Never substitute a task PID. This stops running tasks too.
+- To stop a batch early without killing work in progress, use
+  `"$RS" cancel --waiting ID LABEL`. It drops the unstarted tasks and queued
+  retries; running tasks finish. Don't make the remaining tasks exit early
+  as a no-op instead: that counts them as finished. Dropped tasks count as
+  `cancelled` in status, the watch feed and `result.json`. The job ends when
+  its running tasks exit; its client prints `ripsaw: cancelled: 6 done,
+  0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
+  Passing the label refuses a mistyped ID (exit 2).
 - Finished jobs disappear from status. The queue lives in memory. If the pool
   crashes, queued work is lost and commands may survive. Check processes and
   outputs before retrying. Only resubmit confirmed missing, safe-to-repeat work.

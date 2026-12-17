@@ -173,6 +173,10 @@ The pool checks these inputs at startup and roughly once a second on the existin
 
 The same event loop serializes submissions, completions, readings and settings. Each settings request carries only the supplied keys. The pool validates the whole change before applying it. A new CPU budget changes the balance immediately, using the same two readings. A new sample period updates outstanding provisional charges so that reconciling them cannot add or lose service. An explicit live limit stays fixed when the budget changes. An automatic limit follows the new budget.
 
+### One job's limits and its waiting tasks
+
+`set --job ID --max N` and `set --label L --max-label N` change limits of outstanding submissions on the event loop, between dispatches. The live check before each launch already reads the current value, so a raise takes effect on the next dispatch and a cut only holds new starts. `--max-label` keeps its rule, the smallest positive limit among outstanding submissions; `set --label` replaces it on all of them. `cancel --waiting` sets the job's cursor to its end, drops queued retries and suppresses later ones, and counts those inputs in `Dropped`. A start already made stays made, and an exit already queued is handled afterwards. A job with no running task ends at once. Its result is 130 with `cancelled: D done, F failed, C cancelled`, or 1 if a running task failed.
+
 ## Updating a busy pool
 
 An idle handoff needs zero outstanding jobs. A run of overlapping submissions
