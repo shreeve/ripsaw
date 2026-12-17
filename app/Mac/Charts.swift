@@ -49,7 +49,6 @@ struct ScrollingChart<Content: View>: View {
 
 struct Plot: View {
     static let leftAxisWidth: CGFloat = 38
-    static let rightAxisWidth: CGFloat = 22
 
     let history: History
     let mode: Trace
@@ -213,7 +212,6 @@ struct Plot: View {
                     }.frame(height:31)
                 }
             }
-            if cpu { cpuAxis(ticks,ceiling:ceiling,alignment:.leading).frame(width:Self.rightAxisWidth) }
         }.font(.system(size:11)).foregroundStyle(Ink.muted)
             .focusable(cpu)
             .focused($focused)

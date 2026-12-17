@@ -320,8 +320,10 @@ struct Dashboard: View {
                 Image(systemName:"lock")
                 Text(m.session.stale ? "Last known" : solo.title).foregroundStyle(Ink.bad).bold()
             } else {
+                // The tab and panel title already name the host; the dot is the connection light.
                 Dot(m.session.stale ? Ink.warn : Ink.good)
-                Button(m.endpoint.name) { m.sheet = .settings }.foregroundStyle(Ink.main).bold()
+                    .help((m.session.stale ? "Waiting for data from " : "Connected to ") + m.endpoint.name)
+                    .accessibilityLabel((m.session.stale ? "Waiting for data from " : "Connected to ") + m.endpoint.name)
             }
             if let name = m.connecting { Text("Connecting to " + name + "…") }
             else if locked, let p = m.current?.pool {

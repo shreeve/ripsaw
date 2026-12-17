@@ -60,8 +60,7 @@ struct Overview: View {
             }
             .overlay {
                 CPUChartSwitch(selection:$cpuStyle)
-                    .padding(.leading,Plot.leftAxisWidth)
-                    .padding(.trailing,Plot.rightAxisWidth)
+                    .padding(.leading,Plot.leftAxisWidth+12)
                     .help("Stacked shows workloads. Heatmap shades each logical CPU by activity. The line shows total host usage.")
             }
             .lineLimit(1).frame(height:26).padding(.bottom,8)
