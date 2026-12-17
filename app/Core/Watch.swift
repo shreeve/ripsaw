@@ -90,6 +90,7 @@ struct WatchFrame: Decodable {
                      available: available, host_idle: host_idle, cpu_limit: cpu_limit, done_total: done_total, failed_total: failed_total,
                      labels: groups.count + omittedGroups)
         let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
+                        memory_cause: memory?.cause,
                         disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,
                         io_sample_ms: rates?.window_ms,
                         read_bytes_per_sec: rates?.disk_read_bps.map { Double($0) },

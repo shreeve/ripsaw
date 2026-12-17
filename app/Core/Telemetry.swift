@@ -147,7 +147,7 @@ struct Status: Decodable {
         let release, trigger: String?
         let contributors: [Contributor]?
     }
-    struct Memory: Decodable { let state: String }
+    struct Memory: Decodable { let state: String; let cause: String? }
     let pid, budget, max_live, sample_ms: Int
     let balance: Double
     let starts: UInt64?
@@ -355,6 +355,8 @@ struct Metrics: Codable {
     var alignedCPU: Bool?
     var memory_state = "unavailable"
     var memory_guard: Bool?
+    /// Why the guard holds: "stalled over 10 s", "stalled over 1 min" or "out-of-memory kill".
+    var memory_cause: String?
     var disk_mode, disk_state: String?
     var disk_waiting, io_sample_ms: Int?
     var read_bytes_per_sec, write_bytes_per_sec, rx_bytes_per_sec, tx_bytes_per_sec: Double?
@@ -484,6 +486,7 @@ struct Snapshot {
                         available: s.available, host_idle: s.host_idle, cpu_limit: s.cpu_limit, done_total: s.done_total, failed_total: s.failed_total,
                         labels: labels.count)
         let metrics = Metrics(host: s.host, memory_state: s.memory?.state ?? "unavailable", memory_guard: s.memory_pressure,
+                              memory_cause: s.memory?.cause,
                               disk_mode: s.disk?.mode, disk_state: s.disk?.state, disk_waiting: s.disk?.waiting)
         let r = Reading(stream: "local-\(s.pid)", seq: seq, stamp: s.now_ms ?? Int(Date().timeIntervalSince1970 * 1000),
                         pool: pool, groups: groups, system: metrics)

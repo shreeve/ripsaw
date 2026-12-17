@@ -179,6 +179,16 @@ extension TelemetryTests {
         XCTAssertNil(m.flush_iops)
     }
 
+    func testMemoryGuardCauseDecodes() throws {
+        let json = overview.replacingOccurrences(of:#""memory":{"state":"normal"},"memory_pressure":false"#,
+            with:#""memory":{"state":"high","cause":"out-of-memory kill"},"memory_pressure":true"#)
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).overview()
+        XCTAssertEqual(r.system.memory_cause,"out-of-memory kill")
+        XCTAssertEqual(r.system.memory_guard,true)
+        let plain = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        XCTAssertNil(plain.system.memory_cause)
+    }
+
     func testLoadAverageSeedsThenDecays() {
         var l = LoadAverage()
         XCTAssertEqual(l.add(4,seconds:1),[4,4,4])

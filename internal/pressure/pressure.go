@@ -5,6 +5,7 @@ package pressure
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Level string
@@ -29,6 +30,35 @@ type Reading struct {
 	// percentage of MemTotal.
 	Reclaiming   *bool    `json:"reclaiming,omitempty"`
 	AvailablePct *float64 `json:"available_pct,omitempty"`
+	// Linux only: the one-minute PSI average beside Value's ten seconds.
+	Minute *float64 `json:"value_60s,omitempty"`
+	// Why the state is high: CauseShort, CauseMinute or CauseOOM.
+	Cause string `json:"cause,omitempty"`
+}
+
+const (
+	CauseShort  = "stalled over 10 s"
+	CauseMinute = "stalled over 1 min"
+	CauseOOM    = "out-of-memory kill"
+)
+
+// MinuteFloor is the ten-second value below which a high one-minute average
+// counts as recovered. Under thrash the ten-second value swings between near
+// zero and its peak, so the one-minute average alone would admit work in the
+// troughs; once a burst has truly ended the ten-second value stays near zero.
+const MinuteFloor = 1
+
+// OOMHold is how long the guard stays on after the kernel killed a process
+// because the pool, or a host without a pool cgroup, ran out of memory.
+const OOMHold = time.Minute
+
+// AfterOOM marks a reading taken within OOMHold of an out-of-memory kill.
+func (r Reading) AfterOOM() Reading {
+	if r.State != Critical {
+		r.State = High
+	}
+	r.Cause = CauseOOM
+	return r
 }
 
 // ShortSupplyPct is the MemAvailable share below which stalled memory counts
@@ -55,7 +85,7 @@ func LinuxSupply(psi []byte, s Supply) Reading {
 	reclaiming, available := s.Reclaiming, s.AvailablePct
 	r.Reclaiming, r.AvailablePct = &reclaiming, &available
 	if r.State == High && !reclaiming && available >= ShortSupplyPct {
-		r.State = Warning
+		r.State, r.Cause = Warning, ""
 	}
 	return r
 }
@@ -80,20 +110,33 @@ func Darwin(level int) Reading {
 }
 
 func Linux(data []byte) Reading {
-	r := Reading{Source: "/proc/pressure/memory some avg10", Threshold: 10, State: Unknown}
+	r := Reading{Source: "/proc/pressure/memory some avg10, avg60", Threshold: 10, State: Unknown}
 	for _, line := range strings.Split(string(data), "\n") {
-		if text, ok := strings.CutPrefix(line, "some avg10="); ok {
-			raw, _, _ := strings.Cut(text, " ")
-			pct, err := strconv.ParseFloat(raw, 64)
-			if err == nil && pct >= 0 && pct <= 100 {
-				r.Value = &pct
-				r.State = Normal
-				if pct >= float64(r.Threshold) {
-					r.State = High
-				}
-			}
+		text, ok := strings.CutPrefix(line, "some avg10=")
+		if !ok {
+			continue
+		}
+		raw, rest, _ := strings.Cut(text, " ")
+		pct, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(pct >= 0 && pct <= 100) {
 			break
 		}
+		r.Value = &pct
+		r.State = Normal
+		if minute, ok := strings.CutPrefix(rest, "avg60="); ok {
+			raw, _, _ := strings.Cut(minute, " ")
+			if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && v <= 100 {
+				r.Minute = &v
+			}
+		}
+		limit := float64(r.Threshold)
+		switch {
+		case pct >= limit:
+			r.State, r.Cause = High, CauseShort
+		case r.Minute != nil && *r.Minute >= limit && pct >= MinuteFloor:
+			r.State, r.Cause = High, CauseMinute
+		}
+		break
 	}
 	return r
 }

@@ -239,3 +239,20 @@ func ReadHost() Counters {
 	c.cpus = strings.Count(string(data), "\ncpu")
 	return c
 }
+
+// OOMKills is the host's count of processes the kernel killed for lack of
+// memory, from /proc/vmstat. It serves pools without a cgroup of their own;
+// such pools cannot set --memory-max, so no kill here is a task's own limit.
+func OOMKills() (uint64, bool) {
+	data, err := os.ReadFile("/proc/vmstat")
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if raw, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+			return v, err == nil
+		}
+	}
+	return 0, false
+}

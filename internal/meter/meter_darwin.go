@@ -212,3 +212,6 @@ func ReadHost() Counters {
 	}
 	return Counters{uint64(busy), uint64(idle), int(n)}
 }
+
+// OOMKills is unavailable on macOS: memory status kills are not counted.
+func OOMKills() (uint64, bool) { return 0, false }

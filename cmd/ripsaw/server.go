@@ -61,10 +61,14 @@ type server struct {
 	coreClasses   []meter.CoreClass
 	memory        pressure.Reading
 	memorySince   time.Time
-	starts        uint64
-	done, failed  uint64 // terminal outcomes since this process started
-	part          partition
-	history       map[int]string // outcomes of recently finished jobs
+	// The last out-of-memory count and when it last rose.
+	oomCount     uint64
+	oomKnown     bool
+	oomAt        time.Time
+	starts       uint64
+	done, failed uint64 // terminal outcomes since this process started
+	part         partition
+	history      map[int]string // outcomes of recently finished jobs
 }
 type batch struct {
 	submittedMS  int64
@@ -835,7 +839,33 @@ func (s *server) complete(j *pool.Job) {
 	b.client.finish(b.result)
 }
 
+// outOfMemory reads the pool cgroup's own limit kills, or the host's kills
+// when the pool has no cgroup that can carry a memory limit.
+func (s *server) outOfMemory() (uint64, bool) {
+	if n, ok := s.groups.OutOfMemory(); ok {
+		return n, true
+	}
+	return meter.OOMKills()
+}
+
+// Hold new work for a minute after an out-of-memory kill. The first reading
+// only sets the baseline: kills before the pool started are history.
+func (s *server) afterKills(reading pressure.Reading, now time.Time, n uint64, ok bool) pressure.Reading {
+	if ok {
+		if s.oomKnown && n > s.oomCount {
+			s.oomAt = now
+		}
+		s.oomCount, s.oomKnown = n, true
+	}
+	if !s.oomAt.IsZero() && now.Sub(s.oomAt) < pressure.OOMHold {
+		return reading.AfterOOM()
+	}
+	return reading
+}
+
 func (s *server) observeMemory(reading pressure.Reading) {
+	n, ok := s.outOfMemory()
+	reading = s.afterKills(reading, time.Now(), n, ok)
 	s.pool.SetPressure(reading.State)
 	if s.memory.State != reading.State {
 		s.memorySince = time.Now()

@@ -90,6 +90,21 @@ func (m *Manager) Enabled() bool { return m != nil && m.projects != nil }
 
 func (m *Manager) CanLimitMemory() bool { return m.Enabled() && m.memory }
 
+// OutOfMemory counts the times the pool's delegated cgroup (the parent of
+// ripsaw-manager, such as ripsaw.service) hit its memory limit and the kernel
+// had to kill a process: that group's local "oom" event. A task that only
+// exceeded its own --memory-max is counted in its own group, not here.
+func (m *Manager) OutOfMemory() (uint64, bool) {
+	if !m.Enabled() {
+		return 0, false
+	}
+	data, err := read(filepath.Dir(m.dir), "memory.events.local")
+	if err != nil {
+		return 0, false
+	}
+	return counter(data, "oom")
+}
+
 // Only write existing kernel control files. Missing facilities must stay missing.
 func write(dir, name, value string) error {
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY, 0)

@@ -391,7 +391,8 @@ struct Machine: View {
                             Dot(memory.color)
                             Text(memory.text).fontWeight(.semibold).foregroundStyle(memory.color)
                         }.frame(height:58)
-                        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
+                        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_cause.map { " (\($0))" } ?? "")
+                              + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
                         Spacer(minLength:14)
                     }
                 }.padding(.horizontal,23).padding(.bottom,21).frame(minHeight:proxy.size.height,alignment:.topLeading)
@@ -564,7 +565,10 @@ struct Machine: View {
     }
 
     private var memoryState: (text: String, color: Color) {
-        if r.system.memory_guard == true { return ("Tight · new work waits",Ink.bad) }
+        if r.system.memory_guard == true {
+            // A kill is the plainest sign the pool ran out; say so.
+            return (r.system.memory_cause == "out-of-memory kill" ? "Out of memory · new work waits" : "Tight · new work waits",Ink.bad)
+        }
         switch r.system.memory_state {
         case "normal": return ("Normal",Ink.good)
         case "warning", "critical": return ("Tight",Ink.warn)

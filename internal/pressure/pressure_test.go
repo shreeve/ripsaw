@@ -26,7 +26,8 @@ func TestLinuxMemoryPSI(t *testing.T) {
 		want  Level
 	}{
 		{"some avg10=0.00 avg60=10.6", Normal},
-		{"some avg10=9.99 avg60=20.00\nfull avg10=5.12", Normal},
+		{"some avg10=0.99 avg60=20.00", Normal},
+		{"some avg10=9.99 avg60=9.99\nfull avg10=5.12", Normal},
 		{"some avg10=10.00 avg60=1.00", High},
 		{"some avg10=99.01", High},
 		{"full avg10=11.00", Unknown},
@@ -69,5 +70,50 @@ func TestLinuxCompactionWithoutReclaimIsWarning(t *testing.T) {
 	// Below the threshold, supply cannot raise the state.
 	if r := LinuxSupply([]byte("some avg10=2.00"), Supply{Known: true, Reclaiming: true, AvailablePct: 1}); r.State != Normal {
 		t.Errorf("low PSI with reclaim: got %s, want normal", r.State)
+	}
+}
+
+// burst, 2026-12-17 18:40 UTC: 242 Zig builds filled ripsaw.service's 172 GB
+// limit. The ten-second value swung between about 3% and 99% while the
+// one-minute average held near 60%, so a guard on avg10 alone kept admitting
+// work in the troughs, and the kernel killed tasks over and over.
+func TestLinuxMinuteAverageHoldsThroughTroughs(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  Level
+		cause string
+	}{
+		{"some avg10=2.87 avg60=60.35 avg300=60.24", High, CauseMinute},
+		{"some avg10=99.00 avg60=60.35", High, CauseShort},
+		// Recovered: the burst is over even though the minute has not decayed.
+		{"some avg10=0.00 avg60=7.03", Normal, ""},
+		{"some avg10=0.50 avg60=60.00", Normal, ""},
+		// A malformed minute value leaves the ten-second rule in charge.
+		{"some avg10=5.00 avg60=bad", Normal, ""},
+	} {
+		r := Linux([]byte(test.input))
+		if r.State != test.want || r.Cause != test.cause {
+			t.Errorf("%q: got %s %q, want %s %q", test.input, r.State, r.Cause, test.want, test.cause)
+		}
+	}
+	r := Linux([]byte("some avg10=2.87 avg60=60.35"))
+	if r.Minute == nil || *r.Minute != 60.35 || *r.Value != 2.87 {
+		t.Fatalf("%+v", r)
+	}
+	// Compaction without reclaim still lowers a minute-average reading.
+	if r := LinuxSupply([]byte("some avg10=2.87 avg60=60.35"), Supply{Known: true, AvailablePct: 50}); r.State != Warning || r.Cause != "" {
+		t.Errorf("compaction: got %s %q", r.State, r.Cause)
+	}
+}
+
+func TestAfterOOMRaisesButKeepsCritical(t *testing.T) {
+	v := 1.0
+	for _, in := range []Reading{{State: Normal, Value: &v}, {State: Warning}, {State: Unknown}, {State: High}} {
+		if r := in.AfterOOM(); r.State != High || r.Cause != CauseOOM || r.Value != in.Value {
+			t.Errorf("%+v: got %+v", in, r)
+		}
+	}
+	if r := (Reading{State: Critical}).AfterOOM(); r.State != Critical {
+		t.Error("critical lowered")
 	}
 }
