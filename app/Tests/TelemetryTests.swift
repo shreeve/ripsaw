@@ -1176,3 +1176,16 @@ extension TelemetryTests {
         XCTAssertTrue(gapLabel(host:"",start:0,end:1).hasPrefix("no data from this host "))
     }
 }
+
+extension TelemetryTests {
+    func testTallyCountsTasksOncePerJob() {
+        var s = Session()
+        s.accept(.hello("p","host",250),uptime:0)
+        let job = Completion(id:7,label:"emdb:seeds",total:40,done:37,failed:3,result:"failure",code:1)
+        s.accept(.finished(job),uptime:1)
+        s.accept(.completions([job]),uptime:2)    // a repeat never counts twice
+        s.accept(.finished(Completion(id:8,label:"rig:unit",total:1,done:1,failed:0,result:"success",code:0)),uptime:3)
+        XCTAssertEqual(s.tasksFinished,38)
+        XCTAssertEqual(s.tasksFailed,3)
+    }
+}

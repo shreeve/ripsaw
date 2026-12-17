@@ -27,6 +27,11 @@ struct Session {
     private(set) var finished = 0
     private(set) var failed = 0
     private(set) var cancelled = 0
+    // Tasks inside the jobs that ended, each job counted once. Older pools
+    // send no totals, so the band counts these.
+    private(set) var tasksFinished = 0
+    private(set) var tasksFailed = 0
+    private var ended = Set<Int>()
     // The band counts outcomes since this session first saw the host.
     private(set) var since: Date?
     var stale = true
@@ -95,6 +100,11 @@ struct Session {
             finished += 1
             if job.result == "failure" { failed += 1 }
             if job.result == "cancelled" { cancelled += 1 }
+            if ended.insert(job.id).inserted {
+                tasksFinished += Swift.max(0,job.done)
+                tasksFailed += Swift.max(0,job.failed)
+                if ended.count > 100_000 { ended.removeAll() }
+            }
             commands[job.id] = nil
             outcomes.removeAll { $0.id == job.id }
             outcomes.insert(job, at: 0)

@@ -23,7 +23,8 @@ struct Overview: View {
     }
 
     // The server's totals count tasks since Ripsaw started. Without them the
-    // app counts jobs it saw end since it connected. Name the unit either way.
+    // app counts the tasks of jobs it saw end since it connected. Either way
+    // the unit is tasks: a host can end thousands of one-task jobs a minute.
     private var tally: (text: String, failed: Int, help: String) {
         if let done = r.pool.done_total {
             let failed = r.pool.failed_total ?? 0
@@ -32,9 +33,8 @@ struct Overview: View {
         }
         let s = m.session
         let since = s.since.map { "Since " + $0.formatted(date:.omitted,time:.shortened) } ?? "So far"
-        let done = s.finished - s.failed - s.cancelled
-        return (since + ": " + taskCount(done,"job") + " finished", s.failed,
-                "Jobs this app saw end since it connected: \(done.formatted()) finished, \(s.failed.formatted()) failed, \(s.cancelled.formatted()) cancelled")
+        return (since + ": " + taskCount(s.tasksFinished,"task") + " finished", s.tasksFailed,
+                "Tasks in jobs this app saw end since it connected: \(s.tasksFinished.formatted()) finished, \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"job"))")
     }
 
     // Name the gray band: overflow labels share one neutral color.
