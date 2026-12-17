@@ -205,7 +205,7 @@ struct Overview: View {
                                         WorkloadRow(group:job, history:m.session.history, finished:false,
                                                     compact:m.viewSize < 2, narrow:area.size.width < 865,
                                                     labelWidth:labelWidth, open:m.isOpen(job.id))
-                                            .padding(.leading,42).padding(.trailing,13).frame(height:m.row+33)
+                                            .padding(.leading,55).padding(.trailing,13).frame(height:m.row+33)
                                             .contentShape(Rectangle())
                                     }
                                     .accessibilityHint(m.isOpen(job.id) ? "Hides the job's details" : "Shows the job's details")
@@ -256,7 +256,8 @@ private struct WorkloadRow: View {
     let finished: Bool
     let compact: Bool
     let narrow: Bool
-    /// The label column, icon included. Member rows sit 29 points further in.
+    /// The label column, icon included. Member rows start under the label name:
+    /// 42 points in, past the 32-point icon and its 10-point gap.
     let labelWidth: CGFloat
     /// nil when the row doesn't open; otherwise whether it is open.
     let open: Bool?
@@ -290,7 +291,7 @@ private struct WorkloadRow: View {
                             .foregroundStyle(finished ? Ink.good : Ink.muted)
                     }
                 }
-            }.frame(width:labelWidth - (member ? 29 : 0),alignment:.leading).clipped()
+            }.frame(width:labelWidth - (member ? 42 : 0),alignment:.leading).clipped()
             VStack(alignment:.leading,spacing:compact ? 4 : 6) {
                 HStack(spacing:0) {
                     if let c = group.counts {

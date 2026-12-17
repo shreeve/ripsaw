@@ -339,11 +339,12 @@ struct Pool: Codable {
 }
 
 /// The list header: "4 labels · 9 jobs · 7 running · 91 waiting", zero terms dropped.
+/// Labels show only when some label holds more than one job: "2 jobs · 2 running".
 func headerText(_ p: Pool, labels shown: Int) -> String {
     let labels = p.labels ?? shown
     if p.jobs == 0 { return "No jobs" }
     var parts = [String]()
-    if labels > 0 && p.jobs > 0 { parts.append(taskCount(labels,"label")) }
+    if labels > 0 && labels != p.jobs { parts.append(taskCount(labels,"label")) }
     parts.append(taskCount(p.jobs,"job"))
     if p.live > 0 { parts.append("\(p.live.formatted()) running") }
     if p.queued > 0 { parts.append("\(p.queued.formatted()) waiting") }
