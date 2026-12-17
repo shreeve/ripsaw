@@ -26,6 +26,7 @@ type jobView struct {
 	Running     int    `json:"running"`
 	Done        int    `json:"done"`
 	Failed      int    `json:"failed"`
+	Cancelled   int    `json:"cancelled,omitempty"` // inputs that will never start
 	Held        string `json:"held,omitempty"`
 	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
@@ -117,7 +118,7 @@ func (s *server) cpuView() cpuView {
 
 func view(j *pool.Job) jobView {
 	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
-		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Held: j.Blocked()}
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked()}
 }
 
 func durationText(d time.Duration) string {

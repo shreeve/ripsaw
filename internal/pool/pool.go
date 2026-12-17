@@ -34,7 +34,9 @@ type Job struct {
 	ID                    int
 	Running, Done, Failed int
 	Retried               int // failed attempts put back in the queue
+	Dropped               int // unstarted inputs withdrawn by cancel --waiting
 	Cancelled             bool
+	trimmed               bool // no more starts, retries included
 	next                  int
 	retry                 []attempt
 	service               float64
@@ -699,6 +701,45 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 	}
 }
 
+// Withdraw drops a job's unstarted inputs and queued retries, and stops
+// further retries. Running attempts continue. The job ends when they exit.
+// It returns how many inputs it dropped.
+func (p *Pool) Withdraw(j *Job) int {
+	n := j.Waiting()
+	j.Dropped += n
+	j.next, j.retry, j.trimmed = j.Count, nil, true
+	delete(p.turn, j)
+	if j.Complete() {
+		p.remove(j)
+	}
+	return n
+}
+
+// SetMax changes a running job's concurrency limit. Zero removes it. A
+// lower limit only holds new starts; running attempts continue.
+func (j *Job) SetMax(n int) { j.Max = n }
+
+// SetLabelLimit replaces the --max-label of every outstanding submission
+// with this exact label. Zero removes the limit. It reports false if no
+// submission has the label.
+func (p *Pool) SetLabelLimit(label string, n int) bool {
+	found := false
+	for _, j := range p.Jobs {
+		if j.Label == label {
+			j.MaxLabel, found = n, true
+		}
+	}
+	if found {
+		delete(p.labelLimits, label)
+		for _, j := range p.Jobs {
+			if j.Label == label {
+				p.includeLimit(j)
+			}
+		}
+	}
+	return found
+}
+
 func (p *Pool) Cancel(j *Job) {
 	j.Cancelled = true
 	j.retry = nil
@@ -783,7 +824,7 @@ func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
 	switch {
 	case code == 0:
 		j.Done++
-	case !j.Cancelled && x.Try <= j.Retries:
+	case !j.Cancelled && !j.trimmed && x.Try <= j.Retries:
 		j.retry = append(j.retry, attempt{x.Index, x.Try + 1})
 		j.Retried++
 	default:

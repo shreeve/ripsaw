@@ -479,6 +479,10 @@ func (s *server) request(c *client) (stop bool) {
 		}
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})
+	case "set-job":
+		s.setJob(c)
+	case "cancel-waiting":
+		s.cancelWaiting(c)
 	case "cancel":
 		for j := range s.jobs {
 			if j.ID == c.ID {
@@ -674,8 +678,16 @@ func (s *server) finish(t *pool.Task, code int, cpu time.Duration) {
 }
 
 func (s *server) complete(j *pool.Job) {
-	if j.Complete() {
-		s.watch.finished(j, s.jobs[j])
+	if b := s.jobs[j]; b != nil && j.Complete() {
+		if j.Dropped > 0 {
+			// cancel --waiting: a job with no failure ends as cancelled.
+			if b.result.Code == 0 {
+				b.result.Code = 130
+			}
+			b.result.Error = fmt.Sprintf("cancelled: %d done, %d failed, %d cancelled", j.Done, j.Failed, withdrawn(j))
+		}
+		b.result.Max, b.result.MaxLabel, b.result.Cancelled = j.Max, j.MaxLabel, withdrawn(j)
+		s.watch.finished(j, b)
 	}
 	if j.Solo || s.pool.Solo() != nil {
 		s.notifySolo()

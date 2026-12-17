@@ -32,7 +32,7 @@ func (s *server) remember(id int, outcome string) {
 
 func outcome(b *batch) string {
 	switch {
-	case b.result.Code == 130 && b.result.Error == "cancelled":
+	case b.result.Code == 130 && strings.HasPrefix(b.result.Error, "cancelled"):
 		return "cancelled"
 	case b.result.Code != 0:
 		return "failed"

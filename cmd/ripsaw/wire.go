@@ -52,6 +52,10 @@ type reply struct {
 	Update   *jobView  `json:"progress,omitempty"`
 	// Prerequisites of a final reply as they finished, for result.json.
 	After []afterResult `json:"after,omitempty"`
+	// A final reply's limits as they ended, and inputs that never started.
+	Max       int `json:"max,omitempty"`
+	MaxLabel  int `json:"max_label,omitempty"`
+	Cancelled int `json:"cancelled,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }
@@ -136,6 +140,9 @@ func send(c *net.UnixConn, r request) error {
 	// A plain "set" could silently ignore a new JSON field.
 	if r.Op == "set" && r.Changes.Disk != nil {
 		r.Op = "set-disk"
+	}
+	if r.Op == "set" && (r.Changes.JobMax != nil || r.Changes.LabelMax != nil) {
+		r.Op = "set-job"
 	}
 	var rights []byte
 	if r.Op == "run" && r.Detach {

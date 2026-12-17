@@ -26,8 +26,9 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
-  ripsaw cancel ID
+  ripsaw cancel [--waiting] ID [LABEL]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
+  ripsaw set --job ID --max n|none   or   ripsaw set --label project:job --max-label n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
   ripsaw stop
@@ -212,10 +213,20 @@ func cli(args []string) int {
 			return fail(2, "usage: ripsaw stop")
 		}
 	case "cancel":
-		if len(args) != 2 {
-			return fail(2, "usage: ripsaw cancel ID")
+		const cancelUsage = "usage: ripsaw cancel ID, or ripsaw cancel --waiting ID [LABEL]"
+		rest := args[1:]
+		if len(rest) > 0 && rest[0] == "--waiting" {
+			// Running tasks continue. An optional label guards against
+			// a mistyped ID.
+			r.Op, rest = "cancel-waiting", rest[1:]
+			if len(rest) == 2 {
+				r.Spec.Label, rest = rest[1], rest[:1]
+			}
 		}
-		r.ID, _ = strconv.Atoi(args[1])
+		if len(rest) != 1 {
+			return fail(2, cancelUsage)
+		}
+		r.ID, _ = strconv.Atoi(rest[0])
 		if r.ID <= 0 {
 			return fail(2, "expected a positive job ID")
 		}
@@ -333,7 +344,11 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 		}
 		if j := msg.Update; j != nil {
-			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   %s tasks/s   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed, number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
+			fmt.Fprintf(os.Stderr, "\r%s   %d/%d finished   %d live   %d failed   ", j.Label, j.Done+j.Failed, j.Total, j.Running, j.Failed)
+			if j.Cancelled > 0 {
+				fmt.Fprintf(os.Stderr, "%d cancelled   ", j.Cancelled)
+			}
+			fmt.Fprintf(os.Stderr, "%s tasks/s   ", number(roundAt(float64(j.Done+j.Failed)/time.Since(start).Seconds(), 10)))
 			if j.DiskWaitMS != nil {
 				fmt.Fprintf(os.Stderr, "waiting for disk I/O (%dms)   ", *j.DiskWaitMS)
 			}
@@ -353,6 +368,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
+			}
+			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
 			if len(r.Spec.After) > 0 && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support --after. Check ripsaw version")
