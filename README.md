@@ -227,7 +227,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
-| `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. Switch the pool once idle. |
+| `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. The pool hands over at once. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
@@ -301,17 +301,22 @@ ripsaw update
 
 Run this on each host as the installing user, outside any Ripsaw task.
 Leave `RIPSAW_HOME` unset to reach the shared pool. The command updates
-the executable you invoked to the latest stable release. If the pool is
-busy, the command returns once the pool has accepted the update. You can close the terminal. New submissions
-continue normally. The pool switches **at the first idle moment**, even if
-its usual idle timeout is disabled.
+the executable you invoked to the latest stable release, then the pool
+**hands over to it at once**, busy or idle. Queued tasks, running tasks,
+connected and detached jobs, retries, solo turns, settings and job numbers
+all carry over. The pool keeps its socket and PID. Connected clients keep
+their connection and get their usual result and exit code. Observers
+reconnect. No running pool means the next launch uses the new executable.
 
-A sleeping job still counts. Queued, detached, solo and retrying work must
-finish too. No running pool means the next launch uses the new executable.
-An idle pool switches immediately. The built-in and delegated Linux pools
-keep their socket, PID, job numbering and settings. Observers should
-reconnect to the new stream after the handoff.
-Continuous work can defer a switch indefinitely.
+Before switching, the new executable checks the pool's saved state. If the
+check fails, the pool keeps serving everything on the old version and the
+command prints why. `status --json` shows it in `update_error`.
+
+A pool older than v0.2.2 can only switch when idle. For that one update the
+command returns once the pool accepts it, and the pool switches at its first
+idle moment. `ripsaw update --drain 2m` holds new submissions at the client
+for up to two minutes while it empties. Continuous work can defer that
+switch, so a busy host may need a planned restart once.
 
 ```sh
 ripsaw version
@@ -319,8 +324,8 @@ ripsaw status --json    # when a pool is running
 ```
 
 `Client` and `Pool` show the two Git commits. `Release` identifies the installed
-client. While a switch is pending, the Pool line names the target.
-JSON reports `client_release`, `pool_release` and, during a wait,
+client. While an idle switch is pending on an older pool, the Pool line names the target.
+JSON reports `client_release`, `pool_release` and, during such a wait,
 `pending_release`. On an idle laptop, `Pool   not running` is normal.
 
 ### Upgrade from v0.1.0 or a source build

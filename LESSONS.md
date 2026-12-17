@@ -120,12 +120,23 @@ A cleanup failure now fails only that attempt, with 125, under the job's usual r
 
 During a rolling upgrade, two busy Linux pools still served the previous
 binary more than 25 minutes after accepting a new target. Both had zero
-queued tasks but still owned running children. A pause inside dispatch
-would strand accepted work and prevent the very condition needed to switch.
-An optional [bounded drain](DESIGN.md#updating-a-busy-pool) waits before
-submission instead. Test it with a connected job, an accepted batch, a
-late detached caller and a real process handoff. Also check timeout and
-updater exit so a failed upgrade cannot leave a stale admission lock.
+queued tasks but still owned running children. On 2026-12-17 burst had
+24,000 tasks queued behind a pending switch, and pup and pop were in the
+same state. A switch that needs an idle pool can wait for days. A pause
+inside dispatch would strand accepted work and prevent the very condition
+needed to switch. The bounded `--drain` only shortened the wait.
+
+The pool now [hands over at once](DESIGN.md#updating-a-busy-pool). It
+stops between events, saves everything, lets the new executable check
+the state, and execs in place. The PID keeps its children, so nothing
+needs relaying and there is one CPU charge. The one hazard was a
+goroutine that had reaped a child and not yet posted its exit when
+`exec` discarded it. Only the loop reaps now. Test it with hundreds of
+queued inputs, running tasks that fail, time out and exit nonzero, a
+detached job and a stream of new submissions across the switch
+(`TestHandoverUnderLoad`), a connected job reading stdin
+(`TestHandoverKeepsConnectedJob`), a failed check or exec
+(`TestHandoverRollback`) and a delegated cgroup pool (`TestDelegatedPool`).
 
 ## How to recognize a regression
 

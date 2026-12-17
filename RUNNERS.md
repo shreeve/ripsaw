@@ -59,7 +59,8 @@ pinned on all machines. The installer leaves any running pool in place.
 
 For a development build from source, use Go 1.24+ and, on macOS, the
 Command Line Tools. Lean is optional. Skip the clone if you have a checkout.
-Coordinate upgrades with the pool owner and let active jobs finish first.
+Coordinate upgrades with the pool owner. `ripsaw update` hands a busy pool
+over without stopping its jobs. A connected run keeps going through it.
 
 ```sh
 repo="$HOME/Data/Code/ripsaw"
