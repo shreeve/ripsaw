@@ -19,6 +19,7 @@ struct RipsawApp: App {
                 }
 
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.shutdown() }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)) { _ in model.sleep() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in model.wake() }
         }
         .windowStyle(.hiddenTitleBar)
@@ -100,11 +101,6 @@ enum Ink {
 func decimal(_ n: Double?, places: Int = 1) -> String {
     n.map { String(format:"%.*f",places,$0) } ?? "—"
 }
-func balance(_ n: Double) -> String {
-    // Rounding must never imply that a whole CPU is available.
-    if n < 1 && n >= 0.95 { return "<1" }
-    return String(format:"%+.1f",abs(n) < 0.05 ? 0 : n).replacingOccurrences(of:"-",with:"−")
-}
 /// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
 /// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
@@ -116,27 +112,6 @@ func diskModeName(_ mode: String?) -> String {
     case nil: return "Unavailable"
     }
 }
-/// The headline figure: never more than the host's idle CPUs.
-func shownAvailable(spare: Double, idle: Double?) -> Double { idle.map { min(spare,$0) } ?? spare }
-func shownAvailable(_ h: History, _ r: Reading) -> Double {
-    let idle = r.system.host.map { host in min(Double(host.cpus),max(0,h.steady { $0.system.host?.idle } ?? host.idle)) }
-    return shownAvailable(spare:h.steady { $0.pool.spare } ?? r.pool.spare,idle:idle)
-}
-/// CPU per task, to one decimal like every other figure.
-/// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
-/// A value that would round to 1000 moves to the next unit instead.
-func bytes(_ v: Double?) -> String {
-    guard let v else { return "—" }
-    if v < 999.5 { return String(format:"%.0f B/s", max(0,v)) }
-    var n = v
-    for unit in ["KB","MB","GB","TB"] {
-        n /= 1000
-        if n < 9.95 { return String(format:"%.1f %@/s", n, unit) }
-        if n < 999.5 || unit == "TB" { return String(format:"%.0f %@/s", n, unit) }
-    }
-    return "—"
-}
-
 struct Mark: View {
     var label: String
     var side: CGFloat = 28
@@ -211,7 +186,6 @@ struct Dashboard: View {
     @Bindable var m: Monitor
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var showingTray = false
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 1070
@@ -269,6 +243,17 @@ struct Dashboard: View {
                 Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:82) }
                     .buttonStyle(Pill(primary:true)).disabled(!m.canSubmit)
             }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? 10 : 22)
+            HStack(spacing:8) {
+                hostPicker(narrow)
+                HostsOverviewButton(m:m,narrow:narrow)
+            }
+        }.frame(height:68).background {
+            if #available(macOS 15, *) { Rectangle().fill(Ink.bar).gesture(WindowDragGesture()) }
+            else { Ink.bar }
+        }.overlay(alignment:.bottom) { Ink.line.frame(height:1) }
+    }
+
+    private func hostPicker(_ narrow: Bool) -> some View {
             HStack(spacing:0) {
                 let slots = narrow ? 3 : 4
                 let first = Array(m.targets.prefix(slots))
@@ -284,10 +269,6 @@ struct Dashboard: View {
                 Capsule().fill(scheme == .dark ? Color.white.opacity(0.075) : Color(red:0.876,green:0.9,blue:0.93))
                     .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : Color("RSEdge").opacity(0.9)) }
             }
-        }.frame(height:68).background {
-            if #available(macOS 15, *) { Rectangle().fill(Ink.bar).gesture(WindowDragGesture()) }
-            else { Ink.bar }
-        }.overlay(alignment:.bottom) { Ink.line.frame(height:1) }
     }
 
     private func targetButton(_ item: SystemTarget, narrow: Bool) -> some View {
@@ -348,16 +329,6 @@ struct Dashboard: View {
             if narrow && m.current != nil { Button("Inspector") { m.sheet = .inspector } }
             if !m.output.isEmpty { Button("Output") { m.sheet = .output } }
             if locked && !narrow { Button("Exclusive access") { m.sheet = .inspector } }
-            if m.current != nil && !narrow {
-                Button { showingTray.toggle() } label: {
-                    Label("Menu bar",systemImage:"menubar.rectangle")
-                        .frame(height:30).contentShape(Rectangle())
-                }
-                .help("Show the menu bar summary for this host")
-                .popover(isPresented:$showingTray,arrowEdge:.top) {
-                    Tray(m:m,inDashboard:true)
-                }
-            }
             Button("Help") { m.sheet = .help }
             Button { m.sheet = .settings } label: { Label("Settings",systemImage:"gearshape") }
         }.lineLimit(1).font(.system(size:12)).foregroundStyle(Ink.muted).padding(.horizontal,22).frame(height:42).background(Ink.bar)

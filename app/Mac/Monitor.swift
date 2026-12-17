@@ -28,10 +28,19 @@ final class Monitor {
     var problem: String?
     var busy = false
     private var config: TargetFile
-    var targets: [SystemTarget] { config.targets }
+    var targets: [SystemTarget] {
+        #if DEBUG
+        if let previewTargets { return previewTargets }
+        #endif
+        return config.targets
+    }
     #if DEBUG
     var previewTray: NSWindow?
     var expandedAtLaunch: [String] = []
+    /// Design checks: hosts and sessions for the Overview popover, and whether it opens at launch.
+    var previewTargets: [SystemTarget]?
+    var previewSessions: [String:Session] = [:]
+    var overviewAtLaunch = false
     #endif
     var previewing: Bool {
         #if DEBUG
@@ -75,6 +84,11 @@ final class Monitor {
                 displayed.endpoint.alias = target.alias
             }
             do { try loadPreview() } catch { problem = error.localizedDescription }
+            if let target = targets.first(where:{ previewSessions[$0.alias] != nil && $0.alias == d.string(forKey:"viewing") }) ?? targets.first(where:{ !$0.local && previewSessions[$0.alias] != nil }) {
+                displayed.endpoint.displayName = target.name
+                displayed.endpoint.alias = target.alias
+                session = previewSessions[target.alias] ?? Session()
+            }
         }
         #endif
     }
@@ -211,6 +225,36 @@ final class Monitor {
     }
 
     func ensureStarted() { if feeds.isEmpty { syncFeeds() } }
+
+    /// One card per configured host, in target order. The shown host uses the
+    /// displayed session; every other host has its own feed already running.
+    func hostCards(now: Date = Date()) -> [HostCard] {
+        targets.map { t in
+            let viewing = t.alias == endpoint.alias
+            return HostCard(t,session:viewing ? session : otherSession(t.alias),viewing:viewing,now:now)
+        }
+    }
+
+    private func otherSession(_ alias: String) -> Session {
+        if let feed = feeds[alias] { return feed.session }
+        #if DEBUG
+        if let s = previewSessions[alias] { return s }
+        #endif
+        return Session()
+    }
+
+    /// The Overview card's Reconnect: restart that host's feed now.
+    func reconnect(_ item: SystemTarget) {
+        guard !previewing, let feed = feeds[item.alias], !feed.paused else { return }
+        feed.start()
+    }
+
+    /// Stop every feed while the Mac sleeps. `wake()` restarts them.
+    func sleep() {
+        guard !previewing else { return }
+        cancelPending()
+        for feed in feeds.values where !feed.paused { feed.suspend("Paused while this Mac sleeps") }
+    }
 
     func shutdown() {
         cancelPending()
@@ -373,6 +417,13 @@ private final class Feed {
         child?.stop()
         child = nil
         stopProcessors()
+    }
+
+    func suspend(_ reason: String) {
+        shutdown()
+        var next = session
+        next.disconnect(reason)
+        session = next
     }
 
     func start() {

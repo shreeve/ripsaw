@@ -214,7 +214,6 @@ struct Numbers: View {
 
 struct Tray: View {
     @Bindable var m: Monitor
-    var inDashboard = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -268,14 +267,9 @@ struct Tray: View {
             }
             Ink.line.frame(height:1).padding(.top,20).padding(.bottom,14)
             HStack {
-                if inDashboard {
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(Pill(primary:true)).keyboardShortcut(.cancelAction)
-                } else {
-                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Pill())
-                    Spacer()
-                    Button("Open Ripsaw") { show() }.buttonStyle(Pill(primary:true))
-                }
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Pill())
+                Spacer()
+                Button("Open Ripsaw") { show() }.buttonStyle(Pill(primary:true))
             }
         }.padding(21).frame(width:345).font(.system(size:13)).monospacedDigit()
             .foregroundStyle(Ink.main).background(Ink.panel).buttonStyle(.plain)
@@ -284,10 +278,8 @@ struct Tray: View {
     }
     func show(_ g: Group? = nil) {
         dismiss()
-        if !inDashboard {
-            openWindow(id:"main")
-            NSApp.activate(ignoringOtherApps:true)
-        }
+        openWindow(id:"main")
+        NSApp.activate(ignoringOtherApps:true)
         if let g { m.expanded = g.id }
     }
 }

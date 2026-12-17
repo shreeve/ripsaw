@@ -1,0 +1,199 @@
+import XCTest
+@testable import RipsawCore
+
+final class FleetTests: XCTestCase {
+    let end = 1_800_000_000_000
+
+    func reading(_ stamp: Int, cpus: Int = 10, busy: Double = 4, jobs: Double? = 1, queued: Int = 0,
+                 holds: [String:Int] = [:], failed: Int? = nil, system: (inout Metrics) -> Void = { _ in }) -> Reading {
+        // nil: a running task too new to measure.
+        let groups = [Group(label:"a",jobs:1,live:1,queued:queued,cpus:jobs,holds:holds)]
+        let balance = Double(cpus) - (jobs ?? 0)
+        let pool = Pool(pid:1,budget:cpus,balance:balance,charge:jobs ?? 0,max_live:40,sample_ms:250,jobs:groups.count,
+                        live:groups.count,queued:queued,starts:"0",available:balance,host_idle:Double(cpus)-busy,failed_total:failed)
+        var m = Metrics(host:Host(cpus:cpus,busy:busy,idle:Double(cpus)-busy),memory_state:"normal")
+        system(&m)
+        return Reading(stream:"s",seq:stamp,stamp:stamp,pool:pool,groups:groups,system:m)
+    }
+
+    func session(_ readings: [Reading]) -> Session {
+        var s = Session()
+        s.accept(.hello("s","h",250),uptime:0)
+        for (i,r) in readings.enumerated() { s.accept(.reading(r),uptime:Double(i)) }
+        return s
+    }
+
+    func testFormats() {
+        XCTAssertEqual(compactCount(0),"0")
+        XCTAssertEqual(compactCount(8232),8232.formatted())
+        XCTAssertEqual(compactCount(99_999),99_999.formatted())
+        XCTAssertEqual(compactCount(142_400),"142K")
+        XCTAssertEqual(compactCount(1_234_567),"1.2M")
+        XCTAssertEqual(compactCount(42_000_000),"42M")
+        XCTAssertEqual(ago(2),"just now")
+        XCTAssertEqual(ago(40),"40s ago")
+        XCTAssertEqual(ago(250),"4 min ago")
+        XCTAssertEqual(ago(7200),"2 h ago")
+        XCTAssertEqual(balance(2.6),"+2.6")
+        XCTAssertEqual(balance(0.97),"<1")
+        XCTAssertEqual(balance(-1.4),"−1.4")
+        XCTAssertEqual(bytes(612),"612 B/s")
+        XCTAssertEqual(bytes(38e6),"38 MB/s")
+    }
+
+    func testDiskChipFollowsServer() {
+        var m = Metrics()
+        XCTAssertEqual(HostChip.disk(m),HostChip(text:"Disk —",tone:.quiet))
+        m.disk_state = "warming"
+        XCTAssertEqual(HostChip.disk(m).tone,.quiet)
+        m.disk_state = "idle"
+        XCTAssertEqual(HostChip.disk(m),HostChip(text:"Disk ok",tone:.calm))
+        // Load and stall alone never turn the chip amber: only the server's state does.
+        m.disk_state = "normal"; m.disk_load = [9,9,9]; m.disk_stall = [40,40,40]
+        XCTAssertEqual(HostChip.disk(m).text,"Disk ok")
+        m.disk_state = "pressure"
+        XCTAssertEqual(HostChip.disk(m),HostChip(text:"Disk busy",tone:.warn))
+        m.disk_mode = "auto"; m.disk_waiting = 14
+        XCTAssertEqual(HostChip.disk(m).text,"Disk busy · 14 wait")
+    }
+
+    func testMemoryChip() {
+        var m = Metrics(memory_state:"normal")
+        XCTAssertEqual(HostChip.memory(m),HostChip(text:"Memory ok",tone:.calm))
+        for state in ["warning","high","critical"] {
+            m.memory_state = state
+            XCTAssertEqual(HostChip.memory(m),HostChip(text:"Memory tight",tone:.warn))
+        }
+        m.memory_guard = true
+        XCTAssertEqual(HostChip.memory(m),HostChip(text:"Memory · work held",tone:.bad))
+        m.memory_cause = "out-of-memory kill"
+        XCTAssertEqual(HostChip.memory(m),HostChip(text:"Out of memory",tone:.bad))
+        XCTAssertEqual(HostChip.memory(Metrics()).tone,.quiet)
+        XCTAssertNil(HostChip.failures(0))
+        XCTAssertEqual(HostChip.failures(3)?.text,"3 failed in 15 min")
+    }
+
+    func testHoldLine() {
+        let r = reading(end,queued:8232,holds:["job limit":8000,"cpu":232])
+        XCTAssertEqual(HoldLine.make(r,free:12.1),HoldLine(text:"Waiting: at its at-a-time limit",severe:false))
+        // No free CPU: the wait explains itself.
+        XCTAssertNil(HoldLine.make(r,free:0.4))
+        XCTAssertNil(HoldLine.make(reading(end),free:5))
+        let unknown = reading(end,queued:5,holds:["unreported":4,"label limit":1])
+        XCTAssertEqual(HoldLine.make(unknown,free:3)?.text,"Waiting: label limit reached")
+        let guarded = reading(end,queued:3,holds:["memory pressure":3]) { $0.memory_guard = true; $0.memory_cause = "out-of-memory kill" }
+        XCTAssertEqual(HoldLine.make(guarded,free:-1.4),HoldLine(text:"Work held: out-of-memory kill",severe:true))
+    }
+
+    func testLayout() {
+        XCTAssertEqual((1...7).map(FleetLayout.columns),[1,2,3,2,3,3,3])
+        XCTAssertEqual(FleetLayout.width(1),268)
+        XCTAssertEqual(FleetLayout.width(2),516)
+        XCTAssertEqual(FleetLayout.width(3),764)
+        XCTAssertEqual(FleetLayout.width(4),516)
+        XCTAssertEqual(FleetLayout.width(5),764)
+        XCTAssertEqual(FleetLayout.rows(4),[[0,1],[2,3]])
+        XCTAssertEqual(FleetLayout.rows(5),[[0,1,2],[3,4]])
+        XCTAssertEqual(FleetLayout.rows(9),[[0,1,2],[3,4,5]])
+        XCTAssertEqual(FleetLayout.hidden(5),0)
+        XCTAssertEqual(FleetLayout.hidden(9),3)
+    }
+
+    func testSparkLinearTimeAndGaps() {
+        // Ten minutes of readings, a three-minute gap, then two minutes up to now.
+        var values = stride(from:900,to:300,by:-1).map { reading(end - $0*1000,busy:4,jobs:1) }
+        values += stride(from:120,through:0,by:-1).map { reading(end - $0*1000,busy:6,jobs:2) }
+        let s = session(values)
+        let spark = Spark.cpu(s.history,end:end,buckets:90)
+        XCTAssertEqual(spark.runs.count,2)
+        XCTAssertEqual(spark.last?.x ?? 0,1,accuracy:0.01)
+        XCTAssertEqual(spark.last?.a ?? 0,2,accuracy:0.01)
+        XCTAssertEqual(spark.last?.b ?? 0,4,accuracy:0.01)
+        XCTAssertEqual(spark.runs[0].first?.x ?? 1,0,accuracy:0.01)
+        XCTAssertEqual(spark.peak,6,accuracy:0.01)
+        // A host connected two minutes ago fills only the right side.
+        let short = Spark.cpu(session(Array(values.suffix(121))).history,end:end,buckets:90)
+        XCTAssertEqual(short.runs.count,1)
+        XCTAssertGreaterThan(short.runs[0].first?.x ?? 0,0.85)
+    }
+
+    func testSparkKeepsJobsThroughUnmeasuredReadings() {
+        let values = [reading(end-2000,busy:5,jobs:3),reading(end-1000,busy:5,jobs:nil),reading(end,busy:5,jobs:nil)]
+        let spark = Spark.make(values,end:end,buckets:900) { _ in nil }
+        XCTAssertTrue(spark.isEmpty)
+        let cpu = Spark.cpu(session(values).history,end:end,buckets:900)
+        XCTAssertEqual(cpu.last?.a,3)
+        XCTAssertEqual(cpu.last?.b,2)
+    }
+
+    func testCardPhases() {
+        let now = Date(timeIntervalSince1970:Double(end)/1000)
+        let target = SystemTarget(name:"pup",alias:"pup")
+        XCTAssertEqual(HostCard(target,session:Session(),viewing:false,now:now).phase,.connecting)
+        var paused = target; paused.paused = true
+        XCTAssertEqual(HostCard(paused,session:Session(),viewing:false,now:now).phase,.paused)
+
+        var s = session([reading(end-1000),reading(end)])
+        let live = HostCard(target,session:s,viewing:true,now:now)
+        XCTAssertEqual(live.phase,.live)
+        XCTAssertEqual(live.cpuText,"10 CPUs")
+        XCTAssertEqual(live.free ?? 0,6,accuracy:0.001)
+        XCTAssertEqual(live.chips.map(\.text),["Disk —","Memory ok"])
+
+        s.disconnect("Timed out")
+        let stale = HostCard(target,session:s,viewing:false,now:now.addingTimeInterval(40))
+        XCTAssertEqual(stale.phase,.stale(seconds:40))
+        XCTAssertNotNil(stale.free)
+
+        let lost = HostCard(target,session:s,viewing:false,now:now.addingTimeInterval(240))
+        XCTAssertEqual(lost.phase,.offline(reason:"Timed out",seen:240))
+        // No stale numbers that look live.
+        XCTAssertNil(lost.free)
+        XCTAssertTrue(lost.chips.isEmpty)
+        XCTAssertFalse(lost.cpuSpark.isEmpty)
+        XCTAssertLessThan(lost.cpuSpark.last?.x ?? 1,0.8)
+
+        var never = Session()
+        never.disconnect("Host key verification failed")
+        XCTAssertEqual(HostCard(target,session:never,viewing:false,now:now).phase,.offline(reason:"Host key verification failed",seen:nil))
+    }
+
+    func testCardFiguresAndFailures() {
+        let now = Date(timeIntervalSince1970:Double(end)/1000)
+        // pup from the design: 22 CPUs, Jobs 8.7, Other 1.2, Idle 12.1, failures rising inside the window.
+        let rows = (0...8).map { i in
+            reading(end - (8-i)*1000,cpus:22,busy:9.9,jobs:8.7,queued:8232,holds:["job limit":8232],failed:i < 4 ? 7 : 10) {
+                $0.disk_state = "pressure"; $0.read_bytes_per_sec = 30e6; $0.write_bytes_per_sec = 8e6
+            }
+        }
+        let card = HostCard(SystemTarget(name:"pup",alias:"pup"),session:session(rows),viewing:true,now:now)
+        XCTAssertEqual(card.free ?? 0,12.1,accuracy:0.001)
+        XCTAssertEqual(card.cpu?.jobs,8.7)
+        XCTAssertEqual(card.cpu?.idle,12.1)
+        XCTAssertEqual(card.cpu?.other ?? 0,1.2,accuracy:0.001)
+        XCTAssertEqual(card.cpu?.busy ?? 0,0.45,accuracy:0.001)
+        XCTAssertEqual(card.disk ?? 0,38e6,accuracy:1)
+        XCTAssertNil(card.network)
+        XCTAssertEqual(card.hold?.text,"Waiting: at its at-a-time limit")
+        XCTAssertEqual(card.chips.map(\.text),["Disk busy","Memory ok","3 failed in 15 min"])
+        XCTAssertEqual(card.freeTone,.calm)
+        XCTAssertTrue(card.accessibility.hasPrefix("pup, 22 CPUs, 12.1 free, 45 percent busy, 1 job"))
+        XCTAssertTrue(card.detail.contains("Jobs 8.7 · Other 1.2 · Idle 12.1 CPUs"))
+
+        let total = FleetTotal([card,HostCard(SystemTarget(name:"x",alias:"x"),session:Session(),viewing:false,now:now)])
+        XCTAssertEqual(total.cpus,22)
+        XCTAssertEqual(total.free ?? 0,12.1,accuracy:0.001)
+
+        // A since-start total that never moves shows no chip.
+        let steady = (0...3).map { reading(end - (3-$0)*1000,failed:50) }
+        XCTAssertEqual(HostCard.recentFailures(session(steady).history),0)
+    }
+
+    func testBudgetBelowCPUs() {
+        var r = reading(end,cpus:96,busy:24,jobs:22)
+        r.pool = Pool(pid:1,budget:64,balance:42,charge:22,max_live:40,sample_ms:250,jobs:1,live:1,queued:0,starts:"0")
+        let card = HostCard(SystemTarget(name:"burst",alias:"burst"),session:session([r]),viewing:false,
+                            now:Date(timeIntervalSince1970:Double(end)/1000))
+        XCTAssertEqual(card.cpuText,"96 CPUs · 64 budget")
+    }
+}

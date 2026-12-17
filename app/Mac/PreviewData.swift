@@ -34,6 +34,7 @@ extension Monitor {
         let dir = URL(fileURLWithPath:defaults.string(forKey:"fixture")!)
         let scene = defaults.integer(forKey:"scene")
         if scene == 36 || scene == 37 { progressExample(scrolling:scene == 37); return }
+        if scene == 38 || scene == 39 { overviewExample(trouble:scene == 39); return }
         if scene == 19 {
             let pool = Pool(pid:6842,budget:12,balance:12,charge:0,max_live:48,sample_ms:100,jobs:0,live:0,queued:0,starts:"0")
             session.accept(.reading(Reading(stream:"idle",seq:2,stamp:1797439308000,pool:pool,groups:[],system:Metrics())),uptime:0)
@@ -232,6 +233,98 @@ extension Monitor {
                 append(i,to:&self.session)
             }
         }
+    }
+}
+#endif
+
+#if DEBUG
+extension Monitor {
+    // Overview popover specimen: scene 38 is three healthy hosts, scene 39 the
+    // other card states (offline, paused, exclusive with an OOM kill, connecting).
+    fileprivate struct HostSpec {
+        var cpus = 10, budget = 10
+        var jobsCPU = 0.0, other = 0.0
+        var jobs = 0, running = 0, waiting = 0
+        var holds: [String:Int] = [:]
+        var disk = 200.0, net = 300.0
+        var diskState = "normal", diskMode = "observe"
+        var load: [Double]? = nil, stall: [Double]? = nil
+        var memoryGuard = false, cause: String? = nil
+        var solo: Solo? = nil
+        var failedFrom = 0, failedTo = 0
+        var minutes = 15.0
+        var endAgo = 0.0
+        /// The CPU trace, by fraction of the 15 minutes (0 oldest, 1 now): (jobs, other).
+        var shape: (Double) -> (Double,Double) = { _ in (0,0) }
+    }
+
+    fileprivate func hostSession(_ name: String,_ h: HostSpec) -> Session {
+        var s = Session()
+        let now = Date().timeIntervalSince1970
+        let uptime = ProcessInfo.processInfo.systemUptime
+        s.accept(.hello(name,name,1000,rates:true),uptime:uptime-900)
+        let count = Int(h.minutes*60)
+        for i in 0...count {
+            let age = h.endAgo + Double(count-i)
+            let f = 1 - age/900
+            let last = i >= count - 3
+            var (jobs,other) = last ? (h.jobsCPU,h.other) : h.shape(f)
+            if !last { jobs += 0.12*sin(Double(i)/7); other += 0.1*cos(Double(i)/5) }
+            let busy = min(Double(h.cpus),max(0,jobs+other))
+            let groups = h.jobs == 0 ? [] : [Group(label:name+":work",jobs:h.jobs,live:h.running,queued:h.waiting,cpus:max(0,jobs),holds:h.holds)]
+            let balance = Double(h.budget) - jobs - (busy >= Double(h.cpus) ? other : 0)
+            let pool = Pool(pid:4000,budget:h.budget,balance:balance,charge:Double(h.budget)-balance,max_live:h.cpus*4,sample_ms:250,
+                            jobs:h.jobs,live:h.running,queued:h.waiting,starts:"0",solo:h.solo,available:balance,host_idle:Double(h.cpus)-busy,
+                            failed_total:i < count/2 ? h.failedFrom : h.failedTo)
+            let wobble = 1 + 0.25*sin(Double(i)/9)
+            var m = Metrics(host:Host(cpus:h.cpus,busy:busy,idle:Double(h.cpus)-busy),alignedCPU:true,memory_state:"normal",
+                            memory_guard:h.memoryGuard,memory_cause:h.cause,disk_mode:h.diskMode,disk_state:h.diskState,disk_waiting:0)
+            m.read_bytes_per_sec = h.disk*0.7*(last ? 1 : wobble*(f > 0.6 ? 1 : 0.05))
+            m.write_bytes_per_sec = h.disk*0.3*(last ? 1 : wobble*(f > 0.6 ? 1 : 0.05))
+            m.rx_bytes_per_sec = h.net*0.1*(last ? 1 : wobble)
+            m.tx_bytes_per_sec = h.net*0.9*(last ? 1 : wobble)
+            m.disk_load = h.load
+            m.disk_stall = h.stall
+            let stamp = Int((now - age)*1000)
+            s.accept(.reading(Reading(stream:name,seq:i+2,stamp:stamp,pool:pool,groups:groups,system:m)),uptime:uptime-age)
+        }
+        return s
+    }
+
+    fileprivate func overviewExample(trouble: Bool) {
+        let pop = HostSpec(cpus:10,budget:10,jobsCPU:0,other:7.4,disk:200,net:300) { f in
+            (0,6.8 + 0.9*sin(f*11) + (f > 0.62 && f < 0.85 ? 1.2 : 0)) }
+        var pup = HostSpec(cpus:22,budget:22,jobsCPU:8.7,other:1.2,jobs:1,running:12,waiting:8232,holds:["job limit":8232],
+                           disk:38e6,net:2100,diskState:"pressure",load:[2.7,2.5,2.0],stall:[3,2,2]) { f in
+            f < 0.35 ? (0,1.1) : (min(8.7,(f-0.35)*90),1.2) }
+        let burst = HostSpec(cpus:96,budget:96,jobsCPU:22,other:2,jobs:11,running:22,waiting:42,holds:["label limit":42],
+                             disk:400,net:16000) { f in (21 + 1.5*sin(f*9),2) }
+        var hosts: [(SystemTarget,Session?)] = []
+        if trouble {
+            UserDefaults.standard.register(defaults:["viewing":"pup"])
+            var offline = HostSpec(cpus:16,budget:16,jobsCPU:3,other:2,jobs:2,running:3,waiting:0) { f in (3+sin(f*20),2) }
+            offline.minutes = 10; offline.endAgo = 240
+            var lost = hostSession("build-02",offline)
+            lost.disconnect("SSH timed out")
+            var paused = Session()
+            paused.disconnect("Telemetry paused")
+            pup.jobsCPU = 22; pup.other = 1.4; pup.running = 22; pup.waiting = 310; pup.holds = ["solo job 8421":310]
+            pup.memoryGuard = true; pup.cause = "out-of-memory kill"; pup.failedFrom = 10; pup.failedTo = 13
+            pup.solo = Solo(id:8421,label:"bench:compile",state:"active",why:"Compare compiler timings")
+            pup.shape = { f in f < 0.3 ? (8,1.2) : (22,1.4) }
+            hosts = [(SystemTarget(name:"pop",alias:""),hostSession("pop",pop)),
+                     (SystemTarget(name:"build-02",alias:"build-02"),lost),
+                     (SystemTarget(name:"lab",alias:"lab",paused:true),paused),
+                     (SystemTarget(name:"pup",alias:"pup"),hostSession("pup",pup)),
+                     (SystemTarget(name:"burst",alias:"burst"),nil)]
+        } else {
+            hosts = [(SystemTarget(name:"pop",alias:""),hostSession("pop",pop)),
+                     (SystemTarget(name:"pup",alias:"pup"),hostSession("pup",pup)),
+                     (SystemTarget(name:"burst",alias:"burst"),hostSession("burst",burst))]
+        }
+        previewTargets = hosts.map(\.0)
+        for (t,s) in hosts { if let s { previewSessions[t.alias] = s } }
+        overviewAtLaunch = true
     }
 }
 #endif
