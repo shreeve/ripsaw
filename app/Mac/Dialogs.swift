@@ -252,8 +252,8 @@ struct Tray: View {
                     else if let timer = m.session.history.soloTimer {
                         Text(timer.clock(at:r.stamp)).monospacedDigit().bold()
                             .help(timer.origin == .exclusive ? "Time since exclusive access began" : "Time since the first solo task started")
-                    } else if let n = s.draining { Text("waiting for \(n.formatted()) running tasks") }
-                    else if let n = s.ordinary_turns { Text("\(n.formatted()) turns for other jobs first") }
+                    } else if let n = s.draining { Text("waiting for " + taskCount(n,"running task")) }
+                    else if let n = s.ordinary_turns { Text(taskCount(n,"turn") + " for other jobs first") }
                 }.padding(.horizontal,13).frame(height:38)
                     .foregroundStyle(s.exclusive ? Color.white : Ink.warn)
                     .background { if s.exclusive { Ink.red } else { Color("RSWarnbg") } }
@@ -267,17 +267,17 @@ struct Tray: View {
                 }
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Pair("Running",r.pool.live.formatted()).frame(height:30)
-                Pair("Ripsaw","\(decimal(r.used)) of \(r.pool.budget) CPUs").frame(height:30)
+                Pair("Ripsaw","\(decimal(r.used == nil ? nil : m.session.history.steady { $0.used })) of \(r.pool.budget) CPUs").frame(height:30)
                 Pair("Waiting",r.pool.queued.formatted()).frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other jobs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
                     .fixedSize(horizontal:false,vertical:true).font(.system(size:12)).lineSpacing(4).foregroundStyle(Ink.muted).frame(minHeight:37)
             } else if let r = m.current {
-                Pair("CPU",available(r.pool.spare)).frame(height:30)
+                Pair("CPU",available(m.session.history.steady { $0.pool.spare } ?? r.pool.spare)).frame(height:30)
                 Pair("Tasks","\(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting").frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,12)
                 ForEach(r.groups.prefix(4)) { g in
-                    Button { show(g) } label: { Pair(g.label,decimal(g.cpus)+" CPUs").frame(height:32) }
+                    Button { show(g) } label: { Pair(g.label,decimal(m.session.history.steadyCPUs(g))+" CPUs").frame(height:32) }
                 }
             }
             Ink.line.frame(height:1).padding(.top,20).padding(.bottom,14)

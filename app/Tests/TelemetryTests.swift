@@ -857,6 +857,9 @@ extension TelemetryTests {
         XCTAssertEqual(taskTime(4.04),"4.0s")
         XCTAssertEqual(rateText(2.36),"2.4 tasks/s")
         XCTAssertEqual(rateText(0.01),"0.6 tasks/min")
+        XCTAssertEqual(rateText(0.33),"0.3 tasks/s")
+        XCTAssertEqual(taskCount(1,"running task"),"1 running task")
+        XCTAssertEqual(taskCount(2,"running task"),"2 running tasks")
         XCTAssertEqual(waitWords("cpu"),"waiting for CPU")
         XCTAssertEqual(waitWords("solo job 583"),"blocked by solo job 583")
     }
@@ -930,5 +933,25 @@ extension TelemetryTests {
         solo.holds = ["solo job 8":20]
         solo.progress?.eta_reason = "waiting_for_cpu"
         XCTAssertEqual(h.outlook(for:solo),"blocked by solo job 8")
+    }
+}
+
+extension TelemetryTests {
+    // Text figures hold between half-second boundaries and average ~2 s.
+    func testSteadyFiguresChangeTwiceASecondAndAverage() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        func push(_ stamp:Int,_ cpu:Double) {
+            let g = Group(label:"one",jobs:1,live:1,cpus:cpu)
+            _ = h.add(Reading(stream:"p",seq:stamp,stamp:stamp,pool:r.pool,groups:[g],system:r.system),uptime:Double(stamp)/1000)
+        }
+        for (i,stamp) in stride(from:1000,through:3000,by:250).enumerated() { push(stamp,Double(i % 2 == 0 ? 2 : 4)) }
+        let g = Group(label:"one",jobs:1,live:1,cpus:4)
+        let at3000 = try XCTUnwrap(h.steadyCPUs(g))
+        XCTAssertEqual(at3000,3,accuracy:0.3)
+        push(3250,100)
+        XCTAssertEqual(h.steadyCPUs(g),at3000) // same half-second: unchanged
+        push(3500,100)
+        XCTAssertNotEqual(h.steadyCPUs(g),at3000)
     }
 }

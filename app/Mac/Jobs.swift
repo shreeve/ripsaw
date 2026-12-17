@@ -194,7 +194,7 @@ struct Inspector: View {
                                 Spacer()
                                 Text(String(a.try)).frame(width:30,alignment:.trailing)
                                 Text(duration(Int(a.seconds))).frame(width:80,alignment:.trailing)
-                                Text(decimal(a.measured,places:2)).bold().frame(width:54,alignment:.trailing)
+                                Text(decimal(a.measured)).bold().frame(width:54,alignment:.trailing)
                                 Image(systemName: expanded == a.id ? "chevron.up" : "chevron.down")
                             }.contentShape(Rectangle())
                         }
@@ -205,8 +205,8 @@ struct Inspector: View {
                                 if a.pending { Text("First measurement pending") }
                                 if (a.missed_samples ?? 0) >= 3 { Text("One-CPU fallback estimate") }
                                 if let d = a.demand {
-                                    Pair("Runnable threads",decimal(d.runnable_threads,places:2))
-                                    Pair("Waiting threads",decimal(d.waiting_threads,places:2))
+                                    Pair("Runnable threads",decimal(d.runnable_threads))
+                                    Pair("Waiting threads",decimal(d.waiting_threads))
                                     Text("Estimate over \(d.interval_ms) ms" + (d.partial == true ? " · partial" : ""))
                                 }
                             }.padding(10).background(Ink.shade,in:RoundedRectangle(cornerRadius:8))
@@ -370,7 +370,7 @@ struct LabelStory: View {
                 if let id = g.progress?.job_id { Text("#" + String(id)).foregroundStyle(Ink.muted) }
                 else if g.jobs > 1 { Text(taskCount(g.jobs,"job")).foregroundStyle(Ink.muted) }
                 Spacer()
-                Text(decimal(g.cpus) + " CPUs").fontWeight(.semibold)
+                Text(decimal(history.steadyCPUs(g)) + " CPUs").fontWeight(.semibold)
             }
             HStack(spacing:4) {
                 if let c = g.counts, !c.rest.isEmpty {

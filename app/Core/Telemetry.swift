@@ -414,6 +414,11 @@ extension Reading {
     }
 }
 
+/// A count with its unit, singular for one: "1 running task", "3 turns".
+func taskCount(_ count:Int,_ unit:String) -> String {
+    count.formatted() + " " + unit + (count == 1 ? "" : "s")
+}
+
 /// Elapsed time: "12s", "4m 23s", "1h 07m". Never "04:23", which reads as h:mm or m:ss.
 func duration(_ seconds: Int) -> String {
     let n = Swift.max(0,seconds)
@@ -432,9 +437,8 @@ func taskTime(_ seconds: Double) -> String {
 
 /// A finish rate. Slow jobs read better per minute than as 0.01 tasks/s.
 func rateText(_ perSecond: Double) -> String {
-    if perSecond >= 0.95 { return String(format:"%.1f tasks/s",perSecond) }
-    if perSecond >= 0.1 { return String(format:"%.2f tasks/s",perSecond) }
-    return String(format:"%.1f tasks/min",perSecond*60)
+    // One decimal everywhere; below 0.1 tasks/s, per minute keeps a digit.
+    perSecond >= 0.095 ? String(format:"%.1f tasks/s",perSecond) : String(format:"%.1f tasks/min",perSecond*60)
 }
 
 /// The scheduler's hold reasons, in the glossary's words.

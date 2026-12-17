@@ -818,6 +818,27 @@ struct History {
 }
 
 extension History {
+    /// A figure for text: the mean of about the last 2 s of readings, as of
+    /// the latest half-second boundary. It changes at most twice a second and
+    /// doesn't jump with each 250 ms reading. The chart keeps every sample.
+    func steady(_ value:(Reading) -> Double?) -> Double? {
+        guard let latest = values.last else { return nil }
+        let end = latest.stamp - latest.stamp % 500
+        var sum = 0.0, n = 0
+        for r in values.reversed() where r.stamp <= end {
+            if r.stamp <= end - 2000 { break }
+            if let v = value(r) { sum += v; n += 1 }
+            if breaks.contains(r.id) { break }
+        }
+        return n > 0 ? sum / Double(n) : value(latest)
+    }
+
+    /// A label's or job's CPUs for text, smoothed like every other figure.
+    func steadyCPUs(_ group:Group) -> Double? {
+        guard group.cpus != nil else { return nil }
+        return steady { $0.groups.first { $0.id == group.id }?.cpus }
+    }
+
     // Estimate from a continuous window for one submission. Aggregated labels
     // can gain or lose members, so their apparent slope is not a throughput.
     func pace(for group:Group) -> (rate: Double, eta: Int?)? {
@@ -908,7 +929,7 @@ extension History {
             let who = own ? "It" : "Blocked: \(s.label) (job \(s.id))"
             switch s.state {
             case "waiting":
-                return who + " wants \(place) to itself and lets other jobs take " + (s.ordinary_turns.map { "\($0.formatted()) more turns" } ?? "a turn") + " first."
+                return who + " wants \(place) to itself and lets other jobs take " + (s.ordinary_turns.map { taskCount($0,"more turn") } ?? "a turn") + " first."
             case "draining":
                 // Jobs with running tasks, from single-job rows and label lists.
                 var busy = [(id:Int,label:String)]()
@@ -927,8 +948,8 @@ extension History {
                 }
                 let groups = r.groups.filter { $0.live > 0 && $0.label != s.label }
                 var names = groups.prefix(3).map(running)
-                if groups.count > 3 { names.append("\(groups.count-3) more labels") }
-                if names.isEmpty, let n = s.draining { names = ["\(n.formatted()) running tasks"] }
+                if groups.count > 3 { names.append(taskCount(groups.count-3,"more label")) }
+                if names.isEmpty, let n = s.draining { names = [taskCount(n,"running task")] }
                 let list = names.count > 1 ? names.dropLast().joined(separator:", ") + " and " + names.last! : names.first ?? "running tasks"
                 return who + " is waiting for \(list) to finish, then runs alone on \(place)."
             default:

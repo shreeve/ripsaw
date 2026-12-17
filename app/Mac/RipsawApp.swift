@@ -105,8 +105,8 @@ func balance(_ n: Double) -> String {
 /// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
 /// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
-/// CPU per task: two decimals below one CPU, where a tenth is a big share.
-func cpuEach(_ n: Double) -> String { decimal(n, places: n < 0.995 ? 2 : 1) }
+/// CPU per task, to one decimal like every other figure.
+func cpuEach(_ n: Double) -> String { decimal(n) }
 /// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
 /// A value that would round to 1000 moves to the next unit instead.
 func bytes(_ v: Double?) -> String {

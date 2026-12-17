@@ -44,7 +44,7 @@ struct Overview: View {
         return VStack(spacing:0) {
             HStack {
                 Text("CPU").font(.system(size:21,weight:.bold))
-                    .help("The line shows total host use. The dashed line marks Ripsaw's budget of \(r.pool.budget) CPUs.")
+                    .help("The line shows total host use." + (r.pool.budget < r.system.host?.cpus ?? r.pool.budget ? " The dashed line marks Ripsaw's budget of \(r.pool.budget) CPUs." : ""))
                 if !heat, !grayLabels.isEmpty {
                     let names = grayLabels.map(\.label)
                     HStack(spacing:5) {
@@ -74,7 +74,7 @@ struct Overview: View {
         if let s = r.pool.solo { return s.title + " · " + s.label }
         if let e = m.session.history.released { return e.resumed ? "Other jobs resumed" : "\(e.label) finished its solo run" }
         if r.system.memory_guard == true { return "Holding new tasks: memory pressure" }
-        if let n = r.system.disk_waiting, n > 0 { return "\(n.formatted()) tasks waiting for disk" }
+        if let n = r.system.disk_waiting, n > 0 { return taskCount(n,"task") + " waiting for disk" }
         return r.pool.jobs == 0 ? "Nothing running" : "Running normally"
     }
 
@@ -95,8 +95,8 @@ struct Overview: View {
                 Spacer()
                 if locked, let timer = m.session.history.soloTimer {
                     Text(timer.banner(at:r.stamp)).bold().monospacedDigit().fixedSize()
-                } else if let n = solo.draining { Text("waiting for \(n.formatted()) running tasks to end") }
-                else if let n = solo.ordinary_turns { Text("other jobs take \(n.formatted()) turns first") }
+                } else if let n = solo.draining { Text("waiting for " + taskCount(n,"running task") + " to end") }
+                else if let n = solo.ordinary_turns { Text("other jobs take " + taskCount(n,"turn") + " first") }
             } else {
                 Image(systemName:m.session.history.released?.resumed == true ? "checkmark" : "waveform.path.ecg")
                 Text(eventTitle).bold()
@@ -273,10 +273,11 @@ private struct WorkloadRow: View {
             if !finished {
                 VStack(alignment:.trailing,spacing:5) {
                     // The feed has no per-job CPU; the label row above carries it.
-                    if !member { Text(decimal(group.cpus) + " CPUs").fontWeight(.semibold) }
+                    let cpus = history.steadyCPUs(group)
+                    if !member { Text(decimal(cpus) + " CPUs").fontWeight(.semibold) }
                     // The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks.
-                    if group.live > 0, let cpus = group.cpus {
-                        Text(decimal(cpus/Double(group.live),places:2) + " each").foregroundStyle(Ink.muted)
+                    if group.live > 0, let cpus {
+                        Text(decimal(cpus/Double(group.live)) + " each").foregroundStyle(Ink.muted)
                     }
                     if let p = group.progress {
                         if p.failed > 0 { Text("\(p.failed.formatted()) failed").foregroundStyle(Ink.bad) }
@@ -398,7 +399,7 @@ struct Machine: View {
         HStack(spacing:8) {
             title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
             Spacer(minLength:8)
-            let spare = r.pool.spare
+            let spare = m.session.history.steady { $0.pool.spare } ?? r.pool.spare
             let cpus = r.system.host?.cpus ?? r.pool.budget
             Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) available")
                 .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
@@ -409,7 +410,8 @@ struct Machine: View {
         .frame(height:24).padding(.top,24)
         VStack(alignment:.leading,spacing:0) {
             if let h = r.system.host, h.cpus > 0 {
-                let usage = h.busy/Double(h.cpus)
+                let steady = m.session.history.steady
+                let usage = (steady { $0.system.host?.busy } ?? h.busy)/Double(h.cpus)
                 HStack(alignment:.firstTextBaseline,spacing:6) {
                     Text(h.cpus,format:.number.grouping(.never))
                         .accessibilityLabel("\(h.cpus) logical CPUs")
@@ -427,10 +429,10 @@ struct Machine: View {
                 // to measure keeps Ripsaw's last full reading, marked with "~".
                 let recent = m.session.history.values.last { $0.used != nil && r.date.timeIntervalSince($0.date) < 15 }
                 let measured = r.groups.compactMap(\.cpus)
-                let pool = r.used ?? recent?.used ?? (measured.isEmpty ? nil : measured.reduce(0,+))
+                let pool = (r.used != nil ? steady { $0.used } : nil) ?? r.used ?? recent?.used ?? (measured.isEmpty ? nil : measured.reduce(0,+))
                 let exact = r.used != nil && r.system.alignedCPU == true
                 let cpus = Double(h.cpus)
-                let idle = (min(cpus,max(0,h.idle)) * 10).rounded() / 10
+                let idle = (min(cpus,max(0,steady { $0.system.host?.idle } ?? h.idle)) * 10).rounded() / 10
                 let ripsaw = pool.map { (min(cpus - idle,max(0,$0)) * 10).rounded() / 10 }
                 let other = max(0,cpus - idle - (ripsaw ?? 0))
                 // Retarget only the fills on each live tick. The figures stay exact,
@@ -560,9 +562,10 @@ struct Machine: View {
                         }
                     }.padding(.top,9)
                 HStack {
-                    key(network ? 2 : 0,network ? "In":"Read",bytes(a))
+                    let h = m.session.history
+                    key(network ? 2 : 0,network ? "In":"Read",bytes(a == nil ? nil : h.steady { network ? $0.system.rx_bytes_per_sec : $0.system.read_bytes_per_sec }))
                     Spacer()
-                    key(network ? 3 : 1,network ? "Out":"Write",bytes(b))
+                    key(network ? 3 : 1,network ? "Out":"Write",bytes(b == nil ? nil : h.steady { network ? $0.system.tx_bytes_per_sec : $0.system.write_bytes_per_sec }))
                 }.frame(height:22).padding(.top,8)
             } else if !network {
                 VStack(spacing:10) {
@@ -581,9 +584,6 @@ struct Machine: View {
     }
 }
 
-func taskCount(_ count:Int,_ unit:String) -> String {
-    count.formatted() + " " + unit + (count == 1 ? "" : "s")
-}
 
 // The native segmented picker can temporarily expand during selection.
 // Keep both labels and hit targets fixed, including while the mouse is down.

@@ -126,7 +126,9 @@ struct Plot: View {
                                 func x(_ r:Reading) -> CGFloat {
                                     size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
                                 }
-                                if cpu, let p = points.last?.pool {
+                                // At full budget the line only repeats the top of the chart.
+                                if cpu, let last = points.last, last.pool.budget < last.system.host?.cpus ?? last.pool.budget {
+                                    let p = last.pool
                                     let dy = baseline * max(0,1-Double(p.budget)/ceiling)
                                     var budget = Path()
                                     budget.move(to:CGPoint(x:0,y:dy)); budget.addLine(to:CGPoint(x:size.width,y:dy))
