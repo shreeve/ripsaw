@@ -1217,3 +1217,15 @@ extension TelemetryTests {
         XCTAssertFalse(h.cpusEstimated(fresh))
     }
 }
+
+extension TelemetryTests {
+    func testHeaderCountsLabelsAndDropsZeros() {
+        var p = Pool(pid:1,budget:10,balance:2,charge:8,max_live:0,sample_ms:100,jobs:9,live:7,queued:91,starts:nil)
+        p.labels = 4
+        XCTAssertEqual(headerText(p,labels:3),"4 labels · 9 jobs · 7 running · 91 waiting")
+        let idle = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:1,live:0,queued:3,starts:nil)
+        XCTAssertEqual(headerText(idle,labels:1),"1 label · 1 job · 3 waiting")
+        let empty = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:0,live:0,queued:0,starts:nil)
+        XCTAssertEqual(headerText(empty,labels:0),"No jobs")
+    }
+}

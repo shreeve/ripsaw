@@ -149,7 +149,7 @@ struct Overview: View {
             let labelWidth = labelColumn(rows,narrow:area.size.width < 865)
             VStack(spacing:0) {
                 HStack(spacing:16) {
-                    Text(taskCount(r.pool.jobs,"job") + " · \(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting")
+                    Text(headerText(r.pool,labels:r.groups.filter { $0.other != true }.count))
                         .font(.system(size:17,weight:.bold))
                     Spacer()
                     if showSearch || !m.filter.isEmpty {

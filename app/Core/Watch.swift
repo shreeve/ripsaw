@@ -85,7 +85,8 @@ struct WatchFrame: Decodable {
         let p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
                      max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,
                      live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo,
-                     available: available, host_idle: host_idle, cpu_limit: cpu_limit, done_total: done_total, failed_total: failed_total)
+                     available: available, host_idle: host_idle, cpu_limit: cpu_limit, done_total: done_total, failed_total: failed_total,
+                     labels: groups.count + omittedGroups)
         let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
                         disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,
                         io_sample_ms: rates?.window_ms,

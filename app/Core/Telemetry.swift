@@ -333,7 +333,21 @@ struct Pool: Codable {
     var available, host_idle: Double?
     var cpu_limit: String?
     var done_total, failed_total: Int?
+    /// Distinct labels, including those folded into "More labels".
+    var labels: Int?
     var spare: Double { available ?? balance }
+}
+
+/// The list header: "4 labels · 9 jobs · 7 running · 91 waiting", zero terms dropped.
+func headerText(_ p: Pool, labels shown: Int) -> String {
+    let labels = p.labels ?? shown
+    if p.jobs == 0 { return "No jobs" }
+    var parts = [String]()
+    if labels > 0 && p.jobs > 0 { parts.append(taskCount(labels,"label")) }
+    parts.append(taskCount(p.jobs,"job"))
+    if p.live > 0 { parts.append("\(p.live.formatted()) running") }
+    if p.queued > 0 { parts.append("\(p.queued.formatted()) waiting") }
+    return parts.joined(separator:" · ")
 }
 
 struct Metrics: Codable {
@@ -459,7 +473,8 @@ struct Snapshot {
         let pool = Pool(pid: s.pid, budget: s.budget, balance: s.balance, charge: Double(s.budget) - s.balance,
                         max_live: s.max_live, sample_ms: s.sample_ms, jobs: s.jobs.count, live: s.tasks.count,
                         queued: queued, starts: s.starts.map(String.init), solo: s.solo,
-                        available: s.available, host_idle: s.host_idle, cpu_limit: s.cpu_limit, done_total: s.done_total, failed_total: s.failed_total)
+                        available: s.available, host_idle: s.host_idle, cpu_limit: s.cpu_limit, done_total: s.done_total, failed_total: s.failed_total,
+                        labels: labels.count)
         let metrics = Metrics(host: s.host, memory_state: s.memory?.state ?? "unavailable", memory_guard: s.memory_pressure,
                               disk_mode: s.disk?.mode, disk_state: s.disk?.state, disk_waiting: s.disk?.waiting)
         let r = Reading(stream: "local-\(s.pid)", seq: seq, stamp: s.now_ms ?? Int(Date().timeIntervalSince1970 * 1000),
