@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/cpuset"
 	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
@@ -19,7 +20,13 @@ type Spec struct {
 	MaxLabel int `json:",omitempty"` // shared live limit across submissions with this label
 	Retries  int
 	Weight   int
-	Solo     bool // only this job may start once existing tasks have drained
+	Solo     bool  // only this job may start once existing tasks have drained
+	After    []int `json:",omitempty"` // job IDs that must exit before any task starts
+
+	// Set by the server, never by a client. Reserve gives a partitioned
+	// solo its own CPUs. Pinned is a job's own placement (run --on).
+	Reserve cpuset.Set `json:"-"`
+	Pinned  cpuset.Set `json:"-"`
 }
 
 type Job struct {
@@ -34,6 +41,8 @@ type Job struct {
 	project               *project
 	warm                  bool
 	pending, wide         int
+	after                 []*Job // prerequisites outstanding at submission
+	removed               bool   // every attempt has exited
 }
 
 type project struct {
@@ -58,6 +67,11 @@ type Task struct {
 	quietSamples    int
 	wide            bool
 	lastRead        time.Time
+	// Away means every thread runs outside the reserved CPUs of the
+	// partitioned solo. Next sets it for a start under a reservation, which
+	// the server must launch outside those CPUs. The server sets it for an
+	// older task once it has moved and verified every thread.
+	Away bool
 }
 
 // SampledAt lets diagnostics follow the same intervals as the CPU meter.
@@ -134,12 +148,136 @@ func (p *Pool) Add(s Spec) *Job {
 	s.Weight = pr.weight
 	p.nextID++
 	j := &Job{ID: p.nextID, Spec: s, project: pr}
+	// A prerequisite that already finished needs no wait. The server
+	// rejects an ID this pool never issued.
+	for _, id := range s.After {
+		for _, k := range p.Jobs {
+			if k.ID == id && !slices.Contains(j.after, k) {
+				j.after = append(j.after, k)
+			}
+		}
+	}
 	p.Jobs = append(p.Jobs, j)
 	p.includeLimit(j)
-	if j.Solo && p.solo == nil {
-		p.solo = j
-	}
+	p.claimSolo()
 	return j
+}
+
+// Prerequisite is the oldest job named by run --after that still has work
+// or live attempts, or nil once all have exited, whatever their outcome.
+func (j *Job) Prerequisite() *Job {
+	for _, k := range j.after {
+		if !k.removed {
+			return k
+		}
+	}
+	return nil
+}
+
+// DependsOn reports whether j named k in run --after.
+func (j *Job) DependsOn(k *Job) bool { return slices.Contains(j.after, k) }
+
+// A solo waiting for a prerequisite cannot take the barrier: it would
+// hold back the very job it waits for.
+func (p *Pool) claimSolo() {
+	if p.solo != nil {
+		return
+	}
+	for _, j := range p.Jobs {
+		if j.Solo && j.Prerequisite() == nil {
+			p.solo = j
+			return
+		}
+	}
+}
+
+// Reserved is the CPU list of a partitioned solo that holds the barrier.
+// Other jobs then keep running on the remaining CPUs.
+func (p *Pool) Reserved() cpuset.Set {
+	if o := p.solo; o != nil && len(p.turn) == 0 {
+		return o.Reserve
+	}
+	return nil
+}
+
+// ReservedBudget is the part of the budget a partitioned solo spends.
+// Everyone else shares the remainder.
+func (p *Pool) ReservedBudget() int { return min(len(p.Reserved()), p.Budget) }
+
+// Draining lists the live tasks of other jobs that solo j waits for. A
+// partitioned solo skips tasks pinned elsewhere and tasks the server has
+// moved off its CPUs.
+func (p *Pool) Draining(j *Job) []*Task {
+	var out []*Task
+	for t := range p.Live {
+		if t.Job == j {
+			continue
+		}
+		if len(j.Reserve) > 0 && ((t.Away && p.solo == j) || (len(t.Job.Pinned) > 0 && !t.Job.Pinned.Overlaps(j.Reserve))) {
+			continue
+		}
+		out = append(out, t)
+	}
+	slices.SortFunc(out, func(a, b *Task) int {
+		if c := a.Started.Compare(b.Started); c != 0 {
+			return c
+		}
+		return a.Job.ID - b.Job.ID
+	})
+	return out
+}
+
+// sideCharge mirrors Free for one side of a partition: the owner's tasks,
+// or everyone else's.
+func (p *Pool) sideCharge(solo bool) (charge float64, live int) {
+	var prev, cur window
+	for t := range p.Live {
+		if (t.Job == p.solo) == solo {
+			prev.add(t.previous, t.previousPending)
+			cur.add(t.Rate, t.Pending)
+			live++
+		}
+	}
+	return max(prev.charge(), cur.charge()), live
+}
+
+// sideLimit applies the CPU rule to one side of a partitioned solo. The
+// owner spends its reserved CPUs, everyone else the rest of the budget.
+// Idle time on the reserved CPUs is at most what the owner leaves unused,
+// and only the owner can use it.
+func (p *Pool) sideLimit(solo bool) string {
+	charge, live := p.sideCharge(solo)
+	budget := p.ReservedBudget()
+	if !solo {
+		budget = p.Budget - budget
+	}
+	free := float64(budget) - charge
+	if free < 1 {
+		return "budget"
+	}
+	idle, ok := p.HostIdle()
+	if !ok || live == 0 {
+		return ""
+	}
+	if !solo {
+		owner, _ := p.sideCharge(true)
+		idle -= max(0, float64(len(p.solo.Reserve))-owner)
+	}
+	if min(free, idle) < 1 {
+		return "host idle"
+	}
+	return ""
+}
+
+// OthersAvailable is what jobs outside a partitioned solo may spend.
+func (p *Pool) OthersAvailable() float64 {
+	charge, live := p.sideCharge(false)
+	free := float64(p.Budget-p.ReservedBudget()) - charge
+	if idle, ok := p.HostIdle(); ok && live > 0 {
+		owner, _ := p.sideCharge(true)
+		free = min(free, max(0, idle-max(0, float64(len(p.solo.Reserve))-owner)))
+	}
+	return free
 }
 
 // Solo is the oldest outstanding solo request. A request first yields to
@@ -247,6 +385,9 @@ func (p *Pool) Available() float64 {
 // pool may always start one task on its budget, so load outside Ripsaw can
 // slow the pool to one task at a time but never stop it.
 func (p *Pool) CPULimit() string {
+	if p.Reserved() != nil {
+		return p.sideLimit(false)
+	}
 	if p.Free() < 1 {
 		return "budget"
 	}
@@ -277,7 +418,8 @@ func (p *Pool) Blocked() string {
 	switch {
 	case len(p.Live) >= p.MaxLive:
 		return "live limit"
-	case p.CPULimit() != "":
+	case p.Reserved() == nil && p.CPULimit() != "":
+		// A partition checks CPU per side, in ordinaryBlock.
 		return "cpu"
 	case p.guarded && len(p.Live) > 0:
 		return "memory pressure"
@@ -313,20 +455,41 @@ func (p *Pool) JobBlocked(j *Job) string {
 }
 
 func (p *Pool) ordinaryBlock(j *Job) string {
+	if k := j.Prerequisite(); k != nil {
+		return "after job " + strconv.Itoa(k.ID)
+	}
+	side := false // one side of a partitioned solo
 	if owner := p.solo; owner != nil {
+		reserved := len(p.turn) == 0 && len(owner.Reserve) > 0
 		switch {
 		case len(p.turn) != 0 && j == owner:
 			return "waiting for ordinary jobs"
 		case len(p.turn) != 0 && p.turn[j]:
 			// Apply the usual gates below to each job in this finite set.
+		case reserved && j != owner && !j.Pinned.Overlaps(owner.Reserve):
+			side = true
 		case j != owner:
 			return "solo job " + strconv.Itoa(owner.ID)
+		case reserved:
+			if len(p.Draining(j)) > 0 {
+				return "draining other tasks"
+			}
+			side = true
 		case len(p.Live) != j.Running:
 			return "draining other tasks"
 		}
 	}
 	if why := j.Blocked(); why != "" {
 		return why
+	}
+	if side {
+		if p.sideLimit(j == p.solo) != "" {
+			return "cpu"
+		}
+		// Keep live places for the owner as well as CPUs.
+		if j != p.solo && len(p.Live)-p.solo.Running >= p.MaxLive-min(p.ReservedBudget(), p.MaxLive-1) {
+			return "live limit"
+		}
 	}
 	if limit := p.LabelLimit(j.Label); limit > 0 && len(p.Live) >= limit {
 		for t := range p.Live {
@@ -374,7 +537,7 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 // Within that project compare jobs. Provisional launches are charged a
 // period so a fast fill cannot give all of a wave to the first submission.
 func (p *Pool) pick() *Job {
-	if j := p.solo; j != nil && len(p.turn) == 0 {
+	if j := p.solo; j != nil && len(p.turn) == 0 && len(j.Reserve) == 0 {
 		if j.Waiting() > 0 && p.JobBlocked(j) == "" {
 			return j
 		}
@@ -423,6 +586,8 @@ func (p *Pool) Next(now time.Time) *Task {
 		j.retry = j.retry[1:]
 	}
 	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: 1, Rate: 1}
+	// The server starts every other job's task outside a reservation.
+	x.Away = p.Reserved() != nil && j != p.solo
 	p.Live[x] = struct{}{}
 	delete(p.turn, j)
 	if group := p.paced[j.Label]; group != nil {
@@ -543,6 +708,7 @@ func (p *Pool) remove(j *Job) {
 		return
 	}
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
+	j.removed = true
 	delete(p.turn, j)
 	if j.MaxLabel > 0 && p.LabelLimit(j.Label) == j.MaxLabel {
 		delete(p.labelLimits, j.Label)
@@ -558,12 +724,11 @@ func (p *Pool) remove(j *Job) {
 		// Each waiting ordinary submission gets one attempt before another
 		// solo can take over. Further arrivals cannot extend the handoff.
 		// Keep those turns even if the next solo arrives just after release.
+		// A partitioned solo held back only jobs pinned to its CPUs, and a
+		// job still waiting for a prerequisite could not use a turn.
 		for _, other := range p.Jobs {
-			if other.Solo {
-				if p.solo == nil {
-					p.solo = other
-				}
-			} else if j.next > 0 && other.Waiting() > 0 {
+			if !other.Solo && j.next > 0 && other.Waiting() > 0 && other.Prerequisite() == nil &&
+				(len(j.Reserve) == 0 || other.Pinned.Overlaps(j.Reserve)) {
 				if p.turn == nil {
 					p.turn = make(map[*Job]bool)
 				}
@@ -571,6 +736,7 @@ func (p *Pool) remove(j *Job) {
 			}
 		}
 	}
+	p.claimSolo()
 	j.project.refs--
 	// Retain service between submissions while competitors are queued.
 	if len(p.Jobs) == 0 {
