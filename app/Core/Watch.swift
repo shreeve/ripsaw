@@ -672,23 +672,22 @@ struct History {
     // readable: the chart clamps it at the top without changing the reading.
     private(set) var cpuScale = 1
 
-    // Even steps from 0 that anyone can explain: the smallest of 1, 2, 5,
-    // 10, 20, 25, 50, 100, … giving at most five steps, then the scale itself
-    // on top. A step within 0.4 of a step below the top is dropped so the
-    // two labels don't collide. Gridlines sit on the same ticks; the zero
-    // baseline is a line with no label.
-    var cpuGridTicks: [Int] {
+    // Labels anyone can explain. If a round step divides the CPU count,
+    // count up from 0 (on the baseline) in at most six steps. Otherwise count
+    // down from the CPU count, and label the baseline 0 only when the lowest
+    // label sits more than half a step above it.
+    var cpuTicks: [Int] {
         let top = Swift.max(1,cpuScale)
-        var step = 1, m = 1
-        while true {
-            let options = m == 1 ? [1,2,5] : [m,2*m,5*m/2,5*m]
-            if let s = options.first(where:{ (top+$0-1)/$0 <= 5 }) { step = s; break }
-            m *= 10
+        if let s = ([1,2,5,10,20,25,50,100] + [4,8,12,16,24,40]).first(where:{ top % $0 == 0 && top / $0 <= 6 }) {
+            return Array(stride(from:0,through:top,by:s))
         }
-        let below = stride(from:0,to:top,by:step).filter { $0 == 0 || Double(top-$0) > 0.4*Double(step) }
-        return below + [top]
+        let s = [1,2,4,5,10,20,25,50,100].first { (top + $0 - 1) / $0 <= 6 } ?? (top + 5) / 6
+        let down = Array(stride(from:top,to:0,by:-s).reversed())
+        return 2 * down[0] > s ? [0] + down : down
     }
-    var cpuTicks: [Int] { Array(cpuGridTicks.dropFirst()) }
+
+    // A gridline on every label. The baseline is always drawn.
+    var cpuGridTicks: [Int] { cpuTicks.first == 0 ? cpuTicks : [0] + cpuTicks }
     private(set) var values: [Reading] = []
     private(set) var breaks = Set<String>()
     private var starts: [(count: UInt64, time: TimeInterval)] = []

@@ -321,16 +321,19 @@ extension TelemetryTests {
         XCTAssertEqual(r.used,2.5)
     }
 
-    func testCPUAxisUsesEvenStepsWithAnUnlabeledBaseline() throws {
+    func testCPUAxisCountsUpByRoundStepsOrDownFromTheTop() throws {
         var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
-        for (cpus,expected) in [(1,[0,1]),(2,[0,1,2]),(4,[0,1,2,3,4]),(6,[0,2,4,6]),
-                                (10,[0,2,4,6,8,10]),(22,[0,5,10,15,22]),
-                                (96,[0,20,40,60,80,96]),(192,[0,50,100,150,192])] {
+        let cases: [(Int,[Int])] = [
+            (10,[0,2,4,6,8,10]),(16,[0,4,8,12,16]),(80,[0,20,40,60,80]),(96,[0,16,32,48,64,80,96]),
+            (4,[0,1,2,3,4]),(1,[0,1]),(12,[0,2,4,6,8,10,12]),(24,[0,4,8,12,16,20,24]),
+            (9,[1,3,5,7,9]),(11,[1,3,5,7,9,11]),(17,[1,5,9,13,17]),(22,[2,6,10,14,18,22]),
+            (23,[0,3,7,11,15,19,23]),(94,[0,14,34,54,74,94])]
+        for (cpus,expected) in cases {
             frame.system.host = Host(cpus:cpus,busy:0,idle:Double(cpus))
             var history = History()
             _ = history.add(frame,uptime:1)
-            XCTAssertEqual(history.cpuGridTicks,expected,"\(cpus) CPUs")
-            XCTAssertEqual(history.cpuTicks,Array(expected.dropFirst())) // no label at 0
+            XCTAssertEqual(history.cpuTicks,expected,"\(cpus) CPUs")
+            XCTAssertEqual(history.cpuGridTicks,expected.first == 0 ? expected : [0] + expected)
         }
     }
 
