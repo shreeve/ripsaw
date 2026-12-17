@@ -1,15 +1,10 @@
 import SwiftUI
 
+/// Label colors. None is red (failures), the Jobs/Other/Read/Write green
+/// and blue, or gray (other programs, Idle and the overflow band).
 func workloadColor(_ band: Int?) -> Color {
-    switch band {
-    case 0: return Color("RSP0")
-    case 1: return Color("RSP2")
-    case 2: return Color("RSP3")
-    case 3: return Color("RSP1")
-    case 4: return .pink
-    case 5: return .indigo
-    default: return Ink.muted
-    }
+    guard let band, (0..<6).contains(band) else { return Ink.muted }
+    return Color("RSL\(band)")
 }
 
 // A drag changes the time projection only. Keep it out of the sample and
