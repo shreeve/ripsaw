@@ -110,6 +110,12 @@ On pop on 2026-12-16, status showed +4.8 available on a host at 100% busy. Progr
 
 Available is now `min(balance, host idle)`, and admission spends that same number. Host idle follows the charge's rule: the lower of two readings, less unmeasured launches. An unread host falls back to the balance. An empty pool may always start one task, so outside load can slow the pool but never starve it. The tests are `TestHostIdleCapsAvailable`, `TestHostIdleValveFromEmptyPool` and `TestStatusAvailable`. The suite runs its live pools with `--host-idle=false` so the test host's load cannot change admission.
 
+## A solo waited while the host idled
+
+On pup (22 CPUs) on 2026-12-16, a solo timing job three times waited behind one long task from another project, once for more than 87 minutes. Nothing else could start, so the host sat idle, and the submitter learned nothing about the wait until it asked. The barrier was correct; its scope was the whole host when the measurement needed a few CPUs.
+
+A solo now says at submission what it waits for and the worst case from each task's `-t`. On Linux, `--solo --on` reserves only the listed CPUs: other work moves off them or starts elsewhere, and the solo drains only tasks that cannot move. `--after` lets a stage queue behind a job without a solo at all. The regression tests are `TestPartitionedSolo`, `TestPartitionHostIdle`, `TestPartitionedSoloServer`, `TestSoloSubmitWarning` and `TestAfterCLI`. The re-pinning path has not yet run on pup; see [partitioned solo](DESIGN.md#partitioned-solo).
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous
