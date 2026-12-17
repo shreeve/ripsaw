@@ -24,6 +24,40 @@ type Reading struct {
 	Source    string   `json:"source"`
 	Value     *float64 `json:"value,omitempty"`
 	Threshold int      `json:"threshold"`
+	// Linux only: whether reclaim or swap ran at 1,000 pages per second or more
+	// in the latest window of at least one second, and MemAvailable as a
+	// percentage of MemTotal.
+	Reclaiming   *bool    `json:"reclaiming,omitempty"`
+	AvailablePct *float64 `json:"available_pct,omitempty"`
+}
+
+// ShortSupplyPct is the MemAvailable share below which stalled memory counts
+// as high pressure even without observed reclaim.
+const ShortSupplyPct = 10
+
+// Supply separates reclaim from compaction. Memory PSI counts both. Only
+// reclaim, swap or a short supply means another task could push the host
+// into swapping; compaction stalls with memory to spare do not.
+type Supply struct {
+	Known        bool
+	Reclaiming   bool
+	AvailablePct float64
+}
+
+// LinuxSupply reads memory PSI and lowers a high reading to a warning when the
+// host is neither reclaiming nor short of memory. An unknown supply keeps the
+// high reading.
+func LinuxSupply(psi []byte, s Supply) Reading {
+	r := Linux(psi)
+	if !s.Known {
+		return r
+	}
+	reclaiming, available := s.Reclaiming, s.AvailablePct
+	r.Reclaiming, r.AvailablePct = &reclaiming, &available
+	if r.State == High && !reclaiming && available >= ShortSupplyPct {
+		r.State = Warning
+	}
+	return r
 }
 
 func Darwin(level int) Reading {

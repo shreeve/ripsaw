@@ -43,3 +43,31 @@ func TestLinuxMemoryPSI(t *testing.T) {
 		}
 	}
 }
+
+// pup, 2026-12-16 21:23: 35 QEMU guests madvise their RAM for huge pages, so
+// faults wait in direct compaction (2,446 compact_stall/s). PSI read 31% with
+// half of RAM available and no reclaim or swap, and 406 tasks waited on a host
+// at 4.2 of 22 CPUs. Compaction alone must not hold ordinary starts.
+func TestLinuxCompactionWithoutReclaimIsWarning(t *testing.T) {
+	psi := []byte("some avg10=31.34 avg60=21.94 avg300=21.41 total=3369502790\nfull avg10=24.92")
+	half := 50.7
+	for _, test := range []struct {
+		name   string
+		supply Supply
+		want   Level
+	}{
+		{"compaction only", Supply{Known: true, AvailablePct: half}, Warning},
+		{"reclaim", Supply{Known: true, Reclaiming: true, AvailablePct: half}, High},
+		{"short supply", Supply{Known: true, AvailablePct: 9.9}, High},
+		{"supply unreadable", Supply{}, High},
+	} {
+		r := LinuxSupply(psi, test.supply)
+		if r.State != test.want {
+			t.Errorf("%s: got %s, want %s", test.name, r.State, test.want)
+		}
+	}
+	// Below the threshold, supply cannot raise the state.
+	if r := LinuxSupply([]byte("some avg10=2.00"), Supply{Known: true, Reclaiming: true, AvailablePct: 1}); r.State != Normal {
+		t.Errorf("low PSI with reclaim: got %s, want normal", r.State)
+	}
+}

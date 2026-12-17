@@ -96,6 +96,14 @@ Check pressure before the first dispatch and independently of the CPU scan.
 [Memory pressure](DESIGN.md#memory-pressure) describes the platform mapping,
 status fields and release conditions.
 
+## Compaction is not memory pressure
+
+On pup (22 CPUs, 32 GB) at 21:23 on 2026-12-16, 35 crash-lab QEMU guests madvised their RAM for transparent huge pages. With THP `defrag=madvise`, their faults waited in direct compaction: 2,446 `compact_stall` and 803 `allocstall_movable` per second, but no page scanning and no swap, and zone Normal had no free order-9 or order-10 blocks. Memory PSI `some avg10` read 31–37% with 50–62% of memory available. The guard treated that as high pressure and held 406 crash-lab tasks while the host ran 4.2 of 22 CPUs. Thanks to the critic session for the vmstat and buddyinfo evidence.
+
+PSI alone cannot tell compaction from reclaim. A high reading now holds only with sustained reclaim or swap (at least 1,000 pages per second over a window of at least one second), less than 10% of memory available, or an unreadable supply. Otherwise it is a warning: ordinary starts continue and the extra slots stay closed. Per-tick reclaim detection flapped on pup: background scanning of 4 pages and swap-in of 1–2 pages showed up every few seconds. Hence the rate and the window.
+
+A private pool on pup built from the change, under 27–37% PSI from the same guests, read a steady warning (`reclaiming` false, 60–65% available) after its first one-second window. It started 60 queued two-second tasks, held only by the live limit. The regression tests are `TestLinuxCompactionWithoutReclaimIsWarning` and `TestSupplySeparatesReclaimFromCompaction`.
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous

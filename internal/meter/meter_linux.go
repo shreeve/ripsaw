@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -83,7 +84,85 @@ func ReadPressure() pressure.Reading {
 	if err != nil {
 		return pressure.Linux(nil)
 	}
-	return pressure.Linux(data)
+	return pressure.LinuxSupply(data, readSupply())
+}
+
+// reclaimed holds the reclaim and swap counter total at the start of the
+// current window and the verdict from the previous window.
+var reclaimed struct {
+	sync.Mutex
+	total uint64
+	at    time.Time
+	ok    bool
+	known bool
+	busy  bool
+}
+
+// Reclaim is measured over windows of at least reclaimWindow. A few pages of
+// background scanning or swap-in are routine; only a sustained rate at or
+// above reclaimPagesPerSecond (about 4 MB/s of 4 KiB pages) counts.
+const (
+	reclaimWindow         = time.Second
+	reclaimPagesPerSecond = 1000
+)
+
+// readSupply reports MemAvailable as a share of MemTotal and whether reclaim
+// or swap ran at a meaningful rate in the latest complete window. Until the
+// first window completes, the supply is unknown.
+func readSupply() pressure.Supply {
+	mem, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return pressure.Supply{}
+	}
+	vm, err := os.ReadFile("/proc/vmstat")
+	if err != nil {
+		return pressure.Supply{}
+	}
+	return supplyFrom(mem, vm, time.Now())
+}
+
+func supplyFrom(mem, vm []byte, now time.Time) pressure.Supply {
+	fields := func(data []byte, sep string, want map[string]bool) (map[string]uint64, bool) {
+		got := make(map[string]uint64, len(want))
+		for _, line := range strings.Split(string(data), "\n") {
+			name, rest, ok := strings.Cut(line, sep)
+			if !ok || !want[name] {
+				continue
+			}
+			raw, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+			v, err := strconv.ParseUint(raw, 10, 64)
+			if err != nil {
+				return nil, false
+			}
+			got[name] = v
+		}
+		return got, len(got) == len(want)
+	}
+	m, ok := fields(mem, ":", map[string]bool{"MemTotal": true, "MemAvailable": true})
+	if !ok || m["MemTotal"] == 0 {
+		return pressure.Supply{}
+	}
+	// Compaction counters are left out on purpose: they stall faults without
+	// freeing or swapping anything.
+	v, ok := fields(vm, " ", map[string]bool{"pgscan_direct": true, "pgscan_kswapd": true, "pswpin": true, "pswpout": true})
+	if !ok {
+		return pressure.Supply{}
+	}
+	total := v["pgscan_direct"] + v["pgscan_kswapd"] + v["pswpin"] + v["pswpout"]
+	reclaimed.Lock()
+	defer reclaimed.Unlock()
+	switch elapsed := now.Sub(reclaimed.at); {
+	case !reclaimed.ok || total < reclaimed.total || elapsed < 0:
+		reclaimed.total, reclaimed.at, reclaimed.ok, reclaimed.known = total, now, true, false
+	case elapsed >= reclaimWindow:
+		rate := float64(total-reclaimed.total) / elapsed.Seconds()
+		reclaimed.busy, reclaimed.known = rate >= reclaimPagesPerSecond, true
+		reclaimed.total, reclaimed.at = total, now
+	}
+	if !reclaimed.known {
+		return pressure.Supply{}
+	}
+	return pressure.Supply{Known: true, Reclaiming: reclaimed.busy, AvailablePct: 100 * float64(m["MemAvailable"]) / float64(m["MemTotal"])}
 }
 
 // Linux I/O readings come from delegated attempts outside the CPU scan.

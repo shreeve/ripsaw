@@ -102,9 +102,11 @@ The pool reads memory pressure before its first dispatch and at each sampling ti
 | OS observation | Ordinary starts | Extra automatic slots |
 | --- | --- | --- |
 | macOS normal (1), or Linux memory PSI `some avg10` below 10% | Allowed | Require confirmed sleepers |
-| macOS warning (2) | Allowed | Closed |
-| macOS critical (4), or Linux memory PSI `some avg10` of at least 10% | One start from an empty pool | Closed |
+| macOS warning (2), or Linux PSI of at least 10% with no reclaim and at least 10% of memory available | Allowed | Closed |
+| macOS critical (4), or Linux PSI of at least 10% with reclaim, swap, less than 10% available or an unreadable supply | One start from an empty pool | Closed |
 | Unavailable or invalid reading | Retain the previous guard, if any | Closed |
+
+Linux memory PSI also counts stalls in direct compaction, which free nothing and swap nothing. On Linux the pool therefore reads `/proc/meminfo` and `/proc/vmstat` with each PSI sample. Reclaim means page scanning (`pgscan_direct`, `pgscan_kswapd`) plus swap (`pswpin`, `pswpout`) at 1,000 pages per second or more, measured over windows of at least one second. A few pages of background scanning are routine and do not count. Until the first window completes, the supply is unknown and a high PSI reading holds as before. `status --json` adds `reclaiming` and `available_pct` to `memory` on Linux.
 
 [Apple's pressure levels](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event_private.h#L301-L303) are distinct states. The [Linux pressure metric](https://docs.kernel.org/accounting/psi.html) measures the percentage of time some work is stalled. The 10% threshold is a Ripsaw policy. Neither reading estimates what a future task will allocate.
 
