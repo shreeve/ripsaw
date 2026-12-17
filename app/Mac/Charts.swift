@@ -88,114 +88,8 @@ struct Plot: View {
                         (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.id)
                     } : []
                     ScrollingChart(clock:history.clock) { cursor in
-                        let gridEnd = Int(cursor.rounded())
-                        let tiles = CPUInterval.columns(processors,latest:gridEnd,ages:gridAges)
-                        let delay = (Double(end)-cursor)/1000
-                        let marker = selected.map { size.width * scale.x(age:(cursor-Double($0.stamp))/1000) } ?? hover
-                        ZStack {
-                            Canvas { ctx,size in
-                                let baseline = size.height
-                                func x(_ r:Reading) -> CGFloat {
-                                    size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
-                                }
-                                let hairline: CGFloat = 0.6
-                                for fraction in grid {
-                                    // Keep the zero line inside the clipped plot.
-                                    let py = min(baseline * fraction, baseline - hairline)
-                                    ctx.fill(Path(CGRect(x:0,y:py,width:size.width,height:hairline)),with:.color(Ink.line))
-                                }
-                                // A dropped feed shows as a shaded span with its times, not a blank hole.
-                                for gap in history.dataGaps {
-                                    let a = size.width * scale.x(age:(cursor-Double(gap.start))/1000)
-                                    let b = size.width * scale.x(age:(cursor-Double(gap.end))/1000)
-                                    let left = min(a,b), width = abs(b-a)
-                                    guard width >= 1, left < size.width, left + width > 0 else { continue }
-                                    ctx.fill(Path(CGRect(x:left,y:0,width:width,height:baseline)),with:.color(Ink.muted.opacity(0.14)))
-                                    let words = gapLabel(host:host,start:gap.start,end:gap.end)
-                                    let text = ctx.resolve(Text(width >= 190 || !cpu ? words : "no data").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted))
-                                    let fits = text.measure(in:CGSize(width:CGFloat.infinity,height:20)).width <= width - 6
-                                    if fits { ctx.draw(text,at:CGPoint(x:left+width/2,y:cpu ? 12 : baseline/2),anchor:.center) }
-                                }
-                                if cpu {
-                                    for (prev,next) in bands {
-                                        if let s = prev.pool.solo {
-                                            let c = s.exclusive ? Color("RSP2") : Color("RSP3")
-                                            ctx.fill(Path(CGRect(x:x(prev),y:0,width:x(next)-x(prev),height:baseline)),with:.color(c.opacity(0.16)))
-                                        }
-                                    }
-                                }
-                            }
-                            if style == .heatmap {
-                                Heatmap(columns:tiles,ceiling:ceiling,cursor:Double(gridEnd),scale:scale,dark:colors == .dark)
-                            }
-                            ProjectedTraces(mesh:mesh,scale:scale,delay:delay).allowsHitTesting(false)
-                            Canvas { ctx,size in
-                                let baseline = size.height
-                                func x(_ r:Reading) -> CGFloat {
-                                    size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
-                                }
-                                // At full budget the line only repeats the top of the chart.
-                                if cpu, let last = points.last, last.pool.budget < last.system.host?.cpus ?? last.pool.budget {
-                                    let p = last.pool
-                                    let dy = baseline * max(0,1-Double(p.budget)/ceiling)
-                                    var budget = Path()
-                                    budget.move(to:CGPoint(x:0,y:dy)); budget.addLine(to:CGPoint(x:size.width,y:dy))
-                                    ctx.stroke(budget,with:.color(Ink.muted),style:StrokeStyle(lineWidth:1,dash:[4,5]))
-                                    // Name the dashed line where it is drawn.
-                                    ctx.draw(Text("budget \(p.budget.formatted())").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted),
-                                             at:CGPoint(x:size.width-4,y:dy < 14 ? dy+8 : dy-8),anchor:.trailing)
-                                }
-                                if mode == .cpu, let release = history.released, let span = release.duration {
-                                    let age = (cursor-Double(release.stamp))/1000
-                                    let center = size.width * (scale.x(age:age)+scale.x(age:age+Double(span)/1000))/2
-                                    if center > 52 && center < size.width-52 {
-                                        let badge = Path(roundedRect:CGRect(x:center-51,y:4,width:102,height:22.5),cornerRadius:12)
-                                        ctx.fill(badge,with:.color(Ink.panel))
-                                        ctx.stroke(badge,with:.color(Color("RSP2")),lineWidth:1)
-                                        ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(Color("RST2")),at:CGPoint(x:center,y:15))
-                                    }
-                                }
-                                if let marker { ctx.fill(Path(CGRect(x:marker,y:0,width:1,height:baseline)),with:.color(Ink.muted)) }
-                            }
-                            if style == .heatmap && (tiles.isEmpty || unavailable) {
-                                Text(unavailable ? "Per-CPU readings unavailable" : "Measuring individual CPUs…")
-                                    .foregroundStyle(Ink.muted).padding(5).background(Ink.panel,in:Capsule())
-                            }
-                        }.clipped().contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            if case let .active(p) = phase {
-                                selectedID = nil
-                                hover = p.x
-                                hoverY = p.y
-                            } else { hover = nil; hoverY = nil }
-                        }
-                        .overlay(alignment:.topLeading) {
-                            // Only the marker can extend past the plot. Its center stays on the trace.
-                            if cpu, let host = tracks.last, let point = host.tip(scale:scale,delay:delay,size:size) {
-                                Circle().fill(host.color)
-                                    .overlay(Circle().stroke(host.heatmapLine ? .white : Ink.paper,lineWidth:1.6))
-                                    .frame(width:8,height:8)
-                                    .position(x:point.x,y:point.y)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .overlay(alignment:.topLeading) {
-                            if let hover = marker, hover >= 0, hover <= size.width,
-                               let r = selected ?? nearest(points,hover,size.width,cursor,scale) {
-                                readout(r,cell:cellDescription(tiles,at:hover,y:hoverY,size:size,
-                                    ceiling:ceiling,cursor:Double(gridEnd),scale:scale))
-                                    .padding(6)
-                                    .background(.regularMaterial,in:RoundedRectangle(cornerRadius:6))
-                                    .visualEffect { content, bounds in
-                                        let width = bounds.size.width
-                                        // Pick a side by pointer position. Changing values must
-                                        // never move the tooltip across a stationary pointer.
-                                        let x = hover <= size.width/2 ? hover + 10 : hover - 10 - width
-                                        return content.offset(x:max(0,min(x,size.width-width)),y:2)
-                                    }
-                                    .allowsHitTesting(false)
-                            }
-                        }
+                        frame(cursor:cursor,size:size,scale:scale,gridAges:gridAges,tracks:tracks,mesh:mesh,bands:bands,
+                              points:points,selected:selected,ceiling:ceiling,grid:grid,end:end)
                     }
                 }
                 .padding(.top,cpu ? 10 : 3)
@@ -434,5 +328,140 @@ private struct Heatmap: View {
                 ctx.fill(cuts,with:.color(.white))
             }
         }.allowsHitTesting(false)
+    }
+}
+
+extension Plot {
+    /// The grid, dropped-feed gaps and solo bands under the traces. Kept out of
+    /// `body` so older compilers can type-check the view in reasonable time.
+    fileprivate func drawUnderlay(_ ctx:GraphicsContext,size:CGSize,cursor:Double,scale:ChartTimeScale,
+                                  grid:[Double],bands:[(Reading,Reading)]) {
+        let baseline = size.height
+        func x(_ r:Reading) -> CGFloat {
+            size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
+        }
+        let hairline: CGFloat = 0.6
+        for fraction in grid {
+            // Keep the zero line inside the clipped plot.
+            let py = min(baseline * fraction, baseline - hairline)
+            ctx.fill(Path(CGRect(x:0,y:py,width:size.width,height:hairline)),with:.color(Ink.line))
+        }
+        // A dropped feed shows as a shaded span with its times, not a blank hole.
+        for gap in history.dataGaps {
+            let a = size.width * scale.x(age:(cursor-Double(gap.start))/1000)
+            let b = size.width * scale.x(age:(cursor-Double(gap.end))/1000)
+            let left = min(a,b), width = abs(b-a)
+            guard width >= 1, left < size.width, left + width > 0 else { continue }
+            ctx.fill(Path(CGRect(x:left,y:0,width:width,height:baseline)),with:.color(Ink.muted.opacity(0.14)))
+            let words = gapLabel(host:host,start:gap.start,end:gap.end)
+            let text = ctx.resolve(Text(width >= 190 || !cpu ? words : "no data").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted))
+            let fits = text.measure(in:CGSize(width:CGFloat.infinity,height:20)).width <= width - 6
+            if fits { ctx.draw(text,at:CGPoint(x:left+width/2,y:cpu ? 12 : baseline/2),anchor:.center) }
+        }
+        if cpu {
+            for (prev,next) in bands {
+                if let s = prev.pool.solo {
+                    let c = s.exclusive ? Color("RSP2") : Color("RSP3")
+                    ctx.fill(Path(CGRect(x:x(prev),y:0,width:x(next)-x(prev),height:baseline)),with:.color(c.opacity(0.16)))
+                }
+            }
+        }
+    }
+
+    /// The budget line, the solo badge and the hover marker over the traces.
+    fileprivate func drawOverlay(_ ctx:GraphicsContext,size:CGSize,cursor:Double,scale:ChartTimeScale,
+                                 points:[Reading],ceiling:Double,marker:CGFloat?) {
+        let baseline = size.height
+        func x(_ r:Reading) -> CGFloat {
+            size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
+        }
+        // At full budget the line only repeats the top of the chart.
+        if cpu, let last = points.last, last.pool.budget < last.system.host?.cpus ?? last.pool.budget {
+            let p = last.pool
+            let dy = baseline * max(0,1-Double(p.budget)/ceiling)
+            var budget = Path()
+            budget.move(to:CGPoint(x:0,y:dy)); budget.addLine(to:CGPoint(x:size.width,y:dy))
+            ctx.stroke(budget,with:.color(Ink.muted),style:StrokeStyle(lineWidth:1,dash:[4,5]))
+            // Name the dashed line where it is drawn.
+            ctx.draw(Text("budget \(p.budget.formatted())").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted),
+                     at:CGPoint(x:size.width-4,y:dy < 14 ? dy+8 : dy-8),anchor:.trailing)
+        }
+        if mode == .cpu, let release = history.released, let span = release.duration {
+            let age = (cursor-Double(release.stamp))/1000
+            let center = size.width * (scale.x(age:age)+scale.x(age:age+Double(span)/1000))/2
+            if center > 52 && center < size.width-52 {
+                let badge = Path(roundedRect:CGRect(x:center-51,y:4,width:102,height:22.5),cornerRadius:12)
+                ctx.fill(badge,with:.color(Ink.panel))
+                ctx.stroke(badge,with:.color(Color("RSP2")),lineWidth:1)
+                ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(Color("RST2")),at:CGPoint(x:center,y:15))
+            }
+        }
+        if let marker { ctx.fill(Path(CGRect(x:marker,y:0,width:1,height:baseline)),with:.color(Ink.muted)) }
+    }
+
+    /// The dot at the newest point of the top trace. It alone may extend past the plot.
+    @ViewBuilder fileprivate func tipDot(tracks:[PlotTrack],scale:ChartTimeScale,delay:Double,size:CGSize) -> some View {
+        if cpu, let host = tracks.last, let point = host.tip(scale:scale,delay:delay,size:size) {
+            Circle().fill(host.color)
+                .overlay(Circle().stroke(host.heatmapLine ? .white : Ink.paper,lineWidth:1.6))
+                .frame(width:8,height:8)
+                .position(x:point.x,y:point.y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The tooltip for the reading under the pointer or the selected one.
+    @ViewBuilder fileprivate func hoverReadout(marker:CGFloat?,selected:Reading?,points:[Reading],tiles:[CPUInterval],
+                                              size:CGSize,ceiling:Double,cursor:Double,gridEnd:Int,
+                                              scale:ChartTimeScale) -> some View {
+        if let hover = marker, hover >= 0, hover <= size.width,
+           let r = selected ?? nearest(points,hover,size.width,cursor,scale) {
+            readout(r,cell:cellDescription(tiles,at:hover,y:hoverY,size:size,
+                ceiling:ceiling,cursor:Double(gridEnd),scale:scale))
+                .padding(6)
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:6))
+                .visualEffect { content, bounds in
+                    let width = bounds.size.width
+                    // Pick a side by pointer position. Changing values must
+                    // never move the tooltip across a stationary pointer.
+                    let x = hover <= size.width/2 ? hover + 10 : hover - 10 - width
+                    return content.offset(x:max(0,min(x,size.width-width)),y:2)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// One frame of the scrolling plot at `cursor`: grid, traces, heatmap and hover.
+    fileprivate func frame(cursor:Double,size:CGSize,scale:ChartTimeScale,gridAges:[Int],tracks:[PlotTrack],
+                           mesh:PlotMesh,bands:[(Reading,Reading)],points:[Reading],selected:Reading?,
+                           ceiling:Double,grid:[Double],end:Int) -> some View {
+        let gridEnd = Int(cursor.rounded())
+        let tiles = CPUInterval.columns(processors,latest:gridEnd,ages:gridAges)
+        let delay = (Double(end)-cursor)/1000
+        let marker = selected.map { size.width * scale.x(age:(cursor-Double($0.stamp))/1000) } ?? hover
+        return ZStack {
+            Canvas { ctx,size in drawUnderlay(ctx,size:size,cursor:cursor,scale:scale,grid:grid,bands:bands) }
+            if style == .heatmap {
+                Heatmap(columns:tiles,ceiling:ceiling,cursor:Double(gridEnd),scale:scale,dark:colors == .dark)
+            }
+            ProjectedTraces(mesh:mesh,scale:scale,delay:delay).allowsHitTesting(false)
+            Canvas { ctx,size in drawOverlay(ctx,size:size,cursor:cursor,scale:scale,points:points,ceiling:ceiling,marker:marker) }
+            if style == .heatmap && (tiles.isEmpty || unavailable) {
+                Text(unavailable ? "Per-CPU readings unavailable" : "Measuring individual CPUs…")
+                    .foregroundStyle(Ink.muted).padding(5).background(Ink.panel,in:Capsule())
+            }
+        }.clipped().contentShape(Rectangle())
+        .onContinuousHover { phase in
+            if case let .active(p) = phase {
+                selectedID = nil
+                hover = p.x
+                hoverY = p.y
+            } else { hover = nil; hoverY = nil }
+        }
+        .overlay(alignment:.topLeading) { tipDot(tracks:tracks,scale:scale,delay:delay,size:size) }
+        .overlay(alignment:.topLeading) {
+            hoverReadout(marker:marker,selected:selected,points:points,tiles:tiles,size:size,
+                         ceiling:ceiling,cursor:cursor,gridEnd:gridEnd,scale:scale)
+        }
     }
 }
