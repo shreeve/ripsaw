@@ -121,7 +121,7 @@ func (s *server) drainInfo(tasks []*pool.Task, cpus string, now time.Time) drain
 // running work before its first start.
 func (s *server) soloWarning(j *pool.Job, now time.Time) string {
 	switch owner := s.pool.Solo(); {
-	case !j.Solo || j.Prerequisite() != nil:
+	case !j.Solo || j.Prerequisite() != nil || owner == nil:
 		return ""
 	case owner != j:
 		return fmt.Sprintf("solo waits behind SOLO job %d (%s)", owner.ID, owner.Label)
