@@ -101,7 +101,7 @@ func TestStartupDiskPolicy(t *testing.T) {
 			t.Fatalf("mode=%q want %q", got, mode)
 		}
 	}
-	want("observe")
+	want("auto") // no preference file: shared pools pace disk-heavy labels
 	for _, pair := range [][2]string{{"auto\n", "auto"}, {"off", "off"}, {"", "observe"}, {"no", "observe"}, {"auto" + strings.Repeat(" ", 128), "observe"}, {"observe", "observe"}, {"auto", "auto"}} {
 		if err := os.WriteFile(f, []byte(pair[0]), 0600); err != nil {
 			t.Fatal(err)

@@ -272,10 +272,10 @@ Settings last for the life of that pool. Use `set --idle 0` to keep it alive unt
 ## When storage is busy
 
 A command can saturate a drive while using a fraction of a CPU. Ripsaw reports
-storage pressure separately. The default, `--disk observe`, never delays work.
-An operator can enable `ripsaw set --disk auto` for the running pool. After
+storage pressure separately. Shared pools start with `--disk auto`: after
 repeated stalls with matching traffic, Ripsaw spaces out further starts under
-the same label. Active commands keep their CPU and I/O settings. Other labels
+the same label. `ripsaw set --disk observe` reports stalls without delaying
+work; an isolated pool (`RIPSAW_HOME`) observes by default. Active commands keep their CPU and I/O settings. Other labels
 remain eligible.
 
 Look for `disk I/O` in `ripsaw status`. The report names the participating

@@ -284,6 +284,15 @@ still apply to Ripsaw launches. A coordinator can synchronize its own workers.
 Use an ordinary foreground coordinator when other jobs should be free to run.
 Check for programs outside the pool and record any overlap that affects results.
 
+### Hold narrowly
+
+When your work causes trouble (a jammed disk, a starved host), hold or cap
+only the work that causes it. Tighten a running job in place with
+`set --job ID --max N`, or drop its queue with `cancel --waiting ID`. When you
+write the fix, apply it by hand to the held work at once. Never hold all of
+your work until a fix merges: work waiting while CPUs are free is the failure
+this pool exists to prevent.
+
 ## Inspect a wait from another terminal
 
 ```sh
@@ -405,8 +414,8 @@ These affect everyone sharing the socket. Leave them alone for an ordinary run.
   `set` starts a pool if needed and changes only supplied settings. Existing
   tasks continue. `set --cpus auto` restores automatic CPU sizing.
   `set --max 0` restores automatic concurrency.
-- `set --disk observe` reports stalls without pacing. This is the default.
-  `set --disk auto` enables [same-label pacing](DESIGN.md#disk-io).
+- `set --disk auto` enables [same-label pacing](DESIGN.md#disk-io). This is the
+  default for shared pools. `set --disk observe` reports stalls without pacing.
   `set --disk off` stops disk monitoring. Changing mode clears any disk wait.
   The setting lasts for this pool. See [startup settings](PLATFORMS.md#disk-policy)
   for machine-local defaults.

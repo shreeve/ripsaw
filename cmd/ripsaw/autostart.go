@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,9 +44,11 @@ func systemdAutostart() (bool, error) {
 	return true, nil
 }
 
-// Shared startup honors a machine-local preference. An isolated pool is
-// independent of that choice. A bad file must never enable pacing or
-// prevent unrelated work. The status response gives the effective mode.
+// Shared startup paces disk-heavy labels by default (auto) and honors a
+// machine-local preference. An isolated pool is independent of that choice
+// and only observes. A file that exists but cannot be read or understood
+// must never prevent unrelated work, so it means observe. The status
+// response gives the effective mode.
 func startupDiskMode() string {
 	if os.Getenv("RIPSAW_HOME") != "" {
 		return "observe"
@@ -56,13 +59,16 @@ func startupDiskMode() string {
 	}
 	path := filepath.Join(dir, "ripsaw", "disk")
 	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "auto"
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
 		return "observe"
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
 		switch mode := strings.TrimSpace(string(data)); mode {
-		case "auto", "off":
+		case "auto", "observe", "off":
 			return mode
 		}
 	}

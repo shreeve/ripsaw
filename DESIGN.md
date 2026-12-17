@@ -69,8 +69,10 @@ A tighter request leaves existing tasks running. The pool checks the live count 
 ## Disk I/O
 
 A command may exercise a device at full speed. The pool makes no predictions
-about an unseen label. Only `--disk auto` can delay launches. The default,
-`observe`, reports the same observations without affecting admission. There
+about an unseen label. Only `--disk auto` can delay launches; it is the default
+for shared pools, because two disk jams on 2026-12-16 happened on pools that
+only observed. `observe` reports the same observations without affecting
+admission. There
 is no disk reservation, capacity floor or fixed transfer-rate limit.
 
 **Measurement.** While tasks are live the pool requests a reading roughly

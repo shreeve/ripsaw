@@ -28,7 +28,9 @@ These are interval estimates. Threads can start and exit between observations. T
 
 ## Disk policy
 
-`observe` is the default. `auto` can pace starts with a matching label.
+`auto` is the default for shared pools: it can pace starts with a matching
+label. `observe` reports stalls without pacing, and is the default for an
+isolated pool (`RIPSAW_HOME`) and for a configuration file that can't be read.
 `off` disables this meter. `ripsaw set --disk MODE` changes the live pool
 until it exits. `ripsaw serve --disk MODE` sets a foreground pool's mode.
 To change future shared startups, put one mode on a line in the user
