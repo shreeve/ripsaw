@@ -67,9 +67,11 @@ type watchMember struct {
 	jobDetail
 }
 
+// Inputs that will never start: those cancel --waiting dropped, or for a
+// cancelled job everything not finished or running.
 func withdrawn(j *pool.Job) int {
 	if !j.Cancelled {
-		return 0
+		return j.Dropped
 	}
 	return j.Count - j.Done - j.Failed - j.Running
 }

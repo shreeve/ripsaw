@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/cpuset"
 )
 
 // Saved is the whole admission state, for an update handover that replaces
@@ -34,6 +36,12 @@ type SavedJob struct {
 	Service   float64        `json:"service"`
 	Warm      bool           `json:"warm,omitempty"`
 	Turn      bool           `json:"turn,omitempty"` // owed an ordinary start after a solo
+	Dropped   int            `json:"dropped,omitempty"`
+	Trimmed   bool           `json:"trimmed,omitempty"`
+	Waits     []int          `json:"waits,omitempty"` // prerequisites still outstanding
+	// The server's own placement, never read from a client.
+	Reserved cpuset.Set `json:"reserved,omitempty"`
+	Pinned   cpuset.Set `json:"pinned,omitempty"`
 }
 
 type SavedAttempt struct {
@@ -55,6 +63,7 @@ type SavedTask struct {
 	Quiet           int           `json:"quiet,omitempty"`
 	Wide            bool          `json:"wide,omitempty"`
 	LastRead        time.Time     `json:"last_read"`
+	Away            bool          `json:"away,omitempty"`
 }
 
 type SavedProject struct {
@@ -69,7 +78,8 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample}
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
-			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j]}
+			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
+			Dropped: j.Dropped, Trimmed: j.trimmed, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -78,7 +88,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, t := range tasks {
 		s.Tasks = append(s.Tasks, SavedTask{Job: t.Job.ID, Index: t.Index, Try: t.Try, Started: t.Started, CPU: t.CPU,
 			Rate: t.Rate, Previous: t.previous, Pending: t.Pending, PreviousPending: t.previousPending,
-			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead})
+			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away})
 	}
 	for name, pr := range p.projects {
 		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight})
@@ -115,7 +125,17 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		pr.refs++
 		j := &Job{Spec: v.Spec, ID: v.ID, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
-			next: v.Next, service: v.Service, project: pr, warm: v.Warm}
+			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, trimmed: v.Trimmed}
+		j.Reserve, j.Pinned = v.Reserved, v.Pinned
+		// Prerequisites come earlier in the queue. One that has finished
+		// is no longer saved and needs no wait.
+		for _, id := range v.Waits {
+			k := jobs[id]
+			if k == nil {
+				return nil, nil, fmt.Errorf("job %d waits for job %d, which is not queued before it", v.ID, id)
+			}
+			j.after = append(j.after, k)
+		}
 		for _, a := range v.Retry {
 			j.retry = append(j.retry, attempt(a))
 		}
@@ -142,7 +162,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
 			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
-			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true}
+			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, Away: v.Away}
 		p.Live[t] = struct{}{}
 		j.Running++
 		if t.Pending {

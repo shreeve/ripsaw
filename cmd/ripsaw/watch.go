@@ -48,8 +48,10 @@ type watchJob struct {
 	Total  int    `json:"total"`
 	Done   int    `json:"done"`
 	Failed int    `json:"failed"`
-	Result string `json:"result"`
-	Code   int    `json:"code"`
+	// Inputs that never started: cancel --waiting, or a whole-job cancel.
+	Cancelled int    `json:"cancelled,omitempty"`
+	Result    string `json:"result"`
+	Code      int    `json:"code"`
 }
 
 type watchEvent struct {
@@ -202,14 +204,14 @@ func (h *watchHub) finished(j *pool.Job, b *batch) {
 	}
 	status := "success"
 	result := b.result
-	if j.Cancelled && result.Code == 130 {
+	if (j.Cancelled || j.Dropped > 0) && result.Code == 130 {
 		status = "cancelled"
 	} else if result.Code != 0 || result.Error != "" || j.Failed != 0 {
 		status = "failure"
 	}
 	e := watchEvent{Type: "job_finished", Time: time.Now().UnixMilli(), Job: &watchJob{
 		watchTimes: b.watchTimes(),
-		ID:         j.ID, Label: j.Label, Total: j.Count, Done: j.Done, Failed: j.Failed, Result: status, Code: result.Code,
+		ID:         j.ID, Label: j.Label, Total: j.Count, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Result: status, Code: result.Code,
 	}}
 	for w := range h.clients {
 		w.offer(e)

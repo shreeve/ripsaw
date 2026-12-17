@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,9 @@ type changes struct {
 	AutoCPUs     bool
 	Sample, Idle *time.Duration
 	Disk         *string
+	// One outstanding job (request ID) or label (request Spec.Label).
+	JobMax   *int `json:",omitempty"`
+	LabelMax *int `json:",omitempty"`
 }
 
 func defaults() config {
@@ -119,7 +123,29 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		return nil
 	})
 	f.StringVar(&values.disk, "disk", "observe", "disk policy (auto, observe, off)")
-	f.IntVar(&values.limit, "max", 0, "live command ceiling (0 for automatic)")
+	none := false
+	limit := func(dst *int) func(string) error {
+		return func(raw string) error {
+			if raw == "none" {
+				none, *dst = true, 0
+				return nil
+			}
+			n, err := strconv.ParseInt(raw, 0, strconv.IntSize)
+			if err != nil || n < 0 {
+				return errors.New("expected a whole number, or none with --job or --label")
+			}
+			*dst = int(n)
+			return nil
+		}
+	}
+	f.Func("max", "live command ceiling (0 for automatic); with --job, that job's --max (0 or none removes it)", limit(&values.limit))
+	var job, labelLimit int
+	var label string
+	if r.Op == "set" {
+		f.IntVar(&job, "job", 0, "change --max of this running job")
+		f.StringVar(&label, "label", "", "change --max-label of every outstanding job with this exact label")
+		f.Func("max-label", "with --label, the new limit (0 or none removes it)", limit(&labelLimit))
+	}
 	f.DurationVar(&values.period, "sample", 0, "CPU measurement interval (10ms to 1s)")
 	f.DurationVar(&values.idle, "idle", 0, "exit after this much idle time (0 for never)")
 	if r.Op == "serve" {
@@ -141,7 +167,11 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	if err := cfg.groups.Validate(); err != nil {
 		return cfg, fail(2, err)
 	}
+	var seen []string
 	f.Visit(func(opt *flag.Flag) {
+		if opt.Name != "json" {
+			seen = append(seen, opt.Name)
+		}
 		switch opt.Name {
 		case "cpus":
 			if !r.Changes.AutoCPUs {
@@ -157,6 +187,25 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			r.Changes.Idle = &values.idle
 		}
 	})
+	// One job or one label at a time, never mixed with pool settings.
+	switch {
+	case job != 0 || label != "":
+		want := []string{"job", "max"}
+		if label != "" {
+			want = []string{"label", "max-label"}
+		}
+		if job < 0 || len(seen) != 2 || !slices.Contains(seen, want[0]) || !slices.Contains(seen, want[1]) {
+			return cfg, fail(2, "use set --job ID --max N or set --label L --max-label N")
+		}
+		if job > 0 {
+			r.ID, r.Changes = job, changes{JobMax: &values.limit}
+		} else {
+			r.Spec.Label, r.Changes = label, changes{LabelMax: &labelLimit}
+		}
+		return cfg, -1
+	case none || slices.Contains(seen, "max-label"):
+		return cfg, fail(2, "none and --max-label need --job or --label")
+	}
 	if r.Op == "set" && r.Changes == (changes{}) {
 		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk or --idle")
 	}

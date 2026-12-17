@@ -146,7 +146,7 @@ The pool numbers in `status --json`:
 | `cpu_limit` | `budget` or `host idle` while that term holds starts. |
 | `done_total`, `failed_total` | Tasks that exited 0, or failed for good, since this server process started. |
 
-Each job adds `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep`, `oldest_start_ms`, the sums `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` over exited attempts, and an ETA range `eta_lo_ms`/`eta_hi_ms` with `eta_reason` (`ok`, `too_few`, `waiting_for_cpu` or `starved`). A draining `solo` adds `oldest_start_ms` and `oldest_job` for the oldest other task. [How these are computed](DESIGN.md#per-job-numbers-and-the-eta)
+Each job adds `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep`, `oldest_start_ms`, the sums `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` over exited attempts, and an ETA range `eta_lo_ms`/`eta_hi_ms` with `eta_reason` (`ok`, `too_few`, `waiting_for_cpu` or `starved`). A job held by `--after` lists the IDs it still waits for in `after`. A draining `solo` adds `oldest_start_ms`, `oldest_job`, `oldest_label` and `oldest_timeout_ms` for the oldest task it waits for, `wait_up_to_ms` (absent if any such task has no `-t`), and `wait`, the line its submitter saw. A partitioned solo adds `cpus`, `others_cpus`, `others_budget` and `moved_tasks`. [How these are computed](DESIGN.md#per-job-numbers-and-the-eta)
 
 ## Mac dashboard
 
@@ -216,6 +216,8 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | --- | --- |
 | `run -l project:job -n N -- command` | Run N tasks, numbered 1 through N. Defaults to one task and a label based on the project directory and command. |
 | `run --solo` | Wait for current tasks to finish, then run this job alone in the pool. |
+| `run --solo --on 0-3` | On Linux, reserve only CPUs 0-3 for this job. Other jobs keep running on the rest. On macOS the solo stays host-wide. |
+| `run --after ID` | Queue now, start once job ID has exited, whatever its outcome. Repeat for several jobs. |
 | `run --max N` | Limit live tasks in this job. No CPUs are set aside. |
 | `run --max-label N` | Limit live tasks across all jobs with the same full label. |
 | `run --memory-max 8G` | Apply a per-attempt memory ceiling on [delegated Linux](PLATFORMS.md#linux-pool-controls). |
@@ -229,11 +231,27 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. The pool hands over at once. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
-| `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. With a label, only if the ID still names that job. |
+| `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. Running tasks are stopped. With a label, only if the ID still names that job. |
+| `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. |
+| `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
+| `set --label L --max-label N` | Change `--max-label` for every outstanding job with that exact label. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
 Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
+
+## Change a running job
+
+```sh
+ripsaw set --job 704 --max 4          # let job 704 run four tasks at once
+ripsaw set --job 704 --max none       # remove its limit
+ripsaw set --label app:test --max-label 2
+ripsaw cancel --waiting 704 app:test  # drop what has not started; let the rest finish
+```
+
+`set --job` changes one job's `--max` in place. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. `set --label` does the same for `--max-label` on every outstanding job with that exact label. Both are refused for an unknown or finished job or label. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+
+`cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command and the job's attached client print, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
 
 ## Adjust a running pool
 
@@ -283,7 +301,40 @@ ripsaw: SOLO job 7 (perf:timing) active. Only this job may start tasks.
 ripsaw: SOLO job 7 (perf:timing) ended. Normal scheduling resumed.
 ```
 
+If the solo must wait for running work, the submitter hears so at once, with the worst case taken from each task's `-t`:
+
+```text
+ripsaw: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m, limit 150m (may wait up to 1h56m)
+```
+
+A task without `-t` gives no bound (`no time limit`). `status --json` carries the same line in `solo.wait`.
+
 Solo requests run in arrival order. When one ends, every ordinary job waiting at that moment gets a chance to launch one attempt before the next solo takes over. New arrivals cannot extend that turn. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
+
+### Reserve some CPUs instead of the pool
+
+On Linux, a timing run that needs a few quiet CPUs need not stop the host:
+
+```sh
+ripsaw run --solo --on 0-3 --why "bench" -t 10m -l perf:timing -- ./bench
+```
+
+The solo runs pinned to CPUs 0-3. While it holds its turn, other jobs start pinned to the remaining CPUs, and **Ripsaw moves other projects' running tasks off 0-3 without asking them**, by changing each thread's affinity. The solo waits only for tasks it cannot move: those started with their own `--on` overlapping 0-3, or with a thread the kernel refuses to re-pin. Other jobs share the budget less the four reserved CPUs. When the solo ends, moved tasks get the reserved CPUs back. Notices and status name the CPUs:
+
+```text
+ripsaw: SOLO job 7 (perf:timing) on CPUs 0-3 active. Only this job may start tasks on those CPUs. Other jobs keep running on CPUs 4-21.
+```
+
+macOS has no CPU pinning, so `--solo --on` there keeps the whole pool, and its notice says `on all CPUs (--on 0-3 needs Linux)`. A list covering every pool CPU is host-wide too. Other programs, interrupts and shared caches can still affect timings on the reserved CPUs. [Partitioned solo](DESIGN.md#partitioned-solo)
+
+## Run a job after another
+
+```sh
+id=$(ripsaw run --detach -l app:build -- make 2>&1 >/dev/null | sed -n 's/^ripsaw: detached job //p')
+ripsaw run --after "$id" -l app:test -- make test
+```
+
+The second job is accepted and queued at once. Status shows it held as `after job N` until every attempt of job N has exited, retries included. It starts then **even if job N failed or was cancelled**; the client prints which, and a detached job's `result.json` lists each prerequisite's `outcome` and `code` under `after`. Check that yourself if the second job must not run after a failure. An ID the pool never issued is an error at submission. A job that already finished is not waited for, and the client says how it ended if the pool still remembers. Job IDs restart when a pool restarts, so use `--after` within one pool's lifetime. `--after` works with `-n`, `--detach` and `--solo`; a solo waiting for its prerequisite does not hold the pool.
 
 ## Scope and limits
 

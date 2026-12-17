@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/cpuset"
 )
 
 // A handover replaces the program while jobs wait and tasks run. The new
@@ -34,20 +36,7 @@ func TestSaveRestoreKeepsDecisions(t *testing.T) {
 		return p, live
 	}
 	old, oldLive := build()
-	saved := old.Save(oldLive)
-	data, err := json.Marshal(saved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back Saved
-	if err := json.Unmarshal(data, &back); err != nil {
-		t.Fatal(err)
-	}
-	restored := New(4, 0, tick)
-	jobs, live, err := restored.Restore(back)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored, jobs, live := roundTrip(t, old, oldLive)
 	if len(live) != len(oldLive) || len(jobs) != len(old.Jobs) || restored.JobSequence() != old.JobSequence() {
 		t.Fatalf("restored %d tasks of %d, %d jobs of %d", len(live), len(oldLive), len(jobs), len(old.Jobs))
 	}
@@ -62,7 +51,48 @@ func TestSaveRestoreKeepsDecisions(t *testing.T) {
 			t.Fatalf("job %d differs: %+v vs %+v", j.ID, r, j)
 		}
 	}
-	// Drive both through the same events and compare every start.
+	sameDecisions(t, old, restored, oldLive, live)
+}
+
+func TestRestoreRejectsInconsistentState(t *testing.T) {
+	p := New(2, 0, tick)
+	p.Add(Spec{Project: "a", Label: "a:b", Count: 2, Weight: 1})
+	x := launch(t, p, start)
+	saved := p.Save([]*Task{x})
+	saved.Tasks = nil
+	if _, _, err := New(2, 0, tick).Restore(saved); err == nil {
+		t.Fatal("restored a job whose running task is missing")
+	}
+	saved = p.Save([]*Task{x})
+	saved.Tasks[0].Job = 99
+	if _, _, err := New(2, 0, tick).Restore(saved); err == nil {
+		t.Fatal("restored a task of an unknown job")
+	}
+}
+
+// roundTrip saves through JSON into a new pool, as a handover does.
+func roundTrip(t *testing.T, old *Pool, live []*Task) (*Pool, map[int]*Job, []*Task) {
+	t.Helper()
+	data, err := json.Marshal(old.Save(live))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Saved
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	restored := New(old.Budget, old.regular, tick)
+	jobs, tasks, err := restored.Restore(back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return restored, jobs, tasks
+}
+
+// sameDecisions drives both pools through the same events and compares
+// every start.
+func sameDecisions(t *testing.T, old, restored *Pool, oldLive, live []*Task) {
+	t.Helper()
 	at := start.Add(2 * tick)
 	step := func(p *Pool, tasks []*Task, cpu time.Duration) map[*Task]time.Duration {
 		totals := map[*Task]time.Duration{}
@@ -100,18 +130,40 @@ func TestSaveRestoreKeepsDecisions(t *testing.T) {
 	}
 }
 
-func TestRestoreRejectsInconsistentState(t *testing.T) {
-	p := New(2, 0, tick)
-	p.Add(Spec{Project: "a", Label: "a:b", Count: 2, Weight: 1})
-	x := launch(t, p, start)
-	saved := p.Save([]*Task{x})
-	saved.Tasks = nil
-	if _, _, err := New(2, 0, tick).Restore(saved); err == nil {
-		t.Fatal("restored a job whose running task is missing")
+// State added with --after, partitioned solo, set --job --max, set --label
+// --max-label and cancel --waiting must survive a handover too.
+func TestSaveRestoreKeepsLaterControls(t *testing.T) {
+	old := New(6, 0, tick)
+	first := old.Add(Spec{Project: "emdb", Label: "emdb:inject", Count: 30, Weight: 1})
+	trimmed := old.Add(Spec{Project: "emdb", Label: "emdb:scan", Count: 10, Retries: 2, Weight: 1})
+	old.Add(Spec{Project: "rig", Label: "rig:unit", Count: 8, MaxLabel: 4, Weight: 1})
+	var live []*Task
+	for x := old.Next(start); x != nil; x = old.Next(start) {
+		live = append(live, x)
 	}
-	saved = p.Save([]*Task{x})
-	saved.Tasks[0].Job = 99
-	if _, _, err := New(2, 0, tick).Restore(saved); err == nil {
-		t.Fatal("restored a task of an unknown job")
+	first.SetMax(1)
+	if !old.SetLabelLimit("rig:unit", 1) {
+		t.Fatal("no label")
 	}
+	if old.Withdraw(trimmed) == 0 {
+		t.Fatal("nothing withdrawn")
+	}
+	after := old.Add(Spec{Project: "rig", Label: "rig:after", Count: 3, After: []int{first.ID}, Weight: 1})
+	solo := old.Add(Spec{Project: "bench", Label: "bench:solo", Count: 2, Solo: true, Weight: 1, Reserve: cpuset.Set{4, 5}})
+	pinned := old.Add(Spec{Project: "pin", Label: "pin:job", Count: 4, Weight: 1, Pinned: cpuset.Set{0}})
+	live[len(live)-1].Away = true
+	restored, jobs, rlive := roundTrip(t, old, live)
+	r := jobs[first.ID]
+	if r.Max != 1 || restored.LabelLimit("rig:unit") != 1 || jobs[trimmed.ID].Dropped != trimmed.Dropped || !jobs[trimmed.ID].trimmed ||
+		jobs[after.ID].Prerequisite() != r || !slices.Equal(jobs[solo.ID].Reserve, solo.Reserve) ||
+		!slices.Equal(jobs[pinned.ID].Pinned, pinned.Pinned) || !rlive[len(rlive)-1].Away ||
+		!restored.Reserved().Equal(old.Reserved()) || restored.Solo().ID != solo.ID {
+		t.Fatalf("lost a control: %+v", restored.Jobs)
+	}
+	for i, j := range old.Jobs {
+		if k := restored.Jobs[i]; restored.JobBlocked(k) != old.JobBlocked(j) || k.Waiting() != j.Waiting() {
+			t.Fatalf("job %d: %q vs %q", j.ID, restored.JobBlocked(k), old.JobBlocked(j))
+		}
+	}
+	sameDecisions(t, old, restored, live, rlive)
 }

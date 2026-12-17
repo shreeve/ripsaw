@@ -1,0 +1,276 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Each task waits for its own release file.
+const gated = `while [ ! -f "$RIPSAW_HOME/go.$RIPSAW_INDEX" ]; do sleep .02; done`
+
+func releaseTask(t *testing.T, index int) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "go."+strconv.Itoa(index)), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readResult(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	for stop := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		data, err := os.ReadFile(filepath.Join(dir, "result.json"))
+		if err == nil {
+			var v map[string]any
+			if err := json.Unmarshal(data, &v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		if time.Now().After(stop) {
+			t.Fatal("no result.json")
+		}
+	}
+}
+
+func TestSetJobMax(t *testing.T) {
+	startPool(t, 4)
+	var stderr bytes.Buffer
+	c := background(t, new(bytes.Buffer), &stderr, "run", "-l", "app:x", "-n", "6", "--max", "1", "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && v.Jobs[0].Waiting == 5 })
+
+	check(t, 0, "set", "--job", "1", "--max", "3")
+	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 3 })
+	if v.Jobs[0].Max != 3 {
+		t.Fatal("status should show the new max", v.Jobs[0].Max)
+	}
+	// Lowering never stops a task. A freed place stays empty while the
+	// live count is at or above the new limit.
+	check(t, 0, "set", "--job", "1", "--max", "1")
+	releaseTask(t, 1)
+	v = until(t, func(v snapshot) bool { return v.Jobs[0].Done == 1 })
+	time.Sleep(200 * time.Millisecond)
+	v = until(t, func(v snapshot) bool { return true })
+	if len(v.Tasks) != 2 || v.Jobs[0].Held != "job limit" || v.Jobs[0].Max != 1 {
+		t.Fatalf("lowered max: %d live, held %q", len(v.Tasks), v.Jobs[0].Held)
+	}
+	check(t, 0, "set", "--job", "1", "--max", "none")
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 5 && v.Jobs[0].Max == 0 })
+
+	check(t, 0, "set", "--label", "app:x", "--max-label", "2")
+	if v := until(t, func(v snapshot) bool { return true }); v.Jobs[0].MaxLabel != 2 {
+		t.Fatal("label limit", v.Jobs[0].MaxLabel)
+	}
+	for _, bad := range [][]string{{"--job", "99", "--max", "1"}, {"--label", "no:such", "--max-label", "1"}} {
+		if out := check(t, 1, append([]string{"set"}, bad...)...); !strings.Contains(out, "unknown or finished job 99") && !strings.Contains(out, "no outstanding job") {
+			t.Fatal(out)
+		}
+	}
+	for _, bad := range [][]string{{"--job", "1"}, {"--job", "1", "--max", "2", "--cpus", "2"}, {"--max", "none"}, {"--max-label", "2"}, {"--job", "1", "--max", "-1"}} {
+		check(t, 2, append([]string{"set"}, bad...)...)
+	}
+	for i := 2; i <= 6; i++ {
+		releaseTask(t, i)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err, stderr.String())
+	}
+	for _, n := range []string{"3", "1", "none"} {
+		if !strings.Contains(stderr.String(), "job 1 --max is now "+n) {
+			t.Fatal(stderr.String())
+		}
+	}
+	if out := check(t, 1, "set", "--job", "1", "--max", "2"); !strings.Contains(out, "unknown or finished job 1") {
+		t.Fatal(out)
+	}
+
+	// result.json carries the final value.
+	for i := 1; i <= 6; i++ {
+		os.Remove(filepath.Join(os.Getenv("RIPSAW_HOME"), "go."+strconv.Itoa(i)))
+	}
+	var out bytes.Buffer
+	d := command("run", "--detach", "-l", "app:late", "-n", "3", "--max", "1", "--", "sh", "-c", gated)
+	d.Stdout = &out
+	if err := d.Run(); err != nil {
+		t.Fatal(err)
+	}
+	v = until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && len(v.Tasks) == 1 })
+	check(t, 0, "set", "--job", strconv.Itoa(v.Jobs[0].ID), "--max", "2")
+	for i := 1; i <= 3; i++ {
+		releaseTask(t, i)
+	}
+	if r := readResult(t, strings.TrimSpace(out.String())); r["max"] != 2.0 || r["code"] != 0.0 {
+		t.Fatal(r)
+	}
+}
+
+// Limits change while short tasks start and exit continuously. Every input
+// still runs exactly once, and a change after the end is refused cleanly.
+func TestSetJobMaxRace(t *testing.T) {
+	startPool(t, 4)
+	var stderr bytes.Buffer
+	c := background(t, new(bytes.Buffer), &stderr, "run", "-l", "race:max", "-n", "150", "--max", "2", "--", "sh", "-c", `echo "$RIPSAW_INDEX" >> "$RIPSAW_HOME/ran"`)
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 })
+	finished := false
+	for i := 0; i < 30 && !finished; i++ {
+		cmd := command("set", "--job", "1", "--max", []string{"1", "4", "none", "2"}[i%4])
+		out, _ := cmd.CombinedOutput()
+		switch code := cmd.ProcessState.ExitCode(); {
+		case code == 1 && strings.Contains(string(out), "unknown or finished job 1"):
+			finished = true
+		case code != 0:
+			t.Fatal(code, string(out))
+		}
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err, stderr.String())
+	}
+	data, _ := os.ReadFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "ran"))
+	seen := make(map[string]bool)
+	for _, line := range strings.Fields(string(data)) {
+		if seen[line] {
+			t.Fatal("ran twice:", line)
+		}
+		seen[line] = true
+	}
+	if len(seen) != 150 {
+		t.Fatal("ran", len(seen))
+	}
+}
+
+func TestCancelWaiting(t *testing.T) {
+	startPool(t, 4)
+	var stderr bytes.Buffer
+	c := background(t, new(bytes.Buffer), &stderr, "run", "--progress", "-l", "app:x", "-n", "8", "--max", "2", "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
+	if out := check(t, 2, "cancel", "--waiting", "1", "app:other"); !strings.Contains(out, "job 1 is app:x, not app:other") {
+		t.Fatal(out)
+	}
+	out := check(t, 0, "cancel", "--waiting", "1", "app:x")
+	if !strings.Contains(out, "ripsaw: 6 waiting tasks of job 1 cancelled; 2 running continue") {
+		t.Fatal(out)
+	}
+	v := until(t, func(v snapshot) bool { return true })
+	if j := v.Jobs[0]; j.Waiting != 0 || j.Running != 2 || j.Cancelled != 6 || len(v.Tasks) != 2 {
+		t.Fatalf("%+v", j)
+	}
+	if out := check(t, 0, "cancel", "--waiting", "1"); !strings.Contains(out, "0 waiting tasks of job 1 cancelled; 2 running continue") {
+		t.Fatal(out)
+	}
+	releaseTask(t, 1)
+	releaseTask(t, 2)
+	if err := c.Wait(); c.ProcessState.ExitCode() != 130 {
+		t.Fatal(err, stderr.String())
+	}
+	for _, want := range []string{"6 waiting tasks of job 1 cancelled; 2 running continue", "2/8 finished", "6 cancelled", "ripsaw: cancelled: 2 done, 0 failed, 6 cancelled"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("missing %q in %q", want, stderr.String())
+		}
+	}
+	for _, args := range [][]string{{"cancel", "--waiting", "1"}, {"cancel", "--waiting", "77"}} {
+		if out := check(t, 1, args...); !strings.Contains(out, "unknown or finished job") {
+			t.Fatal(out)
+		}
+	}
+	check(t, 2, "cancel", "--waiting")
+	check(t, 2, "cancel", "--waiting", "1", "a:b", "extra")
+
+	// Detached, with a running failure: exit 1, counts in result.json.
+	for i := 1; i <= 2; i++ {
+		os.Remove(filepath.Join(os.Getenv("RIPSAW_HOME"), "go."+strconv.Itoa(i)))
+	}
+	var dirOut bytes.Buffer
+	d := command("run", "--detach", "-l", "app:d", "-n", "5", "--max", "1", "--", "sh", "-c", gated+`; exit 3`)
+	d.Stdout = &dirOut
+	if err := d.Run(); err != nil {
+		t.Fatal(err)
+	}
+	v = until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	id := strconv.Itoa(v.Jobs[0].ID)
+	check(t, 0, "cancel", "--waiting", id)
+	releaseTask(t, 1)
+	r := readResult(t, strings.TrimSpace(dirOut.String()))
+	if r["code"] != 1.0 || r["cancelled"] != 4.0 || r["error"] != "cancelled: 0 done, 1 failed, 4 cancelled" {
+		t.Fatal(r)
+	}
+
+	// A job with nothing running ends at once.
+	var queued bytes.Buffer
+	block := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "-l", "hold:solo", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/end" ]; do sleep .02; done`)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	q := background(t, new(bytes.Buffer), &queued, "run", "-l", "app:q", "-n", "3", "--", "true")
+	v = until(t, func(v snapshot) bool { return len(v.Jobs) == 2 })
+	check(t, 0, "cancel", "--waiting", strconv.Itoa(v.Jobs[1].ID))
+	if err := q.Wait(); q.ProcessState.ExitCode() != 130 || !strings.Contains(queued.String(), "cancelled: 0 done, 0 failed, 3 cancelled") {
+		t.Fatal(err, queued.String())
+	}
+	os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "end"), nil, 0600)
+	block.Wait()
+}
+
+// Withdraw while short tasks start and exit continuously. No input starts
+// after the reply, and every input is counted exactly once.
+func TestCancelWaitingRace(t *testing.T) {
+	startPool(t, 4)
+	home := os.Getenv("RIPSAW_HOME")
+	var stderr bytes.Buffer
+	c := background(t, new(bytes.Buffer), &stderr, "run", "-l", "race:cancel", "-n", "400", "--", "sh", "-c", `echo "$RIPSAW_INDEX" >> "$RIPSAW_HOME/ran"`)
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && v.Jobs[0].Done > 20 })
+	cmd := command("cancel", "--waiting", "1")
+	out, _ := cmd.CombinedOutput()
+	c.Wait()
+	data, _ := os.ReadFile(filepath.Join(home, "ran"))
+	ran := len(strings.Fields(string(data)))
+	t.Logf("cancel exit %d after %d of 400 ran", cmd.ProcessState.ExitCode(), ran)
+	switch cmd.ProcessState.ExitCode() {
+	case 0:
+		var dropped, running int
+		if _, err := fmt.Sscanf(string(out), "ripsaw: %d waiting tasks of job 1 cancelled; %d running continue", &dropped, &running); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if dropped+ran != 400 || c.ProcessState.ExitCode() != 130 ||
+			!strings.Contains(stderr.String(), fmt.Sprintf("cancelled: %d done, 0 failed, %d cancelled", ran, dropped)) {
+			t.Fatalf("dropped %d, ran %d, exit %d: %s", dropped, ran, c.ProcessState.ExitCode(), stderr.String())
+		}
+	case 1:
+		if ran != 400 || c.ProcessState.ExitCode() != 0 {
+			t.Fatal("finished before the cancel, yet", ran)
+		}
+	default:
+		t.Fatal(string(out))
+	}
+}
+
+// The watch feed counts dropped inputs as withdrawn while the job runs and
+// as cancelled when it ends, and shows the job's current --max.
+func TestWatchJobControl(t *testing.T) {
+	startPool(t, 2)
+	_, next := watchTestConn(t)
+	next("hello")
+	c := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:w", "-n", "4", "--max", "1", "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	check(t, 0, "set", "--job", "1", "--max", "2")
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
+	check(t, 0, "cancel", "--waiting", "1")
+	for {
+		o := next("overview")
+		if len(o.Groups) == 1 && o.Groups[0].Progress != nil && o.Groups[0].Progress.Withdrawn == 2 {
+			if o.Groups[0].Progress.Max != 2 {
+				t.Fatal("watch max", o.Groups[0].Progress.Max)
+			}
+			break
+		}
+	}
+	releaseTask(t, 1)
+	releaseTask(t, 2)
+	if j := next("job_finished").Job; j.Result != "cancelled" || j.Code != 130 || j.Done != 2 || j.Cancelled != 2 {
+		t.Fatalf("%+v", j)
+	}
+	c.Wait()
+}

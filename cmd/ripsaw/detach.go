@@ -9,8 +9,9 @@ import (
 )
 
 type receipt struct {
-	ID  int    `json:"id"`
-	Dir string `json:"dir"`
+	ID      int      `json:"id"`
+	Dir     string   `json:"dir"`
+	Notices []string `json:"notices,omitempty"` // printed by the client at once
 }
 
 // The connection handler owns these files through the final reply. It does
@@ -87,10 +88,14 @@ func (c *client) openOutput() error {
 // with a single rename so readers never see a partially written result.
 func (d receipt) complete(r reply) error {
 	result := struct {
-		ID    int    `json:"id"`
-		Code  int    `json:"code"`
-		Error string `json:"error,omitempty"`
-	}{d.ID, r.Code, r.Error}
+		ID        int           `json:"id"`
+		Code      int           `json:"code"`
+		Error     string        `json:"error,omitempty"`
+		After     []afterResult `json:"after,omitempty"`
+		Max       int           `json:"max,omitempty"`
+		MaxLabel  int           `json:"max_label,omitempty"`
+		Cancelled int           `json:"cancelled,omitempty"`
+	}{d.ID, r.Code, r.Error, r.After, r.Max, r.MaxLabel, r.Cancelled}
 	f, err := os.CreateTemp(d.Dir, ".result-")
 	if err != nil {
 		return err

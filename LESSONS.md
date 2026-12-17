@@ -116,6 +116,12 @@ On burst on 2026-12-17, emdb's attached `run -n 20292` (job 24962, `-t 20m`) ret
 
 A cleanup failure now fails only that attempt, with 125, under the job's usual retry rule. Its group lingers and the pool removes it once it empties. A busy project directory is no longer anyone's failure. `status --json` reports `lingering_groups`. Every early end now names its cause in the pool's log and to the client, with the job ID, the canceller's PID and the count never started. A client that leaves on a signal or a lost connection says so first. An attached client that stops reading no longer loses its job to a two-second write deadline. The tests are `TestCleanupFailureFailsOnlyTheAttempt`, `TestLingeringAttemptGroup` and `TestEarlyEndReasons`.
 
+## A solo waited while the host idled
+
+On pup (22 CPUs) on 2026-12-16, a solo timing job three times waited behind one long task from another project, once for more than 87 minutes. Nothing else could start, so the host sat idle, and the submitter learned nothing about the wait until it asked. The barrier was correct; its scope was the whole host when the measurement needed a few CPUs.
+
+A solo now says at submission what it waits for and the worst case from each task's `-t`. On Linux, `--solo --on` reserves only the listed CPUs: other work moves off them or starts elsewhere, and the solo drains only tasks that cannot move. `--after` lets a stage queue behind a job without a solo at all. The regression tests are `TestPartitionedSolo`, `TestPartitionHostIdle`, `TestPartitionedSoloServer`, `TestSoloSubmitWarning` and `TestAfterCLI`. The re-pinning path has not yet run on pup; see [partitioned solo](DESIGN.md#partitioned-solo).
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous

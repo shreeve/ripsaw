@@ -43,7 +43,8 @@ Each measured rate is rounded to millionths of a CPU before summing. This keeps 
 2. A separate ceiling bounds live commands, including sleepers. Critical macOS pressure or high Linux memory stalls stop additional starts while a task is live. The pool can still start one task when empty.
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. With automatic disk pacing enabled, repeated pressure can delay another start under a label with a matching live contributor. A solo measurement is exempt.
-5. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+5. A job submitted with `--after` waits until each named job has exited. See [jobs after other jobs](#jobs-after-other-jobs).
+6. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
 
 ### Host idle
 
@@ -139,6 +140,31 @@ Keep ownership through retries, cancellation and timeout until the owner's last 
 
 With a second solo pending, status shows `waiting` and `ordinary_turns` until those turns clear. CPU, label, concurrency and pressure rules apply to each start. The last turn begins the drain. A running attempt, including a sleeping one, can still delay that drain indefinitely. No process is suspended or restarted. A nested request for solo access is rejected because it would have to wait for its own outer command.
 
+A solo that must drain says so at submission, in one line on stderr: how many tasks it waits for, the oldest one's label, job, age and `-t` limit, and the longest it may wait, the largest of `limit − age` over those tasks. A task without a limit removes the bound. The line is computed when the request arrives and is not repeated; `solo.wait` in status keeps it current, with `oldest_label`, `oldest_timeout_ms`, `wait_up_to_ms` and `no_limit_tasks`. A solo queued behind another says whom it waits behind instead. The bound ignores the half-second kill grace and any later turns.
+
+### Partitioned solo
+
+On pup (22 CPUs) on 2026-12-16, a solo timing job three times waited behind one long task from another project, once for more than 87 minutes. The host sat idle throughout: once a solo takes the barrier, nothing else may start. A timing run usually needs a few quiet CPUs, not the host.
+
+`run --solo --on LIST` on Linux reserves LIST instead. The client pins the solo's own tasks there, as for any `--on`. While the solo holds the barrier:
+
+- **Other jobs keep starting.** The server launches each through `ripsaw _exec-away REST`, which sets the remaining CPUs as its affinity before exec, so the command and every child begin outside LIST. `Next` marks such a task away at once.
+- **Running tasks move rather than drain.** The server lists each other task's processes fresh (the attempt's cgroup subtree, or every process in its session from `/proc`) and removes LIST from every thread's mask with `sched_setaffinity`, recording what it removed. A task is verified away when a later pass over a fresh list finds nothing left to move: any thread created after that inherits the narrowed mask. Up to three passes run at once, unverified tasks retry on each tick, and every task is rechecked once a second, in case a program reset its own affinity.
+- **The solo drains only what cannot move:** a task whose own `--on` overlaps LIST, a thread allowed only CPUs in LIST, or a thread the kernel refuses to change (for example a setuid child). A job whose own `--on` overlaps LIST waits with `solo job N`, as for a host-wide solo. One pinned elsewhere is untouched.
+- **The budget splits.** The owner spends `min(|LIST|, budget)`; everyone else the remainder, each side with its own charge windows and its own one-task valve. Host idle on LIST is at most what the owner leaves unused, `|LIST| − owner charge`, so the others' host term subtracts that. Other jobs also leave `min(|LIST|, budget)` live places for the owner. Pool-wide `balance`, `available` and `host_idle` keep their meaning; `cpu_limit` names the others' side; `solo.others_budget` gives their budget.
+
+When the solo ends the server gives the reserved CPUs back: each recorded thread gets what was removed, and a thread born during the reservation whose mask is exactly the pool's CPUs less LIST gets LIST back. Any other mask was the program's own choice and is left alone. Only ordinary jobs held by the partition (pinned onto LIST) get turns before the next solo.
+
+Status, the watch feed and the notices name the CPUs: `solo.cpus`, `others_cpus` and `moved_tasks`, and `draining` counts only tasks that cannot move. `serve --trace` records `reserve`, `pin-away`, `pin-failed` and `release`.
+
+Limits. macOS cannot pin threads, so a solo with `--on` keeps the whole pool there; status gives `requested_cpus` and `host_wide: "needs Linux"` and the notices say `on all CPUs`. A list covering every pool CPU is host-wide too, and a list outside the pool's own affinity is an error at submission. A process that leaves its session in session accounting escapes the move, as it escapes metering. Other programs, interrupts, SMT siblings and shared caches still reach the reserved CPUs. One partitioned solo holds the barrier at a time, even if a second asks for disjoint CPUs. The Lean model covers the host-wide solo only.
+
+## Jobs after other jobs
+
+`run --after ID` queues a job that may not start until job ID has no work and no live attempts, retries included. The pool holds it with `after job N`, naming the oldest prerequisite still outstanding, and status lists them in `jobs[].after`. Release is an exit, not a success: a failed or cancelled prerequisite still releases its dependants. The connected client prints how each prerequisite ended, and a detached job's `result.json` lists them under `after` with `outcome` and `code`.
+
+At submission an ID above the pool's job sequence is an error. A lower ID with no outstanding job has finished and is not waited for; the client hears how it ended while the pool still remembers it (the last 4,096 jobs). IDs repeat after a restart, but not after an update handoff. A solo waiting for a prerequisite does not take the barrier, since that would hold back the very job it waits for. It takes its place in the solo queue once released. A job still held by a prerequisite gets no ordinary turn after a solo. An old pool refuses `--after` as an unknown operation rather than ignoring it.
+
 ## Live changes
 
 Automatic sizing uses the smaller of the logical CPU count and Go's parallelism setting. Linux also applies affinity, effective CPU sets and every visible cgroup v2 quota. For positive quota Q and period P in microseconds, the token ceiling is `1 + (Q - 1) / P` using integer division. A 1.5 CPU quota allows a second serial task to use the remaining half CPU. The kernel enforces bandwidth. The [Lean proof](lean/Ripsaw/Capacity.lean) checks the rounding rule and independence from ancestor order.
@@ -146,6 +172,10 @@ Automatic sizing uses the smaller of the logical CPU count and Go's parallelism 
 The pool checks these inputs at startup and roughly once a second on the existing timer. An incomplete read cannot raise a previously established budget. The next successful scan can raise it. An explicit `--cpus` fixes the soft budget until `set --cpus auto` or pool shutdown. [Platform details](PLATFORMS.md) describe independent worker limits.
 
 The same event loop serializes submissions, completions, readings and settings. Each settings request carries only the supplied keys. The pool validates the whole change before applying it. A new CPU budget changes the balance immediately, using the same two readings. A new sample period updates outstanding provisional charges so that reconciling them cannot add or lose service. An explicit live limit stays fixed when the budget changes. An automatic limit follows the new budget.
+
+### One job's limits and its waiting tasks
+
+`set --job ID --max N` and `set --label L --max-label N` change limits of outstanding submissions on the event loop, between dispatches. The live check before each launch already reads the current value, so a raise takes effect on the next dispatch and a cut only holds new starts. `--max-label` keeps its rule, the smallest positive limit among outstanding submissions; `set --label` replaces it on all of them. `cancel --waiting` sets the job's cursor to its end, drops queued retries and suppresses later ones, and counts those inputs in `Dropped`. A start already made stays made, and an exit already queued is handled afterwards. A job with no running task ends at once. Its result is 130 with `cancelled: D done, F failed, C cancelled`, or 1 if a running task failed.
 
 ## Updating a busy pool
 
@@ -301,7 +331,8 @@ The [Lean checks](lean/Ripsaw/Session.lean) assume valid measurements.
 ```sh
 go test -race ./...
 go test -v -run 'TestFanOut|TestSessionOrphan|TestSleepersAndCancellation|TestAgentBehindSleepers|TestSolo' ./cmd/ripsaw
-go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
+go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions|After|Partition' ./internal/pool
+go test -v -run 'TestAfterCLI|TestSoloSubmitWarning|TestPartitionedSoloServer|TestSoloOnStaysHostWideOnMac' ./cmd/ripsaw
 go test -v -run 'Pressure|Memory|DarwinLevels' ./internal/... ./cmd/ripsaw
 go test -v -run 'TestHandover|TestSaveRestore|TestCleanupFailure|TestEarlyEnd' ./cmd/ripsaw ./internal/pool
 ```

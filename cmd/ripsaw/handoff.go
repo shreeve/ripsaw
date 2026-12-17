@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cgroup"
+	"github.com/shreeve/ripsaw/internal/cpuset"
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 	"github.com/shreeve/ripsaw/internal/pressure"
@@ -81,40 +82,47 @@ const handoverVersion = 1
 // The whole pool between two events: settings, queue, live tasks, clients
 // and the cgroup tree. File descriptors travel by number across exec.
 type handoverState struct {
-	Version     int              `json:"version"`
-	Release     string           `json:"release"`
-	Revision    string           `json:"revision"`
-	Settings    []string         `json:"settings"`
-	Listener    int              `json:"listener"`
-	Lock        int              `json:"lock"`
-	Starts      uint64           `json:"starts"`
-	Done        uint64           `json:"done"`
-	Failed      uint64           `json:"failed"`
-	Pool        pool.Saved       `json:"pool"`
-	Jobs        []savedJob       `json:"jobs"`
-	Tasks       []savedTask      `json:"tasks"` // in the order of Pool.Tasks
-	Groups      *cgroup.Saved    `json:"groups,omitempty"`
-	UpdateError string           `json:"update_error,omitempty"`
-	Stop        bool             `json:"stop,omitempty"` // a stop signal arrived during the handover
-	clients     map[int]*client  // the old image's clients by job, to settle their connections
-	byFD        map[int]*os.File // the old image's files, for a rollback in place
+	Version     int           `json:"version"`
+	Release     string        `json:"release"`
+	Revision    string        `json:"revision"`
+	Settings    []string      `json:"settings"`
+	Listener    int           `json:"listener"`
+	Lock        int           `json:"lock"`
+	Starts      uint64        `json:"starts"`
+	Done        uint64        `json:"done"`
+	Failed      uint64        `json:"failed"`
+	Pool        pool.Saved    `json:"pool"`
+	Jobs        []savedJob    `json:"jobs"`
+	Tasks       []savedTask   `json:"tasks"` // in the order of Pool.Tasks
+	Groups      *cgroup.Saved `json:"groups,omitempty"`
+	UpdateError string        `json:"update_error,omitempty"`
+	Stop        bool          `json:"stop,omitempty"` // a stop signal arrived during the handover
+	// A partitioned solo's reservation in force, and outcomes of recently
+	// finished jobs for a late --after.
+	Reserved cpuset.Set       `json:"reserved,omitempty"`
+	BaseCPUs cpuset.Set       `json:"base_cpus,omitempty"`
+	History  map[int]string   `json:"history,omitempty"`
+	clients  map[int]*client  // the old image's clients by job, to settle their connections
+	byFD     map[int]*os.File // the old image's files, for a rollback in place
 }
 
 type savedJob struct {
-	ID           int       `json:"id"`
-	Request      request   `json:"request"`
-	OutputDir    string    `json:"output_dir,omitempty"`
-	Conn         int       `json:"conn"` // -1 for detached, or a connection lost in transit
-	Files        []int     `json:"files"`
-	SubmittedMS  int64     `json:"submitted_ms"`
-	FirstStartMS int64     `json:"first_start_ms,omitempty"`
-	DiskNotified bool      `json:"disk_notified,omitempty"`
-	Sums         savedSums `json:"sums"`
-	Solo         *soloView `json:"solo,omitempty"`
-	Code         int       `json:"code,omitempty"`
-	Error        string    `json:"error,omitempty"`
-	Cleanup      string    `json:"cleanup,omitempty"`
-	Failures     []failure `json:"failures,omitempty"` // latest tasks that failed for good
+	ID           int           `json:"id"`
+	Request      request       `json:"request"`
+	OutputDir    string        `json:"output_dir,omitempty"`
+	Conn         int           `json:"conn"` // -1 for detached, or a connection lost in transit
+	Files        []int         `json:"files"`
+	SubmittedMS  int64         `json:"submitted_ms"`
+	FirstStartMS int64         `json:"first_start_ms,omitempty"`
+	DiskNotified bool          `json:"disk_notified,omitempty"`
+	Sums         savedSums     `json:"sums"`
+	Solo         *soloView     `json:"solo,omitempty"`
+	Code         int           `json:"code,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	Cleanup      string        `json:"cleanup,omitempty"`
+	Failures     []failure     `json:"failures,omitempty"`  // latest tasks that failed for good
+	After        []afterResult `json:"after,omitempty"`     // prerequisites as they finished
+	HostWide     string        `json:"host_wide,omitempty"` // why a solo given --on has the whole pool
 }
 
 type savedSums struct {
@@ -132,6 +140,9 @@ type savedTask struct {
 	Stopped   int        `json:"stopped,omitempty"`
 	StoppedAt time.Time  `json:"stopped_at"`
 	Reaped    *savedExit `json:"reaped,omitempty"`
+	// Reserved CPUs taken from each thread, to give back when the
+	// partition ends.
+	Moved map[int]cpuset.Set `json:"moved,omitempty"`
 }
 
 type savedExit struct {
@@ -146,7 +157,8 @@ type savedExit struct {
 func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 	st := &handoverState{Version: handoverVersion, Release: releaseTag, Revision: buildVersion(), Settings: s.cfg.resumeArgs(),
 		Listener: int(s.socket.Fd()), Lock: int(lock.Fd()), Starts: s.starts, Done: s.done, Failed: s.failed,
-		Groups: s.groups.Save(), UpdateError: s.updateError, clients: map[int]*client{}}
+		Groups: s.groups.Save(), UpdateError: s.updateError, clients: map[int]*client{},
+		Reserved: s.part.cpus, BaseCPUs: s.part.base, History: s.history}
 	files := []*os.File{s.socket, lock}
 	tasks := make([]*pool.Task, 0, len(s.procs))
 	for t := range s.procs {
@@ -164,7 +176,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		if r.timer != nil {
 			r.timer.Stop()
 		}
-		v := savedTask{PID: r.pid, Group: r.group.Dir(), Deadline: r.deadline, Stopped: r.stopped, StoppedAt: r.stoppedAt}
+		v := savedTask{PID: r.pid, Group: r.group.Dir(), Deadline: r.deadline, Stopped: r.stopped, StoppedAt: r.stoppedAt, Moved: r.moved}
 		if e := r.reaped; e != nil {
 			v.Reaped = &savedExit{e.code, e.cpu, e.ended}
 		}
@@ -178,7 +190,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		c := b.client
 		v := savedJob{ID: j.ID, Request: c.request, OutputDir: c.outputDir, Conn: -1, SubmittedMS: b.submittedMS,
 			FirstStartMS: b.firstStartMS, DiskNotified: b.diskNotified, Solo: b.solo, Code: b.result.Code,
-			Error: b.result.Error, Cleanup: b.cleanup, Failures: b.failures, Files: []int{},
+			Error: b.result.Error, Cleanup: b.cleanup, Failures: b.failures, After: b.after, HostWide: b.hostWide, Files: []int{},
 			Sums: savedSums{b.sums.n, b.sums.fast, b.sums.wall, b.sums.cpu, b.sums.belowSince}}
 		if !c.Detach && c.conn != nil {
 			if f, err := c.conn.File(); err == nil {
@@ -384,6 +396,10 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 	}
 	s.starts, s.done, s.failed, s.updateError = st.Starts, st.Done, st.Failed, st.UpdateError
 	s.stopRequested = st.Stop
+	s.history = st.History
+	// The reservation is already in force on the running tasks. Without
+	// this, the first dispatch would sweep them again and lose the base.
+	s.part = partition{cpus: st.Reserved, base: st.BaseCPUs}
 	for _, v := range st.Jobs {
 		j := jobs[v.ID]
 		if j == nil {
@@ -395,6 +411,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		}
 		s.jobs[j] = &batch{client: c, submittedMS: v.SubmittedMS, firstStartMS: v.FirstStartMS, diskNotified: v.DiskNotified,
 			solo: v.Solo, result: reply{Code: v.Code, Error: v.Error}, cleanup: v.Cleanup, failures: v.Failures,
+			after: v.After, hostWide: v.HostWide,
 			sums: finishedSums{v.Sums.N, v.Sums.Fast, v.Sums.Wall, v.Sums.CPU, v.Sums.BelowSince}}
 		var conn *net.UnixConn
 		if v.Conn >= 0 {
@@ -433,7 +450,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 	}
 	for i, v := range st.Tasks {
 		t := tasks[i]
-		r := &process{pid: v.PID, probe: meter.NewProbe(), deadline: v.Deadline, stopped: v.Stopped, stoppedAt: v.StoppedAt}
+		r := &process{pid: v.PID, probe: meter.NewProbe(), deadline: v.Deadline, stopped: v.Stopped, stoppedAt: v.StoppedAt, moved: v.Moved}
 		if v.Group != "" {
 			if r.group, err = s.groups.Resume(v.Group, t.Job.Project); err != nil {
 				return err

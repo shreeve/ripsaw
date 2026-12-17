@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cgroup"
+	"github.com/shreeve/ripsaw/internal/cpuset"
 	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 	"github.com/shreeve/ripsaw/internal/pressure"
@@ -62,6 +63,8 @@ type server struct {
 	memorySince   time.Time
 	starts        uint64
 	done, failed  uint64 // terminal outcomes since this process started
+	part          partition
+	history       map[int]string // outcomes of recently finished jobs
 }
 type batch struct {
 	submittedMS  int64
@@ -72,7 +75,9 @@ type batch struct {
 	solo         *soloView
 	client       *client
 	result       reply
-	cleanup      string // the latest attempt cleanup failure, if any
+	cleanup      string        // the latest attempt cleanup failure, if any
+	after        []afterResult // prerequisites as they finished
+	hostWide     string        // why a solo given --on still has the whole pool
 }
 type process struct {
 	pid       int
@@ -85,8 +90,9 @@ type process struct {
 	timer     *time.Timer
 	deadline  time.Time // the attempt's timeout, zero without -t
 	stopped   int
-	stoppedAt time.Time // SIGTERM sent, the hard kill follows 500 ms later
-	reaped    *exit     // collected by the loop, group still draining
+	stoppedAt time.Time          // SIGTERM sent, the hard kill follows 500 ms later
+	reaped    *exit              // collected by the loop, group still draining
+	moved     map[int]cpuset.Set // reserved CPUs taken from each thread
 }
 type exit struct {
 	task           *pool.Task
@@ -367,6 +373,9 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			if len(s.procs) > 0 {
 				s.sample()
 			}
+			if now := time.Now(); s.part.cpus != nil {
+				s.sweep(now, now.Sub(s.part.swept) >= time.Second)
+			}
 			s.trackShares(time.Now())
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle {
 				return nil
@@ -434,6 +443,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			continue
 		}
 		s.expireDisk(time.Now())
+		s.syncPartition(time.Now())
 		turns := s.pool.Turns()
 		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
@@ -468,6 +478,18 @@ func (s *server) request(c *client) (stop bool) {
 		c.finish(result)
 	case "run":
 		dequeued := time.Now()
+		notes, err := s.checkAfter(c.Spec.After)
+		var hostWide string
+		if err == nil && c.Affinity != "" {
+			c.Spec.Pinned, err = cpuset.Parse(c.Affinity)
+		}
+		if err == nil && c.Reserve != "" {
+			hostWide, err = reserveCPUs(&c.Spec, c.Reserve)
+		}
+		if err != nil {
+			c.finish(reply{Error: err.Error(), Code: 2})
+			return false
+		}
 		j := s.pool.Add(c.Spec)
 		if s.watch.labels != nil {
 			s.watch.labels[j.Label]++
@@ -476,11 +498,25 @@ func (s *server) request(c *client) (stop bool) {
 			fmt.Fprintf(os.Stderr, "%d recv job=%d received_ms=%d read_us=%d post_us=%d\n",
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
 		}
-		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli()}
+		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli(), hostWide: hostWide}
+		s.syncPartition(dequeued)
+		if note := afterNote(j); note != "" {
+			notes = append(notes, note)
+		}
+		if note := s.soloWarning(j, dequeued); note != "" {
+			notes = append(notes, note)
+		}
 		if c.Detach {
-			c.out <- reply{Detached: &receipt{ID: j.ID, Dir: c.outputDir}}
-		} else if c.Receipt {
-			c.out <- reply{Accepted: j.ID, More: true}
+			c.out <- reply{Detached: &receipt{ID: j.ID, Dir: c.outputDir, Notices: notes}}
+		} else {
+			if c.Receipt {
+				c.out <- reply{Accepted: j.ID, More: true}
+			}
+			if c.Notices {
+				for _, note := range notes {
+					c.out <- reply{More: true, Notice: note}
+				}
+			}
 		}
 		if s.pool.Solo() != nil {
 			s.notifySolo()
@@ -506,6 +542,10 @@ func (s *server) request(c *client) (stop bool) {
 		}
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})
+	case "set-job":
+		s.setJob(c)
+	case "cancel-waiting":
+		s.cancelWaiting(c)
 	case "cancel":
 		for j := range s.jobs {
 			if j.ID == c.ID {
@@ -581,7 +621,9 @@ func (s *server) start(t *pool.Task) {
 	s.endDiskWait(t.Job, t.Started)
 	b := s.jobs[t.Job]
 	c := b.client
-	cmd := &exec.Cmd{Path: c.Path, Args: c.Args, Dir: c.Dir, Stdout: c.files[1], Stderr: c.files[2], SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	cmd := &exec.Cmd{Dir: c.Dir, Stdout: c.files[1], Stderr: c.files[2], SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	// Next marked a start under a reservation as away. Launch it so.
+	cmd.Path, cmd.Args = s.awayArgs(t, c.Path, c.Args)
 	if c.Spec.Count == 1 {
 		cmd.Stdin = c.files[0]
 	}
@@ -755,8 +797,16 @@ func (s *server) finish(t *pool.Task, code int, cpu time.Duration) {
 }
 
 func (s *server) complete(j *pool.Job) {
-	if j.Complete() {
-		s.watch.finished(j, s.jobs[j])
+	if b := s.jobs[j]; b != nil && j.Complete() {
+		if j.Dropped > 0 {
+			// cancel --waiting: a job with no failure ends as cancelled.
+			if b.result.Code == 0 {
+				b.result.Code = 130
+			}
+			b.result.Error = fmt.Sprintf("cancelled: %d done, %d failed, %d cancelled", j.Done, j.Failed, withdrawn(j))
+		}
+		b.result.Max, b.result.MaxLabel, b.result.Cancelled = j.Max, j.MaxLabel, withdrawn(j)
+		s.watch.finished(j, b)
 	}
 	if j.Solo || s.pool.Solo() != nil {
 		s.notifySolo()
@@ -773,6 +823,8 @@ func (s *server) complete(j *pool.Job) {
 		b.result.Job, b.result.Unstarted = j.ID, n
 		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) ended early, %s. %d of %d tasks never started.\n", j.ID, j.Label, b.result.Error, n, j.Count)
 	}
+	s.released(j, b)
+	b.result.After = b.after
 	if b.solo != nil && b.solo.ID == j.ID {
 		b.result.Notice = b.solo.title() + " ended."
 	}

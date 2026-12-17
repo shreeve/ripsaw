@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,12 +50,14 @@ func TestHandoverUnderLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	const n = 300
+	// Tasks that must span the switch wait for this file.
+	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do sleep .02; done`
 	batch := runAsync(t, "-l", "load:batch", "-n", strconv.Itoa(n), "--", "sh", "-c",
 		`echo "$RIPSAW_TRY" >> "$0/$RIPSAW_INDEX"; sleep 0.05`, out)
 	retry := runAsync(t, "-l", "load:retry", "-r", "1", "-n", "2", "--", "sh", "-c",
-		`if [ "$RIPSAW_TRY" = 1 ]; then sleep 2; exit 7; fi`)
-	code := runAsync(t, "-l", "load:code", "--", "sh", "-c", "sleep 2; exit 3")
-	timeout := runAsync(t, "-l", "load:timeout", "-t", "2500ms", "--", "sleep", "10")
+		`if [ "$RIPSAW_TRY" = 1 ]; then `+gate+`; exit 7; fi`)
+	code := runAsync(t, "-l", "load:code", "--", "sh", "-c", gate+"; exit 3")
+	timeout := runAsync(t, "-l", "load:timeout", "-t", "5s", "--", "sleep", "30")
 	detached := command("run", "--detach", "-l", "load:detached", "-n", "3", "--", "sh", "-c", "sleep 0.3; exit 0")
 	dir, err := detached.Output()
 	if err != nil {
@@ -83,7 +86,7 @@ func TestHandoverUnderLoad(t *testing.T) {
 	}
 	busy := until(t, func(v snapshot) bool {
 		for _, j := range v.Jobs {
-			if j.Label == "load:batch" && j.Done > 20 && j.Waiting > 100 {
+			if j.Label == "load:batch" && j.Done > 5 && j.Waiting > 100 {
 				return true
 			}
 		}
@@ -113,6 +116,9 @@ func TestHandoverUnderLoad(t *testing.T) {
 		if !running {
 			t.Fatalf("%s not running across the switch: %+v", label, v.Jobs)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "open"), nil, 0600); err != nil {
+		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
 	stop.Store(true)
@@ -221,5 +227,91 @@ func TestHandoverCheckRejectsBadState(t *testing.T) {
 		if out, err := c.CombinedOutput(); err == nil {
 			t.Errorf("%s accepted: %s", state, out)
 		}
+	}
+}
+
+// Controls added in v0.2.2 change a job after submission. A handover must
+// keep each one: a lowered --max and --max-label, an --after hold, inputs
+// dropped by cancel --waiting, the command and failure history, and the
+// outcomes a late --after reports.
+func TestHandoverKeepsLaterControls(t *testing.T) {
+	t.Setenv("RIPSAW_TEST_HANDOFF", "1")
+	startPool(t, 8, "--max", "12", "--disk", "off")
+	home := os.Getenv("RIPSAW_HOME")
+	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do sleep .02; done`
+	var receipt bytes.Buffer
+	d := command("run", "--detach", "-l", "ctl:done", "--", "true")
+	d.Stdout = &receipt
+	if err := d.Run(); err != nil {
+		t.Fatal(err)
+	}
+	done := strconv.Itoa(int(readResult(t, strings.TrimSpace(receipt.String()))["id"].(float64)))
+
+	var firstErr, failErr, waitingErr, afterErr bytes.Buffer
+	first := background(t, new(bytes.Buffer), &firstErr, "run", "-l", "ctl:first", "-n", "4", "--max", "2", "--", "sh", "-c", gate)
+	fail := background(t, new(bytes.Buffer), &failErr, "run", "-l", "ctl:fail", "-n", "2", "--max", "1", "--", "sh", "-c",
+		`if [ "$RIPSAW_INDEX" = 1 ]; then exit 4; fi; `+gate)
+	waiting := background(t, new(bytes.Buffer), &waitingErr, "run", "-l", "ctl:waiting", "-n", "6", "--max", "1", "--", "sh", "-c", gate)
+	label := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "ctl:label", "-n", "3", "--max-label", "3", "--", "sh", "-c", gate)
+	byLabel := func(v snapshot) map[string]jobView {
+		m := map[string]jobView{}
+		for _, j := range v.Jobs {
+			m[j.Label] = j
+		}
+		return m
+	}
+	v := until(t, func(v snapshot) bool {
+		m := byLabel(v)
+		return m["ctl:first"].Running == 2 && m["ctl:fail"].Failed == 1 && m["ctl:fail"].Running == 1 &&
+			m["ctl:waiting"].Running == 1 && m["ctl:label"].Running == 3
+	})
+	ids := map[string]string{}
+	for l, j := range byLabel(v) {
+		ids[l] = strconv.Itoa(j.ID)
+	}
+	check(t, 0, "set", "--job", ids["ctl:first"], "--max", "1")
+	check(t, 0, "set", "--label", "ctl:label", "--max-label", "1")
+	check(t, 0, "cancel", "--waiting", ids["ctl:waiting"], "ctl:waiting")
+	after := background(t, new(bytes.Buffer), &afterErr, "run", "--after", ids["ctl:first"], "-l", "ctl:after", "--", "true")
+	before := until(t, func(v snapshot) bool { return byLabel(v)["ctl:after"].Held != "" })
+
+	if !requestUpgrade(t).Reload {
+		t.Fatal("no handover")
+	}
+	v = until(t, func(v snapshot) bool { return v.PoolRelease == "v0.0.1" })
+	m, was := byLabel(v), byLabel(before)
+	for l, j := range was {
+		k := m[l]
+		if k.ID != j.ID || k.Max != j.Max || k.MaxLabel != j.MaxLabel || k.Cancelled != j.Cancelled || k.Held != j.Held ||
+			!slices.Equal(k.After, j.After) || !slices.Equal(k.Command, j.Command) || !slices.Equal(k.Failures, j.Failures) ||
+			k.FailedMore != j.FailedMore {
+			t.Fatalf("%s changed across the handover:\n%+v\n%+v", l, j, k)
+		}
+	}
+	if m["ctl:first"].Max != 1 || m["ctl:label"].MaxLabel != 1 || m["ctl:waiting"].Cancelled != 5 ||
+		!strings.HasPrefix(m["ctl:after"].Held, "after job") || len(m["ctl:fail"].Failures) != 1 || m["ctl:fail"].Failures[0].Code != 4 ||
+		len(m["ctl:first"].Command) != 3 {
+		t.Fatalf("controls lost: %+v", v.Jobs)
+	}
+	// The history of finished jobs moved too.
+	if out := check(t, 0, "run", "--after", done, "--", "true"); !strings.Contains(out, "job "+done+" already succeeded") {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(filepath.Join(home, "open"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*exec.Cmd{first, label, after} {
+		if err := c.Wait(); err != nil {
+			t.Fatal(c.Args, err, afterErr.String())
+		}
+	}
+	if fail.Wait(); fail.ProcessState.ExitCode() != 1 {
+		t.Fatal(failErr.String())
+	}
+	if waiting.Wait(); waiting.ProcessState.ExitCode() != 130 || !strings.Contains(waitingErr.String(), "1 done, 0 failed, 5 cancelled") {
+		t.Fatal(waitingErr.String())
+	}
+	if !strings.Contains(afterErr.String(), "job "+ids["ctl:first"]+" (ctl:first) succeeded") {
+		t.Fatal(afterErr.String())
 	}
 }

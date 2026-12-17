@@ -26,12 +26,14 @@ type jobView struct {
 	Running     int    `json:"running"`
 	Done        int    `json:"done"`
 	Failed      int    `json:"failed"`
+	Cancelled   int    `json:"cancelled,omitempty"` // inputs that will never start
 	Held        string `json:"held,omitempty"`
 	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
+	After       []int  `json:"after,omitempty"` // prerequisites still outstanding
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
@@ -157,7 +159,7 @@ func (s *server) cpuView() cpuView {
 
 func view(j *pool.Job) jobView {
 	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
-		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Held: j.Blocked()}
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked()}
 }
 
 func durationText(d time.Duration) string {
@@ -212,6 +214,7 @@ func (s *server) status() *snapshot {
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)
 		row.jobDetail = s.jobDetail(j, commandBytes)
 		if b := s.jobs[j]; b != nil {
