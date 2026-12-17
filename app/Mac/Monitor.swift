@@ -31,6 +31,7 @@ final class Monitor {
     var targets: [SystemTarget] { config.targets }
     #if DEBUG
     var previewTray: NSWindow?
+    var expandedAtLaunch: [String] = []
     #endif
     var previewing: Bool {
         #if DEBUG
@@ -63,6 +64,11 @@ final class Monitor {
             displayed.endpoint.displayName = targets.first?.name
         } catch { problem = error.localizedDescription }
         #if DEBUG
+        // Design checks: open rows at launch, e.g. -expand "label:emdb:disk|job:4".
+        if let rows = d.string(forKey:"expand") {
+            expandedAtLaunch = rows.split(separator:"|").map(String.init)
+            follow()
+        }
         if previewing {
             if d.integer(forKey:"scene") == 36, let target = targets.last {
                 displayed.endpoint.displayName = target.name
@@ -225,12 +231,26 @@ final class Monitor {
         displayed.start()
     }
 
+    func isOpen(_ id: String) -> Bool {
+        #if DEBUG
+        if expandedAtLaunch.contains(id) { return true }
+        #endif
+        return expanded == id
+    }
+
+    private var following: Bool {
+        #if DEBUG
+        if !expandedAtLaunch.isEmpty { return true }
+        #endif
+        return expanded != nil
+    }
+
     private func follow() {
         follower?.cancel()
         follower = nil
-        guard expanded != nil, !previewing, !endpoint.remote else { return }
+        guard following, !previewing, !endpoint.remote else { return }
         follower = Task { [weak self] in
-            while let self, self.expanded != nil, !Task.isCancelled {
+            while let self, self.following, !Task.isCancelled {
                 self.refreshDetails()
                 try? await Task.sleep(for:.seconds(1))
             }

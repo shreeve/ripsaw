@@ -307,3 +307,15 @@ func TestWatchDetailOncePerConnection(t *testing.T) {
 		t.Fatal("budget", carried, string(data))
 	}
 }
+
+// A label limit travels with its label, so a viewer can say "label limit 1 (1 running)".
+func TestWatchLabelLimit(t *testing.T) {
+	s := observationPool(4)
+	s.pool.Add(pool.Spec{Label: "emdb:disk", Count: 3, MaxLabel: 1})
+	s.pool.Add(pool.Spec{Label: "emdb:disk", Count: 3, MaxLabel: 1})
+	s.pool.Next(time.Now())
+	g := s.overview(time.Now()).Groups[0]
+	if g.MaxLabel != 1 || g.Running != 1 || g.Holds["label limit"] == 0 {
+		t.Fatal(g.MaxLabel, g.Running, g.Holds)
+	}
+}

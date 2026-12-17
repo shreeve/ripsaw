@@ -1028,10 +1028,36 @@ extension TelemetryTests {
 }
 
 extension TelemetryTests {
-    func testHeldRowsNameTheirHold() {
-        XCTAssertEqual(Group(label:"emdb:disk",jobs:1,queued:5,holds:["label limit":5]).holdLine,"Waiting: label limit reached")
-        XCTAssertEqual(Group(label:"rig:build",jobs:3,queued:9,holds:["cpu":3,"job limit":6]).holdLine,"Waiting: job limit (6) · CPU (3)")
-        XCTAssertNil(Group(label:"a:b",jobs:1,live:2).holdLine)
+    func testHeldRowsNameTheirHold() throws {
+        XCTAssertEqual(Group(label:"emdb:disk",jobs:1,queued:5,holds:["label limit":5]).holdLine(),"label limit")
+        var disk = Group(label:"emdb:disk",jobs:3,live:1,queued:5,holds:["label limit":5])
+        disk.max_label = 1
+        XCTAssertEqual(disk.holdLine(),"1 at a time (--max-label 1)")
+        XCTAssertEqual(disk.waitText,"waiting: runs 1 at a time (--max-label 1)")
+        XCTAssertEqual(Group(label:"rig:build",jobs:3,queued:9,holds:["cpu":3,"job limit":6]).holdLine(),"job limit (6) · waiting for CPU (3)")
+        XCTAssertNil(Group(label:"a:b",jobs:1,live:2).holdLine())
+        // The owner's example: job 1878 waits behind job 8059 under --max-label 1.
+        let member = Group(label:"emdb:disk",jobs:1,queued:90,holds:["label limit":90],member:true,max_label:1)
+        XCTAssertEqual(member.holdWords(label:disk,running:[8059]).map(\.text),
+                       ["Runs 1 at a time — its submitter set --max-label 1 for emdb:disk. 1 running now (job 8059)."])
+        var four = member
+        four.max_label = 4
+        XCTAssertEqual(four.holdWords(label:Group(label:"emdb:disk",jobs:2,live:4),running:[1,2]).first?.text,
+                       "Runs up to 4 at a time — its submitter set --max-label 4 for emdb:disk. 4 running now (jobs 1, 2).")
+        let max2 = Group(label:"a:b",jobs:1,live:2,queued:7,holds:["job limit":7],progress:InputProgress(total:9,done:0,failed:0,withdrawn:0,job_id:3,max:2))
+        XCTAssertEqual(max2.holdWords().first?.text,"Runs up to 2 at a time — its submitter set --max 2. 2 running now.")
+        var pool = Pool(pid:1,budget:8,balance:0.4,charge:7.6,max_live:48,sample_ms:100,jobs:1,live:7,queued:3,starts:nil)
+        let cpu = Group(label:"a:c",jobs:1,live:7,queued:3,holds:["cpu":3])
+        XCTAssertEqual(cpu.holdWords(pool:pool).first?.setting,"Budget 8 CPUs (ripsaw set --cpus).")
+        pool.cpu_limit = "host idle"; pool.available = 0.2
+        XCTAssertTrue(cpu.holdWords(pool:pool).first?.why.contains("other programs") == true)
+        let mixed = Group(label:"a:d",jobs:1,queued:5,holds:["memory pressure":3,"disk I/O":2]).holdWords()
+        XCTAssertEqual(mixed.map(\.setting),[nil,"Disk pacing (ripsaw set --disk auto)."])
+        XCTAssertEqual(mixed.first?.after,"(3 waiting)")
+        // The feed's max_label reaches the group and its job rows.
+        let row = try JSONDecoder().decode(WatchFrame.Row.self,from:Data(#"{"label":"emdb:disk","jobs":2,"running":1,"waiting":2,"cpus":1,"holds":{"label limit":2},"max_label":1,"progress":{"total":4,"done":1,"failed":0,"withdrawn":0,"jobs":[{"total":2,"done":1,"failed":0,"withdrawn":0,"job_id":4,"running":1,"waiting":0},{"total":2,"done":0,"failed":0,"withdrawn":0,"job_id":5,"running":0,"waiting":2,"held":"label limit"}]}}"#.utf8)).group()
+        XCTAssertEqual(row.members.last?.holdWords(label:row,running:[4]).first?.text,
+                       "Runs 1 at a time — its submitter set --max-label 1 for emdb:disk. 1 running now (job 4).")
     }
 
     func testFeedCommandIsKeptAfterItsFirstFrame() throws {
@@ -1063,5 +1089,26 @@ extension TelemetryTests {
         XCTAssertEqual(f.moreFailures,3)
         s.accept(.finished(Completion(id:7,label:"a:b",total:9,done:5,failed:4,result:"failure",code:1)),uptime:3)
         XCTAssertNil(s.commands[7])
+    }
+}
+
+extension TelemetryTests {
+    func testLabelJobsComeFromStatusWhenTheFeedDoesNotListThem() {
+        let r = Reading(stream:"p",seq:1,stamp:0,pool:Pool(pid:1,budget:4,balance:4,charge:0,max_live:4,sample_ms:100,jobs:2,live:1,queued:2,starts:nil),
+                        groups:[],system:Metrics(memory_state:"normal"))
+        var held = Job(id:9,label:"emdb:disk",total:3,running:0,waiting:2,done:0,failed:1,held:"label limit")
+        held.max_label = 1
+        let jobs = [Job(id:8,label:"emdb:disk",total:2,running:1,waiting:0,done:1,failed:0), held,
+                    Job(id:3,label:"other",total:1,running:0,waiting:1,done:0,failed:0)]
+        let s = Snapshot(reading:r,detail:Status(pid:1,budget:4,max_live:4,sample_ms:100,balance:4,starts:nil,now_ms:0,host:nil,solo:nil,
+                         disk:nil,memory:nil,memory_pressure:nil,automatic:true,budget_automatic:nil,idle:nil,warning:nil,
+                         pool_version:nil,accounting:nil,jobs:jobs,tasks:[]))
+        let label = Group(label:"emdb:disk",jobs:2,live:1,queued:2,holds:["label limit":2])
+        let rows = s.members(of:label)
+        XCTAssertEqual(rows.map { $0.progress?.job_id },[8,9])
+        XCTAssertEqual(rows[1].holdLine(labelLive:label.live),"1 at a time (--max-label 1)")
+        XCTAssertEqual(rows[1].progress?.failed,1)
+        XCTAssertEqual(s.job(for:rows[1])?.id,9)
+        XCTAssertTrue(s.members(of:Group(label:"other",jobs:1)).isEmpty)
     }
 }

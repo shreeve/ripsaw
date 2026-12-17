@@ -28,6 +28,7 @@ type watchGroup struct {
 	Label string `json:"label"`
 	watchCounts
 	Progress *watchProgress `json:"progress,omitempty"`
+	MaxLabel int            `json:"max_label,omitempty"` // live limit shared by the label's jobs
 	CPUs     *float64       `json:"cpus"`
 	Held     string         `json:"held,omitempty"`
 	Holds    map[string]int `json:"holds"`
@@ -151,7 +152,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 		if len(v.Groups) >= watchGroupLimit {
 			return nil
 		}
-		g = &watchGroup{Label: label, CPUs: new(float64), Holds: make(map[string]int)}
+		g = &watchGroup{Label: label, MaxLabel: p.LabelLimit(label), CPUs: new(float64), Holds: make(map[string]int)}
 		v.Groups = append(v.Groups, g)
 		byLabel[label] = g
 		return g

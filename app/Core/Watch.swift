@@ -23,6 +23,7 @@ struct WatchFrame: Decodable {
         let holds: [String:Int]?
         let held: String?
         let progress: InputProgress?
+        let max_label: Int?
 
         func group() throws -> Group {
             var reasons = holds ?? [:]
@@ -32,8 +33,10 @@ struct WatchFrame: Decodable {
                 remaining -= n
             }
             if remaining > 0 { reasons[held ?? "unreported", default: 0] += remaining }
-            return Group(label: label, jobs: jobs, live: running, queued: waiting, cpus: cpus, holds: reasons,
-                         progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
+            var g = Group(label: label, jobs: jobs, live: running, queued: waiting, cpus: cpus, holds: reasons,
+                          progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
+            g.max_label = max_label.flatMap { $0 > 0 ? $0 : nil }
+            return g
         }
     }
     let v, seq, ts_ms: Int

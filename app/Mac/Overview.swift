@@ -131,7 +131,7 @@ struct Overview: View {
     }
 
     // Every row opens in place; a label with several jobs also opens per job.
-    private func toggle(_ g: Group) { m.expanded = m.expanded == g.id ? nil : g.id }
+    private func toggle(_ g: Group) { m.expanded = m.isOpen(g.id) ? nil : g.id }
 
     private var workloadRows: [Group] {
         var groups = r.groups
@@ -187,14 +187,14 @@ struct Overview: View {
                                 Button { if open { toggle(g) } } label: {
                                     WorkloadRow(group:ended?.group ?? g, history:m.session.history,
                                                 finished:ended != nil, compact:m.viewSize < 2, narrow:area.size.width < 865,
-                                                labelWidth:labelWidth, open:open ? m.expanded == g.id : nil)
+                                                labelWidth:labelWidth, open:open ? m.isOpen(g.id) : nil)
                                         .padding(.horizontal,13).frame(height:m.row+41)
                                         .contentShape(Rectangle())
                                 }
-                                .accessibilityHint(open ? (m.expanded == g.id ? "Hides the job's details" : "Shows the job's details") : "")
+                                .accessibilityHint(open ? (m.isOpen(g.id) ? "Hides the job's details" : "Shows the job's details") : "")
                                 .modifier(FinishedFade(time:ended?.time))
                                 .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
-                                if open && m.expanded == g.id {
+                                if open && m.isOpen(g.id) {
                                     JobDetails(m:m,group:g).padding(.leading,55).padding(.trailing,26).padding(.bottom,14)
                                 }
                                 Ink.line.frame(height:1).padding(.horizontal,13)
@@ -203,13 +203,13 @@ struct Overview: View {
                                     Button { toggle(job) } label: {
                                         WorkloadRow(group:job, history:m.session.history, finished:false,
                                                     compact:m.viewSize < 2, narrow:area.size.width < 865,
-                                                    labelWidth:labelWidth, open:m.expanded == job.id)
+                                                    labelWidth:labelWidth, open:m.isOpen(job.id))
                                             .padding(.leading,42).padding(.trailing,13).frame(height:m.row+33)
                                             .contentShape(Rectangle())
                                     }
-                                    .accessibilityHint(m.expanded == job.id ? "Hides the job's details" : "Shows the job's details")
-                                    if m.expanded == job.id {
-                                        JobDetails(m:m,group:job).padding(.leading,84).padding(.trailing,26).padding(.bottom,12)
+                                    .accessibilityHint(m.isOpen(job.id) ? "Hides the job's details" : "Shows the job's details")
+                                    if m.isOpen(job.id) {
+                                        JobDetails(m:m,group:job,label:g).padding(.leading,84).padding(.trailing,26).padding(.bottom,12)
                                     }
                                     Ink.line.opacity(0.5).frame(height:1).padding(.leading,55).padding(.trailing,13)
                                 }

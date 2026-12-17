@@ -84,7 +84,7 @@ struct Job: Decodable, Identifiable, Story {
     let id: Int
     let label: String
     let total, running, waiting, done, failed: Int
-    var weight, submitted_ms, disk_wait_ms: Int?
+    var weight, submitted_ms, disk_wait_ms, max_label: Int?
     var held, output_dir: String?
     var solo: Bool?
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
@@ -208,6 +208,8 @@ struct Group: Codable, Identifiable {
     var progress: InputProgress?
     var band: Int?
     var member: Bool?
+    /// The live limit the label's jobs share, from newer feeds.
+    var max_label: Int?
     var id: String {
         if other == true { return "remainder" }
         if member == true { return "job:\(progress?.job_id ?? 0)" }
@@ -223,7 +225,7 @@ struct Group: Codable, Identifiable {
                   p.valid(jobs:1,live:running,waiting:waiting) else { return nil }
             return Group(label:label,jobs:1,live:running,queued:waiting,cpus:nil,
                          holds:waiting > 0 ? [p.held ?? "unreported":waiting] : [:],
-                         progress:p,band:band,member:true)
+                         progress:p,band:band,member:true,max_label:max_label)
         }
     }
     // The owner's line above the bar: "324 finished · 1,566 waiting · 2,003 total".
@@ -247,14 +249,33 @@ struct Group: Codable, Identifiable {
         return String(format:"%.1f each",cpus/Double(live))
     }
 
-    /// Why tasks wait, as one line: "Waiting: label limit reached", or with
-    /// several reasons the count held by each, most first.
-    var holdLine: String? {
+    /// Why tasks wait, short, for a one-line job list: "1 at a time
+    /// (--max-label 1)", or with several reasons the count held by each.
+    func holdLine(labelLive: Int? = nil) -> String? {
         guard queued > 0, !holds.isEmpty else { return nil }
-        func name(_ k: String) -> String { k == "cpu" ? "CPU" : k == "unreported" ? "reason not reported" : k }
-        if holds.count == 1 { let w = waitWords(holds.keys.first!); return w.prefix(1).uppercased() + w.dropFirst() }
-        return "Waiting: " + holds.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        func name(_ k: String) -> String {
+            switch k {
+            case "label limit": return max_label.map { "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max-label \($0))" } ?? "label limit"
+            case "job limit": return progress?.max.flatMap { $0 > 0 ? "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max \($0))" : nil } ?? "job limit"
+            case "cpu": return "waiting for CPU"
+            case "", "unreported": return "waiting"
+            default: return waitWords(k)
+            }
+        }
+        if holds.count == 1, let k = holds.keys.first { return name(k) }
+        return holds.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .map { name($0.key) + " (\($0.value.formatted()))" }.joined(separator:" · ")
+    }
+
+    /// Each hold in plain words, most-held first. `label` is the label's row
+    /// when this is one of its jobs; `running` names the label's running jobs.
+    func holdWords(label: Group? = nil, running: [Int] = [], pool: Pool? = nil) -> [HoldWords] {
+        guard queued > 0 else { return [] }
+        return holds.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map { k, n in
+            var w = HoldWords.explain(k, group:self, label:label, running:running, pool:pool)
+            if holds.count > 1 { w.after = [w.after, "(\(n.formatted()) waiting)"].compactMap { $0 }.joined(separator:" ") }
+            return w
+        }
     }
 
     var reason: String {
@@ -263,7 +284,10 @@ struct Group: Codable, Identifiable {
     }
     /// Why the waiting tasks wait, in the glossary's words.
     var waitText: String {
-        holds.count > 1 ? "waiting (\(holds.count) reasons)" : waitWords(reason)
+        if holds.count > 1 { return "waiting (\(holds.count) reasons)" }
+        // With the limit known, say it: "waiting: runs 1 at a time (--max-label 1)".
+        if reason == "label limit" || reason == "job limit", let line = holdLine(), line.contains("--") { return "waiting: runs " + line }
+        return waitWords(reason)
     }
     mutating func combine(_ item: Group) {
         jobs += item.jobs
@@ -346,6 +370,18 @@ struct Snapshot {
     var byJob: [Int:[Attempt]] = [:]
     var allGroups: [Group] = []
     var pending: Bool { detail == nil }
+
+    /// A label's jobs as member rows, from local status, for feeds that don't list them.
+    func members(of group: Group) -> [Group] {
+        guard group.other != true, group.jobs > 1, let jobs = detail?.jobs else { return [] }
+        return jobs.filter { $0.label == group.label }.map { j in
+            Group(label:j.label,jobs:1,live:j.running,queued:j.waiting,cpus:nil,
+                  holds:j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:],
+                  progress:InputProgress(total:j.total,done:j.done,failed:j.failed,
+                                         withdrawn:Swift.max(0,j.total-j.done-j.failed-j.running-j.waiting),job_id:j.id),
+                  band:group.band,member:true,max_label:group.max_label ?? j.max_label)
+        }
+    }
 
     /// The status entry for a job row: by ID and label, or a label's only job.
     func job(for group: Group) -> Job? {
@@ -559,4 +595,69 @@ func shellLine(_ args: [String]) -> String {
         if !a.isEmpty && a.allSatisfy({ plain.contains($0) }) { return a }
         return "'" + a.replacingOccurrences(of:"'",with:"'\\''") + "'"
     }.joined(separator:" ")
+}
+
+/// One hold in plain words: why, the setting behind it (shown muted), and
+/// what is running now.
+struct HoldWords: Equatable {
+    var why: String
+    var setting: String?
+    var after: String?
+    var text: String { [why, setting, after].compactMap { $0 }.joined(separator:" ") }
+
+    static func explain(_ reason: String, group g: Group, label: Group?, running: [Int], pool: Pool?) -> HoldWords {
+        func times(_ n: Int) -> String { n == 1 ? "Runs 1 at a time —" : "Runs up to \(n.formatted()) at a time —" }
+        switch reason {
+        case "label limit":
+            let live = label?.live ?? g.live
+            let jobs = running.isEmpty ? "" : " (" + (running.count == 1 ? "job " : "jobs ") +
+                running.prefix(3).map(String.init).joined(separator:", ") + (running.count > 3 ? ", …" : "") + ")"
+            guard let n = g.max_label else {
+                return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set --max-label for \(g.label).",
+                                 after:"\(live.formatted()) running now\(jobs).")
+            }
+            return HoldWords(why:times(n),setting:"its submitter set --max-label \(n) for \(g.label).",after:"\(live.formatted()) running now\(jobs).")
+        case "job limit":
+            guard let n = g.progress?.max, n > 0 else {
+                return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set --max.",after:"\(g.live.formatted()) running now.")
+            }
+            return HoldWords(why:times(n),setting:"its submitter set --max \(n).",after:"\(g.live.formatted()) running now.")
+        case "cpu":
+            guard let p = pool else { return HoldWords(why:"Waiting for a free CPU; a task starts when 1.0 is free.") }
+            let free = String(format:"%.1f",p.spare).replacingOccurrences(of:"-",with:"−")
+            if p.cpu_limit == "host idle" {
+                return HoldWords(why:"Waiting for a free CPU: other programs keep this host busy, so only \(free) is idle and a task starts at 1.0.",
+                                 setting:"Ripsaw counts only idle CPU (serve --host-idle).")
+            }
+            return HoldWords(why:"Waiting for a free CPU: running tasks use the budget, so \(free) of \(p.budget) is free and a task starts at 1.0.",
+                             setting:"Budget \(taskCount(p.budget,"CPU")) (ripsaw set --cpus).")
+        case "live limit":
+            let n = pool?.max_live
+            return HoldWords(why:"Waiting for a slot: this host runs at most " + (n.map { taskCount($0,"task") } ?? "a set number of tasks") + " at once, across all jobs.",
+                             setting:"ripsaw set --max" + (n.map { " \($0)" } ?? "") + ".")
+        case "memory pressure", "memory warning":
+            return HoldWords(why:"Waiting for memory: the host is short of memory, so no new tasks start until it eases. Running tasks continue.")
+        case "memory reading unavailable":
+            return HoldWords(why:"Waiting for a memory reading before starting more tasks.")
+        case "incomplete CPU reading":
+            return HoldWords(why:"Waiting for a full CPU reading of the running tasks.")
+        case "measuring launch":
+            return HoldWords(why:"Waiting while its first tasks are measured, so Ripsaw learns how much CPU each one uses.")
+        case "disk I/O":
+            return HoldWords(why:"Waiting for disk: this label's tasks read or write heavily, so new ones start at a slower pace.",
+                             setting:"Disk pacing (ripsaw set --disk auto).")
+        case "draining other tasks":
+            return HoldWords(why:"Runs alone next: waiting for other jobs' running tasks to end.",setting:"Its submitter used --solo.")
+        case "waiting for ordinary jobs":
+            return HoldWords(why:"Runs alone next: jobs that were waiting each get a turn first.",setting:"Its submitter used --solo.")
+        case "", "unreported":
+            return HoldWords(why:"Waiting; this host's Ripsaw didn't say why.")
+        default:
+            if reason.hasPrefix("solo job ") {
+                return HoldWords(why:"Waiting for \(reason) to run alone; other jobs start again when it ends.",setting:"That job used --solo.")
+            }
+            let w = waitWords(reason)
+            return HoldWords(why:w.prefix(1).uppercased() + w.dropFirst() + ".")
+        }
+    }
 }
