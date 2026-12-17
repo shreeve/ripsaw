@@ -32,6 +32,7 @@ type jobView struct {
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
+	After       []int  `json:"after,omitempty"` // prerequisites still outstanding
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
@@ -171,6 +172,7 @@ func (s *server) status() *snapshot {
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)
 		if b := s.jobs[j]; b != nil {
 			row.SubmittedMS, row.FirstStartMS = b.submittedMS, b.firstStartMS

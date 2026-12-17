@@ -174,6 +174,27 @@ func (j *Job) Prerequisite() *Job {
 	return nil
 }
 
+// AfterIDs lists the prerequisites j still waits for, oldest first.
+func (j *Job) AfterIDs() []int {
+	var ids []int
+	for _, k := range j.after {
+		if !k.removed {
+			ids = append(ids, k.ID)
+		}
+	}
+	return ids
+}
+
+// Outstanding finds a job that still has work or live attempts.
+func (p *Pool) Outstanding(id int) *Job {
+	for _, j := range p.Jobs {
+		if j.ID == id {
+			return j
+		}
+	}
+	return nil
+}
+
 // DependsOn reports whether j named k in run --after.
 func (j *Job) DependsOn(k *Job) bool { return slices.Contains(j.after, k) }
 

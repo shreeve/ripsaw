@@ -31,6 +31,7 @@ type request struct {
 	MemoryMax  int64  `json:",omitempty"`
 	Why        string `json:",omitempty"`
 	Affinity   string `json:",omitempty"` // requested CPU list for status, applied by the worker
+	Reserve    string `json:",omitempty"` // CPUs a solo reserves, where the pool can pin others away
 	Detach     bool   `json:",omitempty"`
 	Progress   bool
 	Notices    bool // understands intermediate notices without progress updates
@@ -49,6 +50,8 @@ type reply struct {
 	Code     int       `json:"code,omitempty"`
 	Status   *snapshot `json:"status,omitempty"`
 	Update   *jobView  `json:"progress,omitempty"`
+	// Prerequisites of a final reply as they finished, for result.json.
+	After []afterResult `json:"after,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }
@@ -138,12 +141,19 @@ func send(c *net.UnixConn, r request) error {
 	if r.Op == "run" && r.Detach {
 		// The caller may go away. The pool supplies its own stdio.
 		r.Op = "detach"
+		if len(r.Spec.After) > 0 {
+			r.Op = "detach-after"
+		}
 	} else if r.Op == "run" {
 		rights = syscall.UnixRights(0, 1, 2)
 		r.Notices = true
 		// Older pools must reject this request, never silently run a
 		// timing-sensitive command with other jobs.
-		if r.Why != "" {
+		// A pool that ignores unknown JSON fields must never start a job
+		// before its prerequisites. The new pool reads every field.
+		if len(r.Spec.After) > 0 {
+			r.Op = "after"
+		} else if r.Why != "" {
 			r.Op = "solo-reason"
 		} else if r.limited() {
 			// A pool that ignores unknown JSON fields must never run an
@@ -207,11 +217,11 @@ func (c *client) receive() error {
 	if c.Op == "set-disk" {
 		c.Op = "set"
 	}
-	c.Detach = c.Op == "detach"
+	c.Detach = c.Op == "detach" || c.Op == "detach-after"
 	if c.Op == "solo" || c.Op == "solo-reason" {
 		c.Op, c.Spec.Solo = "run", true
 	}
-	if c.Op == "limited" || c.Detach {
+	if c.Op == "limited" || c.Op == "after" || c.Detach {
 		c.Op = "run"
 	}
 	if c.Op == "run" {
