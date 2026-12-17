@@ -43,6 +43,8 @@ struct WatchFrame: Decodable {
     let capabilities: [String]?
     let pid, budget, max_live, sample_ms: Int?
     let balance: Double?
+    let available, host_idle: Double?
+    let done_total, failed_total: Int?
     let starts: UInt64?
     let accounting: String?
     let host: Host?
@@ -70,13 +72,14 @@ struct WatchFrame: Decodable {
         }
         var rows = try groups.map { try $0.group() }
         if omitted.jobs > 0 {
-            rows.append(Group(label: "Other", jobs: omitted.jobs, live: omitted.running,
+            rows.append(Group(label: "More labels", jobs: omitted.jobs, live: omitted.running,
                               queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
                               holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true))
         }
         let p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
                      max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,
-                     live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo)
+                     live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo,
+                     available: available, host_idle: host_idle, done_total: done_total, failed_total: failed_total)
         let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
                         disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,
                         io_sample_ms: rates?.window_ms,
@@ -130,7 +133,7 @@ struct Framer {
                     continue
                 }
                 guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
-                    throw MonitorError.failure("Pool or sequence changed unexpectedly")
+                    throw MonitorError.failure("Ripsaw restarted or the stream skipped a record")
                 }
                 guard !needsOverview || frame.type == "overview" else {
                     throw MonitorError.failure("Expected an authoritative overview")
@@ -655,23 +658,17 @@ struct SoloTimer {
     let origin: Origin
     let start: Int
 
-    func clock(at stamp:Int) -> String {
-        let seconds = max(0,stamp-start)/1000
-        if seconds >= 3600 {
-            return String(format:"%lld:%02lld:%02lld",seconds/3600,seconds/60%60,seconds%60)
-        }
-        return String(format:"%02lld:%02lld",seconds/60,seconds%60)
-    }
+    func clock(at stamp:Int) -> String { duration(max(0,stamp-start)/1000) }
 
     func banner(at stamp:Int) -> String {
-        (origin == .exclusive ? "Has been exclusive for " : "Running solo for ") + clock(at:stamp)
+        (origin == .exclusive ? "Exclusive for " : "Running solo for ") + clock(at:stamp)
     }
 }
 
 struct History {
     private(set) var clock = ChartClock()
     // A short sampling window can produce an outlier. Keep the time series
-    // readable and mark overflows in the graph without changing the reading.
+    // readable: the chart clamps it at the top without changing the reading.
     private(set) var cpuScale = 1
 
     // Label positive CPU counts only. Small hosts get one tick per CPU.
@@ -846,29 +843,96 @@ extension History {
         return (rate,eta)
     }
 
+    // The owner's line below the bar: "48m 46s elapsed · 34s average · ~17m 50s ETA".
+    // Any part that is unknown is left out rather than shown as a dash.
     func timing(for group:Group) -> String? {
-        guard let stamp = values.last?.stamp, let p = group.progress, p.job_id != nil else { return nil }
-        func short(_ seconds:Int) -> String {
-            let hours = seconds / 3600, minutes = seconds / 60 % 60, rest = seconds % 60
-            let h = "\(hours)h"
-            let m = "\(minutes)m"
-            let s = "\(rest)s"
-            if hours > 0 { return h + (minutes > 0 ? " " + m : "") }
-            if minutes > 0 { return m + (rest > 0 ? " " + s : "") }
-            return s
-        }
+        guard let stamp = values.last?.stamp else { return nil }
         var pieces = [String]()
-        if let start = p.first_start_ms, start > 0 {
-            pieces.append(short(max(0,stamp-start)/1000) + " elapsed")
-        } else if let submitted = p.submitted_ms, submitted > 0 && group.live == 0 && p.completed == 0 {
-            pieces.append(short(max(0,stamp-submitted)/1000) + " queued")
+        // A label with several jobs has no single start.
+        if let p = group.progress, p.job_id != nil, let start = p.first_start_ms, start > 0 {
+            pieces.append(duration((stamp-start)/1000) + " elapsed")
         }
-        if let pace = pace(for:group) {
-            pieces.append(pace.rate < 1
-                ? String(format:"%.1fs/task",1/pace.rate)
-                : String(format:"%.1f tasks/s",pace.rate))
-            if let eta = pace.eta { pieces.append("~" + short(eta) + " left") }
+        if let avg = averageTask(for:group) {
+            pieces.append((avg.estimated ? "~" : "") + taskTime(avg.seconds) + " average")
         }
-        return pieces.isEmpty ? nil : pieces.joined(separator:" • ")
+        if let text = outlook(for:group) { pieces.append(text) }
+        return pieces.isEmpty ? nil : pieces.joined(separator:" · ")
+    }
+
+    /// The ETA, or why there is none: too few finishes, or what holds the work.
+    /// A label with several jobs gets no estimate: its slope is not a throughput.
+    func outlook(for group:Group) -> String? {
+        if let text = group.progress?.serverETA { return text }
+        if group.live == 0 && group.queued > 0 { return group.waitText }
+        guard let p = group.progress, p.job_id != nil, group.live > 0 else { return nil }
+        if let eta = pace(for:group)?.eta { return etaText(eta) }
+        return p.completed < 5 && group.queued > 0 ? "ETA after 5 finish" : nil
+    }
+
+    /// Average task time. Prefer the server's sums over finished tasks.
+    /// Otherwise Little's law: running ÷ finish rate, true in steady state.
+    /// Never 1 ÷ rate, which is the gap between finishes.
+    func averageTask(for group:Group) -> (seconds: Double, estimated: Bool)? {
+        if let s = group.progress?.averageTask { return (s,false) }
+        guard let pace = pace(for:group), pace.rate > 0, group.live > 0 else { return nil }
+        return (Double(group.live) / pace.rate, true)
+    }
+
+    /// Why a label's waiting tasks wait, in full sentences that name the
+    /// solo owner and what it waits for. Nil when nothing waits.
+    func blocker(for group:Group, host:String) -> String? {
+        guard let r = values.last, group.queued > 0 else { return nil }
+        let place = host.isEmpty ? "this host" : host
+        func running(_ g:Group) -> String {
+            if let p = g.progress, let id = p.job_id {
+                let since = p.first_start_ms.map { ", running " + duration(Swift.max(0,r.stamp-$0)/1000) } ?? ""
+                return "\(g.label) (job \(id)\(since))"
+            }
+            return "\(g.label) (\(g.jobs.formatted()) jobs, \(g.live.formatted()) running)"
+        }
+        func solo(_ s:Solo, own:Bool) -> String {
+            let who = own ? "It wants \(place) to itself" : "Waiting: \(s.label) (job \(s.id)) wants \(place) to itself"
+            switch s.state {
+            case "waiting":
+                return who + (s.ordinary_turns.map { " and lets other jobs take \($0.formatted()) more turns first." } ?? " and lets other jobs take a turn first.")
+            case "draining":
+                let busy = r.groups.filter { $0.live > 0 && $0.label != s.label }
+                var names = busy.prefix(3).map(running)
+                if busy.count > 3 { names.append("\(busy.count-3) more labels") }
+                if names.isEmpty, let n = s.draining { names = ["\(n.formatted()) running tasks"] }
+                let list = names.count > 1 ? names.dropLast().joined(separator:", ") + " and " + names.last! : names.first ?? "running tasks"
+                return who + " and is waiting for \(list) to finish."
+            default:
+                return who + " and has it now" + (soloTimer.map { " (for \($0.clock(at:r.stamp)))" } ?? "") + "."
+            }
+        }
+        let lines = group.holds.keys.sorted().map { reason -> String in
+            let s = r.pool.solo
+            switch reason {
+            case _ where reason.hasPrefix("solo job ") && s != nil: return solo(s!, own:false)
+            case "draining other tasks" where s != nil, "waiting for ordinary jobs" where s != nil: return solo(s!, own:true)
+            case "cpu":
+                let spare = r.pool.spare
+                return "Waiting for CPU: " + String(format:"%.1f",spare).replacingOccurrences(of:"-",with:"−") + " of \(r.pool.budget) available; a task starts at 1.0."
+            default:
+                let words = waitWords(reason)
+                return words.prefix(1).uppercased() + words.dropFirst() + "."
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator:"\n")
+    }
+
+    /// When a label's work will move: its estimate, or what must happen first.
+    func nextMove(for group:Group) -> String {
+        guard let r = values.last else { return "unknown" }
+        if group.live > 0, let text = outlook(for:group), text.hasSuffix(" ETA") { return text }
+        if let s = r.pool.solo, s.label != group.label,
+           group.holds.keys.contains(where:{ $0.hasPrefix("solo job ") }) {
+            let owner = r.groups.first { $0.progress?.job_id == s.id } ?? r.groups.first { $0.label == s.label && $0.jobs == 1 }
+            let eta = owner.flatMap { outlook(for:$0) }.map { " (" + $0 + ")" } ?? ""
+            return s.exclusive ? "when \(s.label) finishes" + eta : "after \(s.label)'s solo run" + eta
+        }
+        if group.holds["cpu"] != nil { return "when running tasks free 1.0 CPU" }
+        return group.live > 0 ? "moving now; no ETA yet" : "when its hold clears"
     }
 }

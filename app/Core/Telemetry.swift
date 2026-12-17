@@ -32,13 +32,62 @@ struct Solo: Codable, Equatable {
     }
 }
 
-struct Job: Decodable, Identifiable {
+// Per-job fields that tell the owner's story. Older servers omit them,
+// so each is optional and the app shows a line only when its data exists.
+protocol Story {
+    var max: Int? { get }
+    var first_start_ms: Int? { get }
+    var finished_n: Int? { get }
+    var finished_wall_ms: Int? { get }
+    var finished_cpu_ms: Int? { get }
+    var fast_exits: Int? { get }
+    var retried: Int? { get }
+    var asleep: Int? { get }
+    var timeout_ms: Int? { get }
+    var eta_lo_ms: Int? { get }
+    var eta_hi_ms: Int? { get }
+    var eta_reason: String? { get }
+}
+
+extension Story {
+    /// Mean wall time of a finished task, from the server's sums.
+    var averageTask: Double? {
+        guard let n = finished_n, n > 0, let wall = finished_wall_ms, wall > 0 else { return nil }
+        return Double(wall) / Double(n) / 1000
+    }
+    /// CPU per task over finished tasks. A live reading is a burst; this is the whole run.
+    var cpuEach: Double? {
+        guard let n = finished_n, n > 0, let wall = finished_wall_ms, wall > 0, let cpu = finished_cpu_ms, cpu >= 0 else { return nil }
+        return Double(cpu) / Double(wall)
+    }
+    /// The server's estimate in words, or nil when it sent none.
+    var serverETA: String? {
+        func span() -> String? {
+            guard let lo = eta_lo_ms, let hi = eta_hi_ms, lo >= 0, hi >= lo else { return nil }
+            // Within 20%, one number reads better than a range.
+            if hi * 10 <= lo * 12 { return etaText((lo + hi) / 2000) }
+            return "~" + duration(lo / 1000) + " to " + duration(hi / 1000) + " ETA"
+        }
+        switch eta_reason {
+        case "ok": return span()
+        case "too_few": return "ETA after 5 finish"
+        case "waiting_for_cpu": return "waiting for CPU"
+        case "starved": return "starved for CPU" + (span().map { " · " + $0 + " at its share" } ?? "")
+        default: return nil
+        }
+    }
+}
+
+struct Job: Decodable, Identifiable, Story {
     let id: Int
     let label: String
     let total, running, waiting, done, failed: Int
     var weight, submitted_ms, disk_wait_ms: Int?
     var held, output_dir: String?
     var solo: Bool?
+    var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
+    var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms: Int?
+    var eta_reason: String?
     var resolved: Int { done + failed }
 
     func matches(_ other: Job) -> Bool {
@@ -87,14 +136,20 @@ struct Status: Decodable {
     let idle, warning, pool_version, accounting: String?
     let jobs: [Job]
     let tasks: [Attempt]
+    // Newer servers: available = min(budget − charge, host idle), and totals since start.
+    var available, charge, host_idle: Double?
+    var done_total, failed_total: Int?
 }
 
-struct InputProgress: Codable {
+struct InputProgress: Codable, Story {
     let total, done, failed, withdrawn: Int
     let job_id: Int?
     var first_start_ms: Int?
     var submitted_ms: Int?
     var started: Int?
+    var max, finished_n, finished_wall_ms, finished_cpu_ms, fast_exits, retried, asleep: Int?
+    var timeout_ms, eta_lo_ms, eta_hi_ms: Int?
+    var eta_reason: String?
 
     // The fraction, bar and pace all advance on terminal outcomes only.
     var completed: Int { done + failed }
@@ -129,28 +184,27 @@ struct Group: Codable, Identifiable {
     var progress: InputProgress?
     var band: Int?
     var id: String { other == true ? "remainder" : "label:" + label }
+    // The owner's line above the bar: "324 finished · 1,566 waiting · 2,003 total".
+    // Running sits under the label and failed shows apart in red, so the
+    // parts still add up to the total. A single task reads as one word.
+    var counts: (finished: String, rest: String)? {
+        guard let p = progress else { return nil }
+        if p.total == 1 { return (p.done == 1 ? "Finished" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting", "") }
+        return ("\(p.done.formatted()) finished", "\(queued.formatted()) waiting · \(p.total.formatted()) total")
+    }
     var taskSummary: String {
-        if let p = progress {
-            // Every count, in the order work moves: done, failed, running, waiting.
-            if p.total == 1 {
-                return p.done == 1 ? "Done" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting"
-            }
-            var parts = ["\(p.done.formatted()) of \(p.total.formatted()) done"]
-            if p.failed > 0 { parts.append("\(p.failed.formatted()) failed") }
-            if live > 0 { parts.append("\(live.formatted()) running") }
-            if queued > 0 { parts.append("\(queued.formatted()) waiting") }
-            return parts.joined(separator:" · ")
-        }
-        // Running + waiting excludes previously completed tasks on older feeds.
-        let count = live > 0 ? live : queued
-        let tasks = count.formatted() + (count == 1 ? " task" : " tasks")
-        if live == 0 { return tasks + " waiting" }
-        return tasks + " running" + (queued > 0 ? " • \(queued.formatted()) waiting" : "")
+        guard let c = counts else { return "\(live.formatted()) running · \(queued.formatted()) waiting" }
+        let failed = (progress?.failed ?? 0) > 0 && progress?.total != 1 ? ["\(progress!.failed.formatted()) failed"] : []
+        return ([c.finished] + failed + [c.rest]).filter { !$0.isEmpty }.joined(separator:" · ")
     }
 
     var reason: String {
         if holds.count > 1 { return "\(holds.count) reasons" }
         return holds.keys.first ?? ""
+    }
+    /// Why the waiting tasks wait, in the glossary's words.
+    var waitText: String {
+        holds.count > 1 ? "waiting (\(holds.count) reasons)" : waitWords(reason)
     }
     mutating func combine(_ item: Group) {
         jobs += item.jobs
@@ -168,6 +222,10 @@ struct Pool: Codable {
     let starts: String?
     var starts_per_sec: Double?
     var solo: Solo?
+    // Newer servers only. available never exceeds what the host has idle.
+    var available, host_idle: Double?
+    var done_total, failed_total: Int?
+    var spare: Double { available ?? balance }
 }
 
 struct Metrics: Codable {
@@ -265,13 +323,14 @@ struct Snapshot {
             let rest = sorted.filter { $0.label != s.solo?.label }
             top += rest.filter { $0.live > 0 }
             top += rest.filter { $0.live == 0 }
-            var other = Group(label: "Other", other: true)
+            var other = Group(label: "More labels", other: true)
             for item in top.dropFirst(16) { other.combine(item) }
             groups = Array(top.prefix(16)) + [other]
         }
         let pool = Pool(pid: s.pid, budget: s.budget, balance: s.balance, charge: Double(s.budget) - s.balance,
                         max_live: s.max_live, sample_ms: s.sample_ms, jobs: s.jobs.count, live: s.tasks.count,
-                        queued: queued, starts: s.starts.map(String.init), solo: s.solo)
+                        queued: queued, starts: s.starts.map(String.init), solo: s.solo,
+                        available: s.available, host_idle: s.host_idle, done_total: s.done_total, failed_total: s.failed_total)
         let metrics = Metrics(host: s.host, memory_state: s.memory?.state ?? "unavailable", memory_guard: s.memory_pressure,
                               disk_mode: s.disk?.mode, disk_state: s.disk?.state, disk_waiting: s.disk?.waiting)
         let r = Reading(stream: "local-\(s.pid)", seq: seq, stamp: s.now_ms ?? Int(Date().timeIntervalSince1970 * 1000),
@@ -295,7 +354,7 @@ struct Envelope: Decodable {
         }
         if state == "no_pool" { throw MonitorError.noPool }
         guard state == "live", let pool, let groups, let system else {
-            throw MonitorError.failure(state == "stale" ? "Observer lost contact with the pool" : "Observer unavailable")
+            throw MonitorError.failure(state == "stale" ? "Observer lost contact with Ripsaw" : "Observer unavailable")
         }
         let r = Reading(stream: stream_id, seq: seq, stamp: observed_ms, pool: pool, groups: groups, system: system)
         try r.validate()
@@ -324,5 +383,49 @@ extension Reading {
             q += item.queued
         }
         guard j == p.jobs, l == p.live, q == p.queued else { throw bad }
+    }
+}
+
+/// Elapsed time: "12s", "4m 23s", "1h 07m". Never "04:23", which reads as h:mm or m:ss.
+func duration(_ seconds: Int) -> String {
+    let n = Swift.max(0,seconds)
+    if n < 60 { return "\(n)s" }
+    if n < 3600 { return "\(n/60)m " + String(format:"%02ds",n%60) }
+    return "\(n/3600)h " + String(format:"%02dm",n/60%60)
+}
+
+/// The remaining duration as an estimate: "~17m 50s ETA".
+func etaText(_ seconds: Int) -> String { "~" + duration(Swift.max(1,seconds)) + " ETA" }
+
+/// Time per task: one decimal below ten seconds, then as elapsed.
+func taskTime(_ seconds: Double) -> String {
+    seconds < 9.95 ? String(format:"%.1fs",Swift.max(0,seconds)) : duration(Int(seconds.rounded()))
+}
+
+/// A finish rate. Slow jobs read better per minute than as 0.01 tasks/s.
+func rateText(_ perSecond: Double) -> String {
+    if perSecond >= 0.95 { return String(format:"%.1f tasks/s",perSecond) }
+    if perSecond >= 0.1 { return String(format:"%.2f tasks/s",perSecond) }
+    return String(format:"%.1f tasks/min",perSecond*60)
+}
+
+/// The scheduler's hold reasons, in the glossary's words.
+func waitWords(_ reason: String) -> String {
+    switch reason {
+    case "", "unreported": return "waiting"
+    case "cpu": return "waiting for CPU"
+    case "job limit": return "waiting: at its at-a-time limit"
+    case "label limit": return "waiting: label limit reached"
+    case "live limit": return "waiting: host's running-task limit reached"
+    case "memory pressure", "memory warning": return "waiting for memory"
+    case "memory reading unavailable": return "waiting for a memory reading"
+    case "incomplete CPU reading": return "waiting for a full CPU reading"
+    case "disk I/O": return "waiting for disk"
+    case "measuring launch": return "waiting while its first tasks are measured"
+    case "draining other tasks": return "waiting for other jobs' tasks to end"
+    case "waiting for ordinary jobs": return "letting other jobs take a turn first"
+    default:
+        if reason.hasPrefix("solo job ") { return "blocked by " + reason }
+        return "waiting: " + reason
     }
 }

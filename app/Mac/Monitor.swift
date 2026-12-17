@@ -263,7 +263,7 @@ final class Monitor {
     func perform(_ args: [String], directory: String? = nil) {
         guard !previewing, !endpoint.remote, !busy else { return }
         guard args.first == "run", canSubmit else {
-            problem = "The current engine cannot guard this operation against pool replacement."
+            problem = "The current engine cannot guard this operation against a Ripsaw restart."
             return
         }
         let source = endpoint

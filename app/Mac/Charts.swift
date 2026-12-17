@@ -76,7 +76,10 @@ struct Plot: View {
         let grid = cpu ? history.cpuGridTicks.map { 1 - Double($0) / ceiling } + [1] : [0.5,1.0]
         let end = points.last?.stamp ?? 0
         HStack(spacing:12) {
-            if cpu { cpuAxis(ticks,ceiling:ceiling,alignment:.trailing).frame(width:Self.leftAxisWidth) }
+            if cpu {
+                cpuAxis(ticks,ceiling:ceiling,alignment:.trailing).frame(width:Self.leftAxisWidth)
+                    .overlay(alignment:.bottomTrailing) { Text("CPUs").padding(.bottom,9) }
+            }
             VStack(spacing:0) {
                 GeometryReader { proxy in
                     let size = proxy.size
@@ -85,7 +88,6 @@ struct Plot: View {
                     let tracks = cpu ? cpuTracks(CPUTrend(history:history,width:size.width,scale:scale),ceiling:ceiling)
                         : rateTracks(points,ceiling:ceiling,end:end)
                     let mesh = PlotMesh(tracks,cpu:cpu)
-                    let overflow = cpu ? points.filter { ($0.used ?? 0) > ceiling || ($0.system.host?.busy ?? 0) > ceiling } : []
                     let bands = cpu ? zip(points,points.dropFirst()).filter { pair in
                         (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.id)
                     } : []
@@ -129,24 +131,18 @@ struct Plot: View {
                                     var budget = Path()
                                     budget.move(to:CGPoint(x:0,y:dy)); budget.addLine(to:CGPoint(x:size.width,y:dy))
                                     ctx.stroke(budget,with:.color(Ink.muted),style:StrokeStyle(lineWidth:1,dash:[4,5]))
+                                    // Name the dashed line where it is drawn.
+                                    ctx.draw(Text("budget \(p.budget.formatted())").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted),
+                                             at:CGPoint(x:size.width-4,y:dy < 14 ? dy+8 : dy-8),anchor:.trailing)
                                 }
-                                for sample in overflow {
-                                    let px = x(sample)
-                                    var flag = Path()
-                                    flag.move(to:CGPoint(x:px-4,y:6))
-                                    flag.addLine(to:CGPoint(x:px,y:0))
-                                    flag.addLine(to:CGPoint(x:px+4,y:6))
-                                    flag.closeSubpath()
-                                    ctx.fill(flag,with:.color(Ink.warn))
-                                }
-                                if mode == .cpu, let release = history.released, let duration = release.duration {
+                                if mode == .cpu, let release = history.released, let span = release.duration {
                                     let age = (cursor-Double(release.stamp))/1000
-                                    let center = size.width * (scale.x(age:age)+scale.x(age:age+Double(duration)/1000))/2
+                                    let center = size.width * (scale.x(age:age)+scale.x(age:age+Double(span)/1000))/2
                                     if center > 52 && center < size.width-52 {
                                         let badge = Path(roundedRect:CGRect(x:center-51,y:4,width:102,height:22.5),cornerRadius:12)
                                         ctx.fill(badge,with:.color(Ink.panel))
                                         ctx.stroke(badge,with:.color(Color("RSP2")),lineWidth:1)
-                                        ctx.draw(Text("Solo · \(duration/1000)s").font(.system(size:11,weight:.bold)).foregroundStyle(Color("RST2")),at:CGPoint(x:center,y:15))
+                                        ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(Color("RST2")),at:CGPoint(x:center,y:15))
                                     }
                                 }
                                 if let marker { ctx.fill(Path(CGRect(x:marker,y:0,width:1,height:baseline)),with:.color(Ink.muted)) }
@@ -247,12 +243,12 @@ struct Plot: View {
         var lines = ["\(r.date.formatted(date:.omitted,time:.standard))  ·  \(valueText(r))"]
         if cpu, let missing = r.groups.first(where:{ $0.cpus == nil }) {
             let others = r.groups.filter { $0.cpus == nil }.count - 1
-            lines.append("CPU unavailable for " + missing.label + (others > 0 ? " and \(others) more" : ""))
+            lines.append(missing.label + (others > 0 ? " and \(others) more" : "") + ": CPU not measured yet")
         }
         if cpu, let solo = r.pool.solo {
             var owner = "\(solo.title) · \(solo.label) #\(solo.id)"
             if let ms = history.observedSoloDuration(for:r) {
-                owner += " · \(ms < 1000 ? "<1s" : elapsed(ms/1000)) observed"
+                owner += " · \(ms < 1000 ? "<1s" : duration(ms/1000)) observed"
             }
             lines.append(owner)
             if let reason = solo.why, !reason.isEmpty { lines.append(reason) }
@@ -353,8 +349,10 @@ struct Plot: View {
     func valueText(_ r: Reading) -> String {
         switch mode {
         case .cpu:
-            let total = r.used.map { "\(decimal($0)) pool" } ?? "Partial pool data"
-            return "\(total) · \(decimal(r.system.host?.busy)) host"
+            // Starts count retries too, so they belong to this moment, not to any job.
+            let ripsaw = r.used.map { "Ripsaw \(decimal($0))" } ?? "Ripsaw partly measured"
+            let starts = r.pool.starts_per_sec.map { " · " + decimal($0) + " tasks started/s" } ?? ""
+            return "\(ripsaw) · host \(decimal(r.system.host?.busy)) of \(r.pool.budget) CPUs" + starts
         case .disk: return "\(bytes(r.system.read_bytes_per_sec)) R · \(bytes(r.system.write_bytes_per_sec)) W"
         case .network: return "\(bytes(r.system.rx_bytes_per_sec)) in · \(bytes(r.system.tx_bytes_per_sec)) out"
         }

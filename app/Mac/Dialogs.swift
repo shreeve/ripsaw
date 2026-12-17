@@ -21,8 +21,6 @@ struct SheetContent: View {
                     Divider()
                     HStack {
                         Text(m.endpoint.name).bold()
-                        Text("Pool PID \(String(r.pool.pid))").foregroundStyle(Ink.muted)
-                            .help("Process ID of the Ripsaw scheduler on this host")
                         if m.session.stale { Text("Last known state").foregroundStyle(Ink.warn) }
                         Spacer()
                         Button("Done") { m.sheet = nil }.keyboardShortcut(.cancelAction)
@@ -70,15 +68,15 @@ struct NewJob: View {
                     }
                 }
                 if mode != 0 {
-                    GridRow { Text("Inputs"); TextField("Count",value:$job.count,format:.number.grouping(.never)) }
-                    GridRow { Text("Max live"); TextField("0 is unlimited",value:$job.maxLive,format:.number.grouping(.never)) }
+                    GridRow { Text("Tasks"); TextField("Count",value:$job.count,format:.number.grouping(.never)) }
+                    GridRow { Text("At a time"); TextField("0 = no limit",value:$job.maxLive,format:.number.grouping(.never)) }
                 }
                 GridRow { Text("Retries"); Stepper("\(job.retries)",value:$job.retries,in:0...1000) }
-                GridRow { Text("Timeout"); TextField("Per attempt · e.g. 30s",text:$job.timeout) }
-                if mode == 2 { GridRow { Text("Reason"); TextField("Why does this job need the pool?",text:$job.why) } }
+                GridRow { Text("Timeout"); TextField("Per task try · e.g. 30s",text:$job.timeout) }
+                if mode == 2 { GridRow { Text("Reason"); TextField("Why does this job need the host to itself?",text:$job.why) } }
             }.textFieldStyle(.roundedBorder)
-            Text(mode == 2 ? "Other attempts drain first. This job then has exclusive access to this pool." :
-                "This detached job continues after you close Ripsaw. The CLI may start a pool.")
+            Text(mode == 2 ? "Running tasks of other jobs finish first. This job then has the host to itself." :
+                "This detached job continues after you close the app. The CLI starts Ripsaw if needed.")
                 .foregroundStyle(mode == 2 ? Ink.warn : Ink.muted).fixedSize(horizontal:false,vertical:true)
             if let error { Text(error).foregroundStyle(Ink.bad) }
             HStack {
@@ -100,17 +98,17 @@ struct PoolSettings: View {
     @Bindable var m: Monitor
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
-            Text("Pool settings").font(.title2.bold())
+            Text("Host settings").font(.title2.bold())
             if let r = m.current {
-                Text("\(m.endpoint.name) · Pool PID \(String(r.pool.pid))").foregroundStyle(Ink.muted)
+                Text("\(m.endpoint.name) · Ripsaw process \(String(r.pool.pid))").foregroundStyle(Ink.muted)
                 Divider()
-                Pair("CPU budget",String(r.pool.budget))
-                Pair("Live limit",String(r.pool.max_live))
+                Pair("Budget","\(r.pool.budget.formatted()) CPUs")
+                Pair("Most tasks running at once",r.pool.max_live.formatted())
                 Pair("Sample period","\(r.pool.sample_ms) ms")
-                Pair("Disk pacing",r.system.disk_mode?.capitalized ?? "Unavailable")
-                Text(m.endpoint.remote ? "Remote pools are read-only." : "Read-only until the engine supports changes guarded by pool identity.")
+                Pair("Disk pacing",r.system.disk_mode == "observe" ? "Watching only" : r.system.disk_mode?.capitalized ?? "Unavailable")
+                Text(m.endpoint.remote ? "Remote hosts are read-only." : "Read-only until Ripsaw can apply changes safely.")
                     .foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
-            } else { Text("Connect to a running pool to see its settings.") }
+            } else { Text("Connect to Ripsaw to see its settings.") }
             HStack {
                 Button("Connection Settings…") { m.sheet = .settings }
                 Spacer()
@@ -200,22 +198,31 @@ struct Numbers: View {
     @Bindable var m: Monitor
     @State private var step = 0
     var body: some View {
-        VStack(alignment:.leading,spacing:18) {
+        VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
-            Text("A job is a submission. Each input can take several attempts. Starts include retries. A live attempt can use zero CPUs or several.")
-            Text("A new attempt starts when at least one CPU is available. Available is the CPU budget minus the scheduler’s charge. Current CPU readings and the two-window charge can differ.")
+            Text("A job is one submission of a number of tasks under a label. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the job's tasks. A retried task stays the same task.")
+            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what Ripsaw's tasks use, and never more than the host has idle when the host reports it. A task starts at 1.0 available. Running tasks are never slowed.")
             Divider()
-            Text("Availability walkthrough · example").bold()
-            Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Existing attempts keep running." :
-                    "The compiler children finish. The waiting parent remains live at zero CPU. It earns no second refund when it exits.")
-            Pair("Budget","8"); Pair("Use",step == 0 ? "10 CPUs" : "4 CPUs")
-            Pair("Available after settling",step == 0 ? "−2 CPUs" : "+4 CPUs")
+            Text("A job, top to bottom · example").bold()
+            VStack(alignment:.leading,spacing:4) {
+                Text("1,000 tasks · 0.33 CPU each · × 30 at a time = 10.0 CPUs of the budget")
+                Text("300 finished · 30 running · 670 waiting")
+                Text("4m 23s elapsed · 26s average · finishing 1.1 tasks/s")
+                Text("~10m 14s ETA")
+            }.foregroundStyle(Ink.muted).font(.system(size:12))
+            Text("Average task is how long one task takes. With 30 at a time it is 30 times the gap between finishes, so the two are never the same number.")
+            Divider()
+            Text("Available · example").bold()
+            Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Running tasks keep running; waiting tasks wait." :
+                    "The compiler children finish. Their parent keeps running at no CPU, so available rises.")
+            Pair("Budget","8"); Pair("Ripsaw uses",step == 0 ? "10 CPUs" : "4 CPUs")
+            Pair("Available",step == 0 ? "−2.0" : "+4.0")
             HStack {
-                Button(step == 0 ? "Give back" : "Fan out") { step = 1-step }.buttonStyle(Pill())
+                Button(step == 0 ? "Children finish" : "Children start") { step = 1-step }.buttonStyle(Pill())
                 Spacer()
                 Button("Done") { m.sheet = nil }.keyboardShortcut(.cancelAction)
             }
-        }.padding(25).frame(width:460).fixedSize(horizontal:false,vertical:true)
+        }.padding(25).frame(width:480).fixedSize(horizontal:false,vertical:true)
     }
 }
 
@@ -243,10 +250,10 @@ struct Tray: View {
                     Spacer()
                     if m.session.stale { Text("Last known") }
                     else if let timer = m.session.history.soloTimer {
-                        Text(timer.clock(at:r.stamp) + " elapsed").monospacedDigit().bold()
+                        Text(timer.clock(at:r.stamp)).monospacedDigit().bold()
                             .help(timer.origin == .exclusive ? "Time since exclusive access began" : "Time since the first solo task started")
-                    } else if let n = s.draining { Text("\(n) live") }
-                    else if let n = s.ordinary_turns { Text("\(n) turns") }
+                    } else if let n = s.draining { Text("waiting for \(n.formatted()) running tasks") }
+                    else if let n = s.ordinary_turns { Text("\(n.formatted()) turns for other jobs first") }
                 }.padding(.horizontal,13).frame(height:38)
                     .foregroundStyle(s.exclusive ? Color.white : Ink.warn)
                     .background { if s.exclusive { Ink.red } else { Color("RSWarnbg") } }
@@ -259,15 +266,15 @@ struct Tray: View {
                     Text(reason).lineLimit(3).font(.system(size:12)).foregroundStyle(Ink.muted).frame(minHeight:19).padding(.top,6)
                 }
                 Ink.line.frame(height:1).padding(.vertical,15)
-                Pair("Live tasks",r.pool.live.formatted()).frame(height:30)
-                Pair("CPU use","\(decimal(r.used)) of \(r.pool.budget)").frame(height:30)
-                Pair("Queued tasks",r.pool.queued.formatted()).frame(height:30)
+                Pair("Running",r.pool.live.formatted()).frame(height:30)
+                Pair("Ripsaw","\(decimal(r.used)) of \(r.pool.budget) CPUs").frame(height:30)
+                Pair("Waiting",r.pool.queued.formatted()).frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,15)
-                Text(s.exclusive ? "Only \(s.label) can start tasks in this pool. Shared work resumes when it finishes." : "The pool is preparing for solo access. Existing attempts keep running.")
+                Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other jobs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
                     .fixedSize(horizontal:false,vertical:true).font(.system(size:12)).lineSpacing(4).foregroundStyle(Ink.muted).frame(minHeight:37)
             } else if let r = m.current {
-                Pair("CPU balance",balance(r.pool.balance)).frame(height:30)
-                Pair("Tasks","\(r.pool.live) live · \(r.pool.queued) queued").frame(height:30)
+                Pair("CPU",available(r.pool.spare)).frame(height:30)
+                Pair("Tasks","\(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting").frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,12)
                 ForEach(r.groups.prefix(4)) { g in
                     Button { show(g) } label: { Pair(g.label,decimal(g.cpus)+" CPUs").frame(height:32) }

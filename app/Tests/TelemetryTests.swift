@@ -222,7 +222,7 @@ extension TelemetryTests {
         }
         for i in 0...10 { push(i,1,i) }
         XCTAssertEqual(state.history.pace(for:state.current!.groups[0])?.eta,90)
-        XCTAssertEqual(state.history.timing(for:state.current!.groups[0]),"10s elapsed • 1.0 tasks/s • ~1m 30s left")
+        XCTAssertEqual(state.history.timing(for:state.current!.groups[0]),"10s elapsed · ~1.0s average · ~1m 30s ETA")
         push(11,nil,11)
         XCTAssertNil(state.history.pace(for:state.current!.groups[0]))
         XCTAssertNil(state.history.timing(for:state.current!.groups[0]))
@@ -257,11 +257,11 @@ extension TelemetryTests {
         history.transition(Solo(id:1,label:"demo:test",state:"draining"),at:500)
         XCTAssertNil(history.soloTimer)
         history.transition(Solo(id:1,label:"demo:test",state:"active"),at:1000)
-        XCTAssertEqual(history.soloTimer?.banner(at:82_000),"Has been exclusive for 01:21")
+        XCTAssertEqual(history.soloTimer?.banner(at:82_000),"Exclusive for 1m 21s")
         history.transition(Solo(id:1,label:"demo:test",state:"ending"),at:83_000)
-        XCTAssertEqual(history.soloTimer?.clock(at:3_662_000),"1:01:01")
+        XCTAssertEqual(history.soloTimer?.clock(at:3_662_000),"1h 01m")
         history.transition(Solo(id:2,label:"demo:test",state:"active"),at:3_663_000)
-        XCTAssertEqual(history.soloTimer?.clock(at:3_662_999),"00:00")
+        XCTAssertEqual(history.soloTimer?.clock(at:3_662_999),"0s")
         history.transition(nil,at:3_664_000)
         XCTAssertNil(history.soloTimer)
     }
@@ -276,7 +276,7 @@ extension TelemetryTests {
         XCTAssertNil(history.soloTimer)
         frame.groups[0].progress = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:1,first_start_ms:1)
         _ = history.add(frame,uptime:0.2)
-        XCTAssertEqual(history.soloTimer?.banner(at:167_001),"Running solo for 02:47")
+        XCTAssertEqual(history.soloTimer?.banner(at:167_001),"Running solo for 2m 47s")
         frame.groups[0].progress = nil
         _ = history.add(frame,uptime:0.3)
         XCTAssertEqual(history.soloTimer?.start,1)
@@ -416,7 +416,7 @@ extension TelemetryTests {
         let g = Group(label:"build",jobs:1,live:1,queued:1,progress:p)
         XCTAssertNil(p.startedCount(live:g.live))
         XCTAssertEqual(g.live,1)
-        XCTAssertEqual(g.taskSummary,"1/2 running")
+        XCTAssertEqual(g.taskSummary,"0 finished · 1 waiting · 2 total")
         XCTAssertEqual(p.fraction,0)
     }
 
@@ -432,7 +432,7 @@ extension TelemetryTests {
         XCTAssertNil(p.startedCount(live:2))
     }
 
-    func testSlowTaskPaceUsesSecondsPerTask() throws {
+    func testSlowTaskPaceShowsRateNeverSecondsPerTask() throws {
         let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
         var h = History()
         for t in 0...12 {
@@ -440,7 +440,7 @@ extension TelemetryTests {
             let g = Group(label:"batch",jobs:1,live:1,queued:13-t/4,progress:progress)
             _ = h.add(Reading(stream:"p",seq:t,stamp:1000+t*1000,pool:r.pool,groups:[g],system:r.system),uptime:Double(t))
             if t == 12 {
-                XCTAssertEqual(h.timing(for:g),"12s elapsed • 4.0s/task • ~44s left")
+                XCTAssertEqual(h.timing(for:g),"12s elapsed · ~4.0s average · ~44s ETA")
             }
         }
     }
@@ -450,23 +450,23 @@ extension TelemetryTests {
     func testSummarySwitchesFromStartsToFinishesWithoutFillingEarly() {
         var g = Group(label:"batch",jobs:1,live:0,queued:5,
                       progress:InputProgress(total:5,done:0,failed:0,withdrawn:0,job_id:1,started:0))
-        XCTAssertEqual(g.taskSummary,"0/5 tasks")
+        XCTAssertEqual(g.taskSummary,"0 finished · 5 waiting · 5 total")
         g.live = 1
         g.queued = 4
         g.progress?.started = 1
-        XCTAssertEqual(g.taskSummary,"1/5 started")
+        XCTAssertEqual(g.taskSummary,"0 finished · 4 waiting · 5 total")
         XCTAssertEqual(g.progress?.fraction,0)
         g.live = 0
         g.queued = 5
-        XCTAssertEqual(g.taskSummary,"1/5 started") // waiting for a retry
+        XCTAssertEqual(g.taskSummary,"0 finished · 5 waiting · 5 total") // waiting for a retry
         g.live = 4
         g.queued = 0
         g.progress = InputProgress(total:5,done:1,failed:0,withdrawn:0,job_id:1,started:5)
-        XCTAssertEqual(g.taskSummary,"1/5 finished")
+        XCTAssertEqual(g.taskSummary,"1 finished · 0 waiting · 5 total")
         XCTAssertEqual(g.progress?.percent,20)
         g.progress = InputProgress(total:5,done:1,failed:1,withdrawn:0,job_id:1,started:4)
         g.live = 3
-        XCTAssertEqual(g.taskSummary,"2/5 finished")
+        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 0 waiting · 5 total")
         XCTAssertEqual(g.progress?.percent,40)
     }
 
@@ -474,7 +474,7 @@ extension TelemetryTests {
         for n in [1,2,5] {
             let g = Group(label:"suite:review",jobs:n,live:n,queued:0,cpus:0,
                           progress:InputProgress(total:n,done:0,failed:0,withdrawn:0,job_id:nil))
-            XCTAssertEqual(g.taskSummary,"\(n)/\(n) started")
+            XCTAssertEqual(g.taskSummary,n == 1 ? "Running" : "0 finished · 0 waiting · \(n) total")
             XCTAssertEqual(g.progress?.fraction,0)
         }
     }
@@ -482,12 +482,12 @@ extension TelemetryTests {
     func testTaskSummaryAndFillExcludeRunningTasks() {
         var p = InputProgress(total:7,done:2,failed:0,withdrawn:0,job_id:1,started:5)
         var g = Group(label:"batch",jobs:1,live:3,queued:2,progress:p)
-        XCTAssertEqual(g.taskSummary,"2/7 finished")
+        XCTAssertEqual(g.taskSummary,"2 finished · 2 waiting · 7 total")
         XCTAssertEqual(p.percent,29)
         XCTAssertEqual(p.fraction,2.0/7.0,accuracy:0.0001)
         g.live = 5
         g.queued = 0
-        XCTAssertEqual(g.taskSummary,"2/7 finished")
+        XCTAssertEqual(g.taskSummary,"2 finished · 0 waiting · 7 total")
         XCTAssertEqual(g.progress?.percent,29)
         p = InputProgress(total:7,done:6,failed:1,withdrawn:0,job_id:1)
         XCTAssertEqual(p.percent,100)
@@ -498,14 +498,14 @@ extension TelemetryTests {
 
     func testLegacyTaskSummaryDoesNotInventTotalsOrIncludeEmptyWaits() {
         var g = Group(label:"older",jobs:1,live:2)
-        XCTAssertEqual(g.taskSummary,"2 tasks running")
+        XCTAssertEqual(g.taskSummary,"2 running · 0 waiting")
         g.queued = 5
-        XCTAssertEqual(g.taskSummary,"2 tasks running • 5 waiting")
+        XCTAssertEqual(g.taskSummary,"2 running · 5 waiting")
         g.live = 0
-        XCTAssertEqual(g.taskSummary,"5 tasks waiting")
+        XCTAssertEqual(g.taskSummary,"0 running · 5 waiting")
         g.queued = 0
         g.live = 1
-        XCTAssertEqual(g.taskSummary,"1 task running")
+        XCTAssertEqual(g.taskSummary,"1 running · 0 waiting")
     }
 }
 
@@ -843,5 +843,63 @@ extension TelemetryTests {
             else { XCTAssertEqual(try XCTUnwrap(vertex).z,0.7,accuracy:1e-6) }
             XCTAssertEqual(p.bands.sum(),7,accuracy:1e-6)
         }
+    }
+}
+
+extension TelemetryTests {
+    func testDurationsAndEstimatesReadAsWords() {
+        XCTAssertEqual(duration(12),"12s")
+        XCTAssertEqual(duration(263),"4m 23s")
+        XCTAssertEqual(duration(1260),"21m 00s")
+        XCTAssertEqual(duration(4020),"1h 07m")
+        XCTAssertEqual(etaText(1070),"~17m 50s ETA")
+        XCTAssertEqual(taskTime(34.2),"34s")
+        XCTAssertEqual(taskTime(4.04),"4.0s")
+        XCTAssertEqual(rateText(2.36),"2.4 tasks/s")
+        XCTAssertEqual(rateText(0.01),"0.6 tasks/min")
+        XCTAssertEqual(waitWords("cpu"),"waiting for CPU")
+        XCTAssertEqual(waitWords("solo job 583"),"blocked by solo job 583")
+    }
+
+    func testServerStoryFieldsDecodeAndDrivePlainWords() throws {
+        let data = Data(#"{"total":1000,"done":300,"failed":0,"withdrawn":0,"job_id":9,"max":30,"finished_n":300,"finished_wall_ms":3810000,"finished_cpu_ms":1257300,"eta_lo_ms":290000,"eta_hi_ms":300000,"eta_reason":"ok"}"#.utf8)
+        let p = try JSONDecoder().decode(InputProgress.self,from:data)
+        XCTAssertEqual(p.max,30)
+        XCTAssertEqual(try XCTUnwrap(p.averageTask),12.7,accuracy:0.01)
+        XCTAssertEqual(try XCTUnwrap(p.cpuEach),0.33,accuracy:0.001)
+        XCTAssertEqual(p.serverETA,"~4m 55s ETA")
+        var q = p
+        q.eta_reason = "waiting_for_cpu"
+        XCTAssertEqual(q.serverETA,"waiting for CPU")
+        q.eta_reason = nil
+        XCTAssertNil(q.serverETA)
+    }
+
+    // 30 running that finish 1.0 tasks/s take about 30s each, not 1s.
+    func testAverageTaskUsesLittlesLawNotTheGapBetweenFinishes() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        var g = Group(label:"one",jobs:1)
+        for t in 0...10 {
+            g = Group(label:"one",jobs:1,live:30,queued:500-t,progress:InputProgress(total:600,done:70+t,failed:0,withdrawn:0,job_id:3))
+            _ = h.add(Reading(stream:"p",seq:t+2,stamp:1000+t*1000,pool:r.pool,groups:[g],system:r.system),uptime:Double(t))
+        }
+        let avg = try XCTUnwrap(h.averageTask(for:g))
+        XCTAssertEqual(avg.seconds,30,accuracy:0.01)
+        XCTAssertTrue(avg.estimated)
+    }
+
+    func testBlockerNamesTheSoloOwnerAndWhatItWaitsFor() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var pool = r.pool
+        pool.solo = Solo(id:583,label:"rig:timing",state:"draining",draining:1)
+        let busy = Group(label:"emdb:test",jobs:1,live:1,progress:InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:525,first_start_ms:1000))
+        let held = Group(label:"emdb:model",jobs:4,queued:704,holds:["solo job 583":704])
+        var h = History()
+        _ = h.add(Reading(stream:"p",seq:2,stamp:1000+5_220_000,pool:pool,groups:[busy,held],system:r.system),uptime:0)
+        XCTAssertEqual(h.blocker(for:held,host:"pup"),
+            "Waiting: rig:timing (job 583) wants pup to itself and is waiting for emdb:test (job 525, running 1h 27m) to finish.")
+        XCTAssertEqual(h.nextMove(for:held),"after rig:timing's solo run")
+        XCTAssertNil(h.blocker(for:busy,host:"pup"))
     }
 }

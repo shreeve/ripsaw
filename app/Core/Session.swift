@@ -23,6 +23,8 @@ struct Session {
     private(set) var finished = 0
     private(set) var failed = 0
     private(set) var cancelled = 0
+    // The band counts outcomes since this session first saw the host.
+    private(set) var since: Date?
     var stale = true
     var message = "Connecting…"
     var oneShot = false
@@ -56,6 +58,7 @@ struct Session {
                 uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }
             }
             current = history.add(sample, uptime: uptime)
+            if since == nil { since = Date() }
             stale = false
             message = ""
         case .gap:

@@ -149,7 +149,7 @@ final class Child: @unchecked Sendable {
         lock.lock()
         let timeout = expired
         lock.unlock()
-        if timeout { throw MonitorError.failure("Timed out. Check pool status before retrying a command.") }
+        if timeout { throw MonitorError.failure("Timed out. Check ripsaw status before retrying a command.") }
         return Exit(code: process.terminationStatus,
                     message: String(decoding:diagnostic,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines))
     }

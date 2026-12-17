@@ -102,13 +102,11 @@ func balance(_ n: Double) -> String {
     if n < 1 && n >= 0.95 { return "<1" }
     return String(format:"%+.1f",abs(n) < 0.05 ? 0 : n).replacingOccurrences(of:"-",with:"−")
 }
-/// Spare CPU against the budget: the budget minus the measured charge.
-/// A new task can start when at least one CPU is available.
+/// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
+/// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
-func elapsed(_ seconds: Int) -> String {
-    let n = max(0,seconds)
-    return String(format:"%02d:%02d",n/60,n%60)
-}
+/// CPU per task: two decimals below one CPU, where a tenth is a big share.
+func cpuEach(_ n: Double) -> String { decimal(n, places: n < 0.995 ? 2 : 1) }
 /// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
 /// A value that would round to 1000 moves to the next unit instead.
 func bytes(_ v: Double?) -> String {
@@ -213,9 +211,9 @@ struct Dashboard: View {
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else {
                     ContentUnavailableView {
-                        Label(m.session.message == "No running pool" ? "No pool running" : m.endpoint.name,systemImage:"waveform.path.ecg")
+                        Label(m.session.message == "No running pool" ? "Ripsaw isn’t running" : m.endpoint.name,systemImage:"waveform.path.ecg")
                     } description: {
-                        Text(m.session.message == "No running pool" ? "The first job can start a pool. Ripsaw will reconnect automatically." : m.session.message)
+                        Text(m.session.message == "No running pool" ? "The first job starts it. The app will reconnect automatically." : m.session.message)
                     } actions: {
                         Button(m.paused ? "Resume telemetry" : "Reconnect") {
                             if m.paused { m.resume() } else { m.start() }
@@ -251,7 +249,7 @@ struct Dashboard: View {
                     let dark = NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
                     m.appearance = dark ? "Light" : "Dark"
                 }
-                Tool("slider.horizontal.3","Pool settings") { m.sheet = .pool }
+                Tool("slider.horizontal.3","Host settings") { m.sheet = .pool }
                 Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:82) }
                     .buttonStyle(Pill(primary:true)).disabled(!m.canSubmit)
             }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? 10 : 22)
@@ -325,10 +323,10 @@ struct Dashboard: View {
             if let name = m.connecting { Text("Connecting to " + name + "…") }
             else if locked, let p = m.current?.pool {
                 Divider().frame(height:16)
-                Text("\(p.live) live · \(p.queued) queued")
+                Text("\(p.live.formatted()) running · \(p.queued.formatted()) waiting")
             }
             Spacer()
-            if m.session.oneShot && !m.paused { Button("Snapshot · Refresh") { m.start() } }
+            if m.session.oneShot && !m.paused { Button("Refresh") { m.start() } }
             if narrow && m.current != nil { Button("Inspector") { m.sheet = .inspector } }
             if !m.output.isEmpty { Button("Output") { m.sheet = .output } }
             if locked && !narrow { Button("Exclusive access") { m.sheet = .inspector } }

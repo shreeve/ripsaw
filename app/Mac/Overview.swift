@@ -21,17 +21,38 @@ struct Overview: View {
         showSearch = false
     }
 
-    private var finishedSummary: String {
+    // The server's totals count tasks since Ripsaw started. Without them the
+    // app counts jobs it saw end since it connected. Name the unit either way.
+    private var tally: (text: String, failed: Int, help: String) {
+        if let done = r.pool.done_total {
+            let failed = r.pool.failed_total ?? 0
+            return ("Since Ripsaw started: \(done.formatted()) tasks finished", failed,
+                    "Tasks that ended on this host since Ripsaw started")
+        }
         let s = m.session
-        return "Observed job results · " + String(s.finished-s.failed-s.cancelled) + " succeeded, " + String(s.failed) + " failed, " + String(s.cancelled) + " cancelled"
+        let since = s.since.map { "Since " + $0.formatted(date:.omitted,time:.shortened) } ?? "So far"
+        let done = s.finished - s.failed - s.cancelled
+        return (since + ": \(done.formatted()) jobs finished", s.failed,
+                "Jobs this app saw end since it connected: \(done.formatted()) finished, \(s.failed.formatted()) failed, \(s.cancelled.formatted()) cancelled")
     }
+
+    // Name the gray band: overflow labels share one neutral color.
+    private var grayLabels: [Group] { r.groups.filter { $0.band == 6 } }
 
     var chart: some View {
         let heat = cpuStyle == .heatmap
         return VStack(spacing:0) {
             HStack {
-                Text("CPU use").font(.system(size:21,weight:.bold))
-                    .help("The line shows total host usage. The dashed line marks the pool budget of \(r.pool.budget) CPUs.")
+                Text("CPU").font(.system(size:21,weight:.bold))
+                    .help("The line shows total host use. The dashed line marks Ripsaw's budget of \(r.pool.budget) CPUs.")
+                if !heat, !grayLabels.isEmpty {
+                    let names = grayLabels.map(\.label)
+                    HStack(spacing:5) {
+                        Dot(Ink.muted)
+                        Text("Gray: " + (names.count == 1 ? names[0] : "\(names.count) labels"))
+                    }.font(.system(size:12)).foregroundStyle(Ink.muted).padding(.leading,10)
+                    .help("The gray band sums labels past the first six colors: " + names.joined(separator:", "))
+                }
                 Spacer()
                 TimeScaleControl(setting:m.timeScale)
             }
@@ -51,10 +72,10 @@ struct Overview: View {
 
     var eventTitle: String {
         if let s = r.pool.solo { return s.title + " · " + s.label }
-        if let e = m.session.history.released { return e.resumed ? "Shared work resumed" : "\(e.label) released the pool" }
-        if r.system.memory_guard == true { return "Memory guard is holding new starts" }
-        if let n = r.system.disk_waiting, n > 0 { return "Disk pacing · \(n) waiting" }
-        return r.pool.jobs == 0 ? "Pool idle" : "Shared work"
+        if let e = m.session.history.released { return e.resumed ? "Other jobs resumed" : "\(e.label) finished its solo run" }
+        if r.system.memory_guard == true { return "Holding new tasks: memory pressure" }
+        if let n = r.system.disk_waiting, n > 0 { return "\(n.formatted()) tasks waiting for disk" }
+        return r.pool.jobs == 0 ? "Nothing running" : "Running normally"
     }
 
     private var status: some View {
@@ -74,20 +95,19 @@ struct Overview: View {
                 Spacer()
                 if locked, let timer = m.session.history.soloTimer {
                     Text(timer.banner(at:r.stamp)).bold().monospacedDigit().fixedSize()
-                } else if let n = solo.draining { Text("\(n) live to drain") }
-                else if let n = solo.ordinary_turns { Text("\(n) ordinary turns") }
+                } else if let n = solo.draining { Text("waiting for \(n.formatted()) running tasks to end") }
+                else if let n = solo.ordinary_turns { Text("other jobs take \(n.formatted()) turns first") }
             } else {
                 Image(systemName:m.session.history.released?.resumed == true ? "checkmark" : "waveform.path.ecg")
                 Text(eventTitle).bold()
                 if let e = m.session.history.released, e.resumed {
-                    Text("\(e.label) released the pool \(max(0,(r.stamp-e.stamp)/1000))s ago")
+                    Text("\(e.label) finished solo \(duration((r.stamp-e.stamp)/1000)) ago")
                         .foregroundStyle(Ink.muted).layoutPriority(-1)
                 }
                 Spacer()
-                Text(r.pool.starts_per_sec.map { String(format:"%.1f starts/s",$0) } ?? "— starts/s").bold()
-                Divider().frame(height:14)
-                Text("\(m.session.finished.formatted()) finished").bold().help(finishedSummary)
-                if m.session.failed > 0 { Text("\(m.session.failed) failed").foregroundStyle(Ink.bad).bold() }
+                let t = tally
+                Text(t.text).bold().help(t.help)
+                if t.failed > 0 { Text("· \(t.failed.formatted()) failed").foregroundStyle(Ink.bad).bold().help(t.help) }
             }
         }
         .padding(.horizontal,14).frame(height:34)
@@ -115,10 +135,8 @@ struct Overview: View {
         return GeometryReader { area in
             VStack(spacing:0) {
                 HStack(spacing:16) {
-                    Text(taskCount(r.pool.jobs,"job"))
-                        .font(.system(size:19,weight:.bold))
-                    Text(taskCount(r.pool.live,"live task") + "  ·  \(r.pool.queued.formatted()) queued")
-                        .foregroundStyle(Ink.muted)
+                    Text(taskCount(r.pool.jobs,"job") + " · \(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting")
+                        .font(.system(size:17,weight:.bold))
                     Spacer()
                     if showSearch || !m.filter.isEmpty {
                         HStack(spacing:6) {
@@ -136,7 +154,7 @@ struct Overview: View {
                             Image(systemName:"magnifyingglass").frame(width:24,height:28).contentShape(Rectangle())
                         }.foregroundStyle(Ink.muted).help("Filter labels  ⌘F").accessibilityLabel("Filter labels")
                     }
-                    Button("Details") { m.browse() }.foregroundStyle(Ink.link).font(.system(size:12,weight:.semibold))
+                    Button("All jobs") { m.browse() }.foregroundStyle(Ink.link).font(.system(size:12,weight:.semibold))
                 }.lineLimit(1).padding(.horizontal,13).frame(height:61)
                 .onReceive(NotificationCenter.default.publisher(for:.findJob)) { _ in
                     if m.sheet == nil { showSearch = true; searching = true }
@@ -159,7 +177,7 @@ struct Overview: View {
                                         .contentShape(Rectangle())
                                 }
                                 .modifier(FinishedFade(time:ended?.time))
-                                .help(g.holds.keys.sorted().map { "\($0) · \(g.holds[$0] ?? 0)" }.joined(separator:"\n"))
+                                .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
                                 Ink.line.frame(height:1).padding(.horizontal,13)
                             }
                         }.padding(.top,3)
@@ -191,13 +209,6 @@ private struct WorkloadRow: View {
     let compact: Bool
     let narrow: Bool
     private var color: Color { workloadColor(group.band) }
-    private var hold: String {
-        let reason = group.reason
-        if reason == "unreported" { return "Waiting" }
-        if reason == "cpu" { return "CPU limit" }
-        if reason.hasPrefix("solo job ") { return "Blocked by Solo" }
-        return reason
-    }
 
     private var subtitle: String {
         if finished { return "Finished" }
@@ -217,14 +228,16 @@ private struct WorkloadRow: View {
                         .foregroundStyle(finished ? Ink.good : Ink.muted)
                 }
             }.frame(width:narrow ? 156 : 185,alignment:.leading)
-            VStack(alignment:.leading,spacing:9) {
+            VStack(alignment:.leading,spacing:compact ? 4 : 6) {
                 HStack(spacing:5) {
-                    Text(group.taskSummary).fontWeight(.semibold).layoutPriority(1)
-                    if !finished, let timing = history.timing(for:group) {
-                        Text("• " + timing).foregroundStyle(Ink.muted)
-                    }
-                    if group.progress == nil && !hold.isEmpty && hold != "Waiting" {
-                        Text("• " + hold).foregroundStyle(Ink.warn)
+                    if let c = group.counts {
+                        Text(c.finished).fontWeight(.semibold)
+                        if let p = group.progress, p.failed > 0, p.total > 1 {
+                            Text("· \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
+                        }
+                        if !c.rest.isEmpty { Text("· " + c.rest).fontWeight(.semibold).layoutPriority(1) }
+                    } else {
+                        Text(group.taskSummary).fontWeight(.semibold).layoutPriority(1)
                     }
                     Spacer(minLength:0)
                     if let p = group.progress, p.completed > 0 {
@@ -232,18 +245,25 @@ private struct WorkloadRow: View {
                     }
                 }.font(.system(size:narrow ? 12 : 13)).minimumScaleFactor(0.8)
                 if let p = group.progress { progressBar(p) }
+                if !finished, let timing = history.timing(for:group) {
+                    Text(timing).foregroundStyle(group.live == 0 && group.queued > 0 ? Ink.warn : Ink.muted)
+                        .font(.system(size:narrow ? 11 : 12)).minimumScaleFactor(0.8)
+                }
             }
             if !finished {
                 VStack(alignment:.trailing,spacing:5) {
                     Text(decimal(group.cpus) + " CPUs").fontWeight(.semibold)
+                    // The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks.
+                    if group.live > 0, let cpus = group.cpus {
+                        Text(decimal(cpus/Double(group.live),places:2) + " each").foregroundStyle(Ink.muted)
+                    }
                     if let p = group.progress {
-                        if p.failed > 0 { Text("\(p.failed) failed").foregroundStyle(Ink.bad) }
-                        else if p.withdrawn > 0 { Text("\(p.withdrawn) withdrawn").foregroundStyle(Ink.warn) }
-                        else if group.live == 0 && !hold.isEmpty { Text(hold).foregroundStyle(Ink.warn) }
+                        if p.failed > 0 { Text("\(p.failed.formatted()) failed").foregroundStyle(Ink.bad) }
+                        else if p.withdrawn > 0 { Text("\(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn) }
                     }
                 }.frame(width:110,alignment:.trailing)
             } else {
-                Label("Complete",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:110,alignment:.trailing)
+                Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:110,alignment:.trailing)
             }
             Image(systemName:"chevron.right").foregroundStyle(Ink.muted).font(.caption)
         }.lineLimit(1)
@@ -262,11 +282,11 @@ private struct WorkloadRow: View {
                 .background(Color("RSEdge").opacity(0.5))
                 .clipShape(Capsule())
         }
-        .frame(height:8)
-        .help("Completed tasks fill the bar. Failures appear in red. Running and waiting tasks leave it empty.")
+        .frame(height:compact ? 6 : 8)
+        .help("Finished tasks fill the bar. Failed tasks show in red. Running and waiting tasks leave it empty.")
         .accessibilityElement(children:.ignore)
-        .accessibilityLabel("Task completion")
-        .accessibilityValue("\(p.completed) of \(p.total) completed, \(p.failed) failed")
+        .accessibilityLabel("Tasks finished")
+        .accessibilityValue("\(p.done) of \(p.total) finished, \(p.failed) failed")
     }
 }
 
@@ -299,13 +319,13 @@ struct Machine: View {
                         io(false)
                         io(true)
                         HStack {
-                            title("Memory pressure","memorychip")
+                            title("Memory","memorychip")
                             Spacer()
-                            let guardOn = r.system.memory_guard == true
-                            let color = guardOn ? Ink.bad : (r.system.memory_state == "normal" ? Ink.good : Ink.muted)
-                            Dot(color)
-                            Text(guardOn ? "Guard active" : r.system.memory_state.capitalized).fontWeight(.semibold).foregroundStyle(color)
+                            let memory = memoryState
+                            Dot(memory.color)
+                            Text(memory.text).fontWeight(.semibold).foregroundStyle(memory.color)
                         }.frame(height:58)
+                        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
                         Spacer(minLength:14)
                     }
                 }.padding(.horizontal,23).padding(.bottom,21).frame(minHeight:proxy.size.height,alignment:.topLeading)
@@ -328,26 +348,26 @@ struct Machine: View {
                     .frame(width:41,height:41).background(Color("RSP3").opacity(0.13),in:RoundedRectangle(cornerRadius:11))
                 VStack(alignment:.leading,spacing:6) {
                     Text(m.endpoint.name).font(.system(size:19,weight:.semibold))
-                    Text("Pool PID \(String(r.pool.pid))").foregroundStyle(Ink.muted)
+                    Text("Solo job #\(String(s.id))").foregroundStyle(Ink.muted)
                 }
             }.frame(height:48).padding(.vertical,23)
             HStack(alignment:.top,spacing:11) {
                 Image(systemName:"lock").foregroundStyle(Ink.bad)
                 VStack(alignment:.leading,spacing:6) {
                     Text(r.pool.queued > 0 ? "Other jobs are waiting" : "Exclusive access").foregroundStyle(Ink.bad).bold()
-                    Text("The owner has the pool until its last attempt ends. Other apps can still use the CPU.").lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+                    Text("Only this job starts tasks until its last task ends. Other programs can still use the CPU.").lineSpacing(3).fixedSize(horizontal:false,vertical:true)
                 }
             }.padding(15).frame(maxWidth:.infinity,minHeight:105,alignment:.leading).background(Color("RSBadbg"),in:RoundedRectangle(cornerRadius:12))
             rule.padding(.vertical,15)
-            Pair("Owner","#\(s.id)").frame(height:30)
+            Pair("Solo job","#\(s.id)").frame(height:30)
             Pair("Label",s.label).frame(height:30)
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:30)
             } else { Pair("Exclusive time","Unknown").frame(height:30) }
-            Pair("CPUs available",available(r.pool.balance)).frame(height:30)
+            Pair("Available",balance(r.pool.spare)).frame(height:30)
             rule.padding(.top,15).padding(.bottom,23)
             Text("What happens next?").font(.system(size:14,weight:.semibold)).padding(.bottom,12)
-            Text("Shared work resumes automatically. Eligible jobs get a turn before the next solo run. Other limits still apply.")
+            Text("Other jobs resume when it ends. Jobs that waited get a turn before the next solo run. Other limits still apply.")
                 .lineSpacing(4).foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:26)
         }
@@ -357,13 +377,13 @@ struct Machine: View {
         HStack(spacing:8) {
             title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
             Spacer(minLength:8)
-            let spare = r.pool.balance
+            let spare = r.pool.spare
             let cpus = r.system.host?.cpus ?? r.pool.budget
             Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) available")
                 .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
                 .foregroundStyle(spare >= 1 ? Ink.good : spare >= 0 ? Ink.warn : Ink.bad)
                 .accessibilityLabel("\(balance(spare)) CPUs available")
-                .help("Spare CPU: the \(r.pool.budget) CPU budget minus what running tasks use now. A new task starts when at least 1 is available. Below zero, queued work waits; running work is never slowed.")
+                .help(availableHelp)
         }
         .frame(height:24).padding(.top,24)
         VStack(alignment:.leading,spacing:0) {
@@ -413,9 +433,10 @@ struct Machine: View {
                 // Size the columns from capacity, so live readings never redistribute the gaps.
                 let capacity = decimal(Double(h.cpus))
                 HStack(spacing:0) {
-                    key(0,"Ripsaw",ripsaw.map { (exact ? "" : "~") + decimal($0) } ?? "—",
+                    // The plain number: with Other and Idle it sums to the CPUs.
+                    key(0,"Ripsaw",ripsaw.map { decimal($0) } ?? "—",
                         valueTemplate:capacity)
-                        .help(exact ? "CPU used by Ripsaw's tasks" : ripsaw == nil ? "Ripsaw's tasks are not measured yet" : "CPU used by Ripsaw's tasks, from the last full reading: a new task is not measured yet")
+                        .help(exact ? "CPU used by Ripsaw's tasks" : ripsaw == nil ? "Ripsaw's tasks are not measured yet" : "An estimate: CPU used by Ripsaw's tasks at the last full reading. A new task is not measured yet.")
                     Spacer()
                     key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),valueTemplate:capacity)
                         .help(ripsaw == nil ? "CPU in use on this host" : "CPU used by programs outside Ripsaw")
@@ -426,6 +447,20 @@ struct Machine: View {
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
         }.frame(height:136).offset(y:-5)
         rule
+    }
+
+    // Name the term that limits available: the budget, or what the host has idle.
+    private var availableHelp: String {
+        let p = r.pool
+        let budget = "the \(p.budget)-CPU budget minus Ripsaw's charge of \(decimal(p.charge))"
+        let tail = " A task starts at 1.0 or more. Below that, waiting tasks wait; running tasks are never slowed."
+        guard let spare = p.available else {
+            return "Available is " + budget + ", the higher of its last two readings. It ignores other programs, so it can exceed idle CPU." + tail
+        }
+        if let idle = p.host_idle, idle < p.balance - 0.05, abs(spare - idle) < 0.05 {
+            return "Limited by idle CPU: other programs use the rest. \(decimal(idle)) CPUs are idle; " + budget + " would allow \(decimal(p.balance))." + tail
+        }
+        return "Limited by the budget: " + budget + (p.host_idle.map { ". \(decimal($0)) CPUs are idle." } ?? ".") + tail
     }
 
     func key(_ i: Int?,_ label: String,_ value: String,
@@ -446,6 +481,36 @@ struct Machine: View {
         }.lineLimit(1).font(.system(size:12))
     }
 
+    // State in plain words, then its effect. The mode goes in the tooltip.
+    private var diskState: (text: String, color: Color) {
+        switch r.system.disk_state {
+        case "normal"?, "idle"?: return ("Normal",Ink.good)
+        case "pressure"?:
+            return r.system.disk_mode == "auto" ? ("Busy · new disk work waits",Ink.warn) : ("Busy",Ink.warn)
+        case "warming"?: return ("Measuring…",Ink.muted)
+        default: return ("Not measured",Ink.muted)
+        }
+    }
+
+    private var memoryState: (text: String, color: Color) {
+        if r.system.memory_guard == true { return ("Tight · new work waits",Ink.bad) }
+        switch r.system.memory_state {
+        case "normal": return ("Normal",Ink.good)
+        case "warning", "critical": return ("Tight",Ink.warn)
+        default: return ("Not measured",Ink.muted)
+        }
+    }
+
+    private var diskMode: String {
+        switch r.system.disk_mode {
+        case "observe": return "Watching only"
+        case "auto": return "Pacing on"
+        case "off": return "Off"
+        case let mode?: return mode.capitalized
+        case nil: return "Unavailable"
+        }
+    }
+
     @ViewBuilder func io(_ network: Bool) -> some View {
         let a = network ? r.system.rx_bytes_per_sec : r.system.read_bytes_per_sec
         let b = network ? r.system.tx_bytes_per_sec : r.system.write_bytes_per_sec
@@ -455,7 +520,11 @@ struct Machine: View {
                 Spacer()
                 if network {
                     Button(m.network ? "Hide" : "Show") { m.network.toggle() }.foregroundStyle(Ink.link).font(.system(size:12,weight:.semibold))
-                } else { Text(r.system.disk_mode?.capitalized ?? "Unavailable").foregroundStyle(Ink.muted) }
+                } else {
+                    let disk = diskState
+                    Text(disk.text).fontWeight(.semibold).foregroundStyle(disk.color).lineLimit(1).minimumScaleFactor(0.8)
+                        .help("Disk mode: " + diskMode + (r.system.disk_state.map { " · reading: " + $0 } ?? ""))
+                }
             }.frame(height:24).padding(.top,17)
             if network && !m.network {
                 Text("Network activity is hidden. It has no effect on scheduling.").foregroundStyle(Ink.muted).padding(.top,19)
@@ -474,8 +543,8 @@ struct Machine: View {
                 }.frame(height:22).padding(.top,8)
             } else if !network {
                 VStack(spacing:10) {
-                    Pair("Disk pressure",r.system.disk_state?.capitalized ?? "—")
-                    Pair("Waiting for disk",r.system.disk_waiting.map(String.init) ?? "—")
+                    Pair("Disk",diskState.text)
+                    Pair("Tasks waiting for disk",r.system.disk_waiting.map { $0.formatted() } ?? "—")
                 }.padding(.top,16)
             } else {
                 Text("This host doesn’t report network rates.").foregroundStyle(Ink.muted).padding(.top,19)
@@ -484,12 +553,12 @@ struct Machine: View {
         }.frame(height:155)
             .help(m.endpoint.remote && !m.session.supportsRates
                   ? "This version of the remote observer reports disk pressure and waits only."
-                  : "Rates cover the whole machine, including programs outside the pool.")
+                  : "Rates cover the whole machine, including programs outside Ripsaw.")
         rule
     }
 }
 
-private func taskCount(_ count:Int,_ unit:String) -> String {
+func taskCount(_ count:Int,_ unit:String) -> String {
     count.formatted() + " " + unit + (count == 1 ? "" : "s")
 }
 
@@ -553,7 +622,7 @@ private struct TimeScaleControl: View {
                 }
                 VStack(spacing:4) {
                     TimeScaleSlider(setting:setting)
-                    HStack { Text("More history"); Spacer(); Text("More live detail") }
+                    HStack { Text("More history"); Spacer(); Text("More recent detail") }
                         .font(.caption).foregroundStyle(Ink.muted)
                 }
                 Divider()

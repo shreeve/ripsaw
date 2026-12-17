@@ -64,7 +64,7 @@ struct TargetPicker: View {
                         TextField("SSH alias",text:$alias).textFieldStyle(.roundedBorder).focused($typing).onSubmit { add() }
                         Button("Add") { add() }.disabled(!TargetFile.validAlias(alias))
                     }
-                    Text("Active Linux hosts use two read-only SSH streams for the pool and per-CPU counters.").font(.caption).foregroundStyle(Ink.muted)
+                    Text("Active Linux hosts use two read-only SSH streams: one for Ripsaw and one for per-CPU counters.").font(.caption).foregroundStyle(Ink.muted)
                 }
                 Divider()
                 Button("Connection Settings…") { open = false; m.sheet = .settings }.buttonStyle(.link)
