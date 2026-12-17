@@ -202,6 +202,7 @@ private struct WorkloadRow: View {
     private var subtitle: String {
         if finished { return "Finished" }
         if group.progress == nil { return taskCount(group.jobs,"job") }
+        if group.live > 0 && group.queued > 0 { return "\(group.live.formatted()) running · \(group.queued.formatted()) waiting" }
         return group.live > 0 ? "\(group.live.formatted()) running" : "\(group.queued.formatted()) waiting"
     }
 
@@ -382,8 +383,15 @@ struct Machine: View {
                 .font(.system(size:42,weight:.bold)).foregroundStyle(Ink.main)
                 .lineLimit(1).minimumScaleFactor(0.75).frame(height:56)
                 .help("Total logical CPUs and the percentage in use on this host")
-                // Host and pool rates need a common sampling interval for subtraction.
-                let split = r.system.alignedCPU == true && r.used != nil
+                // The three parts always add up to the host's CPUs. A task too new
+                // to measure keeps Ripsaw's last full reading, marked with "~".
+                let recent = m.session.history.values.last { $0.used != nil && r.date.timeIntervalSince($0.date) < 15 }
+                let pool = r.used ?? recent?.used
+                let exact = r.used != nil && r.system.alignedCPU == true
+                let cpus = Double(h.cpus)
+                let idle = (min(cpus,max(0,h.idle)) * 10).rounded() / 10
+                let ripsaw = pool.map { (min(cpus - idle,max(0,$0)) * 10).rounded() / 10 }
+                let other = max(0,cpus - idle - (ripsaw ?? 0))
                 // Retarget only the fills on each live tick. The figures stay exact,
                 // and a new host or stream starts at its own measured load.
                 let continuous = !m.session.stale && !m.session.history.breaks.contains(r.id)
@@ -393,7 +401,7 @@ struct Machine: View {
                         Color("RSEdge")
                         Color("RSP1").frame(width:geo.size.width*min(1,max(0,usage)))
                             .animation(motion,value:usage)
-                        if split, let used = r.used {
+                        if let used = ripsaw {
                             Color("RSP0").frame(width:geo.size.width*min(1,max(0,used/Double(h.cpus))))
                                 .overlay(alignment:.trailing) { Ink.panel.frame(width:2) }
                                 .animation(motion,value:used)
@@ -405,13 +413,15 @@ struct Machine: View {
                 // Size the columns from capacity, so live readings never redistribute the gaps.
                 let capacity = decimal(Double(h.cpus))
                 HStack(spacing:0) {
-                    key(0,"Pool",decimal(r.used),valueTemplate:capacity)
-                        .help(r.used == nil ? "Pool CPU incomplete. Only measured workloads are drawn." : "Measured pool CPU")
+                    key(0,"Ripsaw",ripsaw.map { (exact ? "" : "~") + decimal($0) } ?? "—",
+                        labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                        .help(exact ? "CPU used by Ripsaw's tasks" : ripsaw == nil ? "Ripsaw's tasks are not measured yet" : "CPU used by Ripsaw's tasks, from the last full reading: a new task is not measured yet")
                     Spacer()
-                    key(1,split ? "Other":"Host",decimal(split ? h.busy-(r.used ?? 0) : h.busy),
-                        labelTemplate:"Other",valueTemplate:capacity)
+                    key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                        .help(ripsaw == nil ? "CPU in use on this host" : "CPU used by programs outside Ripsaw")
                     Spacer()
-                    key(nil,"Idle",decimal(h.idle),valueTemplate:capacity)
+                    key(nil,"Idle",decimal(idle),labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                        .help("Unused CPU. Ripsaw + Other + Idle = \(h.cpus) CPUs")
                 }.frame(height:18).padding(.top,10)
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
         }.frame(height:136).offset(y:-5)
