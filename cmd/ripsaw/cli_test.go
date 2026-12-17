@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,6 +68,9 @@ func private(t *testing.T) string {
 func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	t.Helper()
 	private(t)
+	// A pool cannot claim more CPUs than the host has; CI runners have 3 or 4.
+	// Tests that need more concurrency use tasks that wait rather than spin.
+	n = min(n, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	// Admission must not depend on what else the test host is running.
 	args := []string{"serve", "--sample", "50ms", "--host-idle=false", "--cpus", strconv.Itoa(n)}
 	cmd := command(append(args, flags...)...)

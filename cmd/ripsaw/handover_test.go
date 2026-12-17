@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,7 +104,7 @@ func TestHandoverUnderLoad(t *testing.T) {
 	if v.PID != srv.Process.Pid || waiting < 50 || *v.Starts < *busy.Starts || v.UpdateError != "" {
 		t.Fatalf("switch did not happen under load: waiting=%d %+v", waiting, v)
 	}
-	if v.Limit != 6 || v.Budget != 4 || len(v.Tasks) > 6 {
+	if v.Limit != 6 || v.Budget != min(4, runtime.NumCPU(), runtime.GOMAXPROCS(0)) || len(v.Tasks) > 6 {
 		t.Fatalf("settings or live limit lost: %+v", v)
 	}
 	// Failures, exit codes and deadlines of tasks that started in the
@@ -170,7 +171,7 @@ func TestHandoverUnderLoad(t *testing.T) {
 	if err != nil || int64(len(lines)) != submitted.Load() || submitted.Load() < 10 {
 		t.Fatalf("stream: %d submitted, %d ran, %v", submitted.Load(), len(lines), err)
 	}
-	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && len(v.Tasks) == 0 && v.Balance == 4 })
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && len(v.Tasks) == 0 && v.Balance == float64(v.Budget) })
 }
 
 // A failed health check or exec leaves the old image serving the same
