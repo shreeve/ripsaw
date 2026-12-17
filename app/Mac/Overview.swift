@@ -29,10 +29,11 @@ struct Overview: View {
         if let done = r.pool.done_total {
             let failed = r.pool.failed_total ?? 0
             return ("Since Ripsaw started: " + taskCount(done,"task") + " finished", failed,
-                    "Tasks that ended on this host since Ripsaw started")
+                    "Tasks on this host since its Ripsaw started: \(done.formatted()) finished, \(failed.formatted()) failed for good. Counted by Ripsaw, not by this app.")
         }
+        // An older pool keeps no totals: say whose count this is and from when.
         let s = m.session
-        let since = s.since.map { "Since " + $0.formatted(date:.omitted,time:.shortened) } ?? "So far"
+        let since = s.since.map { "Since this app connected (" + $0.formatted(date:.omitted,time:.shortened) + ")" } ?? "Since this app connected"
         return (since + ": " + taskCount(s.tasksFinished,"task") + " finished", s.tasksFailed,
                 "Tasks in jobs this app saw end since it connected: \(s.tasksFinished.formatted()) finished, \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"job"))")
     }
