@@ -95,6 +95,7 @@ type handoverState struct {
 	Tasks       []savedTask      `json:"tasks"` // in the order of Pool.Tasks
 	Groups      *cgroup.Saved    `json:"groups,omitempty"`
 	UpdateError string           `json:"update_error,omitempty"`
+	Stop        bool             `json:"stop,omitempty"` // a stop signal arrived during the handover
 	clients     map[int]*client  // the old image's clients by job, to settle their connections
 	byFD        map[int]*os.File // the old image's files, for a rollback in place
 }
@@ -229,7 +230,7 @@ var execHandover = syscall.Exec
 
 // handover checks the state with the new executable and replaces the
 // image. It returns only if the new image never started.
-func (s *server) handover(st *handoverState, files []*os.File) error {
+func (s *server) handover(st *handoverState, files []*os.File, signals <-chan os.Signal) error {
 	digest, err := binaryHash(s.executable)
 	if err != nil {
 		return err
@@ -248,6 +249,21 @@ func (s *server) handover(st *handoverState, files []*os.File) error {
 	}
 	if err = checkWith(s.executable, f); err != nil {
 		return fmt.Errorf("the new pool failed its handover check: %w", err)
+	}
+	select {
+	case <-signals:
+		// Stop in the new image, after its clients learn why.
+		st.Stop = true
+		if err = f.Truncate(0); err == nil {
+			_, err = f.Seek(0, io.SeekStart)
+		}
+		if err == nil {
+			err = json.NewEncoder(f).Encode(st)
+		}
+		if err != nil {
+			return err
+		}
+	default:
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -366,6 +382,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		return errors.New("saved tasks do not match the queue")
 	}
 	s.starts, s.done, s.failed, s.updateError = st.Starts, st.Done, st.Failed, st.UpdateError
+	s.stopRequested = st.Stop
 	for _, v := range st.Jobs {
 		j := jobs[v.ID]
 		if j == nil {

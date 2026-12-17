@@ -43,6 +43,7 @@ type server struct {
 	socket        *os.File       // listener copy kept for the next image
 	handlers      sync.WaitGroup // connection goroutines, including restored clients
 	updateError   string         // why the last handover was rolled back
+	stopRequested bool           // a stop signal arrived during the handover
 	watch         watchHub
 	pool          *pool.Pool
 	jobs          map[*pool.Job]*batch
@@ -261,6 +262,11 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 			return fmt.Errorf("restoring the handed over pool: %w", err)
 		}
 	}
+	// The loop stops listening for signals when it returns. A stop signal
+	// during a handover must still stop the pool, in whichever image serves.
+	held := make(chan os.Signal, 1)
+	signal.Notify(held, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(held)
 	s.handlers.Add(1)
 	go func() {
 		defer s.handlers.Done()
@@ -302,11 +308,16 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 		return errors.Join(err, s.groups.Close())
 	}
 	files = next.settle(files)
-	err = s.handover(next, files)
+	err = s.handover(next, files, held)
 	// The new image never started. Every descriptor and process is still
 	// ours. Serve the saved state with this image and report why.
 	fmt.Fprintln(os.Stderr, "ripsaw: keeping the previous pool after a failed update:", err)
 	next.UpdateError = err.Error()
+	select {
+	case <-held:
+		next.Stop = true
+	default:
+	}
 	return rollback(next, lock, s.cfg, readPressure, readDisk)
 }
 
@@ -322,7 +333,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 	// scan. A failed or empty process scan must not mask memory pressure.
 	s.observeMemory(readPressure())
 	counters := meter.ReadHost()
-	stopping := false
+	stopping := s.stopRequested
 	var failure error
 	// A closed channel is always ready. A nil one disables the case.
 	// After each launch give pending events a turn without forcing a wait.
