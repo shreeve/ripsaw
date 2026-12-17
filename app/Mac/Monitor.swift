@@ -436,6 +436,8 @@ private final class Feed {
                 r.system.write_bytes_per_sec = r.system.write_bytes_per_sec ?? rates.write_bytes_per_sec
                 r.system.rx_bytes_per_sec = r.system.rx_bytes_per_sec ?? rates.rx_bytes_per_sec
                 r.system.tx_bytes_per_sec = r.system.tx_bytes_per_sec ?? rates.tx_bytes_per_sec
+                r.system.disk_load = r.system.disk_load ?? rates.disk_load
+                r.system.write_iops = r.system.write_iops ?? rates.write_iops
             }
             if let current = next.current, current.stream == r.stream {
                 // Keep surviving rows in place while the engine reprioritizes
@@ -495,6 +497,8 @@ private final class Feed {
             s.reading.system.write_bytes_per_sec = rates.write_bytes_per_sec
             s.reading.system.rx_bytes_per_sec = rates.rx_bytes_per_sec
             s.reading.system.tx_bytes_per_sec = rates.tx_bytes_per_sec
+            s.reading.system.disk_load = rates.disk_load
+            s.reading.system.write_iops = rates.write_iops
             session.passive(s)
             ready?()
         } catch MonitorError.noPool {
@@ -579,6 +583,7 @@ private final class Feed {
     private func sampleIO(_ id: Int) {
         sampler = Task {
             var previous: (RSBytes,Double)?
+            var load = LoadAverage()
             while !Task.isCancelled && id == epoch {
                 let b = await Task.detached(priority:.utility) { readHostBytes() }.value
                 guard !Task.isCancelled, id == epoch else { return }
@@ -593,6 +598,10 @@ private final class Feed {
                     rates.write_bytes_per_sec = rate(b.written,old.written,disk)
                     rates.rx_bytes_per_sec = rate(b.received,old.received,net)
                     rates.tx_bytes_per_sec = rate(b.sent,old.sent,net)
+                    // Service time per second of wall time is the average number in flight.
+                    let timed = disk && b.timed != 0 && old.timed != 0
+                    rates.disk_load = load.add(rate(b.disk_ns,old.disk_ns,timed).map { $0/1e9 },seconds:t-last)
+                    rates.write_iops = rate(b.writes,old.writes,timed)
                 }
                 previous = (b,t)
                 try? await Task.sleep(for:.seconds(1))

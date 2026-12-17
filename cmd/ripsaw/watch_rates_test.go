@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"testing"
 	"testing/fstest"
@@ -103,5 +104,63 @@ func TestWatchRateLifetime(t *testing.T) {
 		default:
 			t.Fatal("sampler not stopped")
 		}
+	}
+}
+
+func TestWatchDiskLoad(t *testing.T) {
+	stat := func(writes, queue, flushes int) []byte {
+		return []byte(fmt.Sprintf("1 0 8 1 %d 0 16 9 0 5 %d 0 0 0 0 %d 4\n", writes, queue, flushes))
+	}
+	sys := fstest.MapFS{
+		"block/nvme0n1/device/id": {},
+		"block/nvme0n1/stat":      {Data: stat(100, 5000, 10)},
+		"block/sda/device/id":     {},
+		"block/sda/stat":          {Data: stat(0, 0, 0)},
+	}
+	before := readCounters(sys)
+	sys["block/nvme0n1/stat"].Data = stat(950, 7000, 70)
+	sys["block/sda/stat"].Data = stat(50, 600, 0)
+	after := readCounters(sys)
+	after.at = before.at.Add(time.Second)
+	r := after.since(before)
+	if r == nil || r.queue == nil || *r.queue != 2.6 || *r.Writes != 900 || *r.Flushes != 60 {
+		t.Fatalf("%+v", r)
+	}
+
+	// Kernels before 5.5 report no flushes: keep the load, drop the flush rate.
+	sys["block/sda/stat"].Data = []byte("1 0 8 1 60 0 16 9 0 5 700\n")
+	older := readCounters(sys)
+	older.at = after.at.Add(time.Second)
+	if r := older.since(after); r == nil || r.queue == nil || r.Flushes != nil {
+		t.Fatalf("%+v", r)
+	}
+
+	var l loadAverage
+	q := 4.0
+	if v := l.add(&q, time.Second); *v != [3]float64{4, 4, 4} {
+		t.Fatal(v)
+	}
+	q = 0
+	v := l.add(&q, time.Second)
+	if !(v[0] < v[1] && v[1] < v[2] && v[2] < 4) || v[0] != 3.62 {
+		t.Fatal(v)
+	}
+	if l.add(nil, time.Second) != nil || l.seeded {
+		t.Fatal("a missing sample must reset the averages")
+	}
+}
+
+func TestWatchDiskStall(t *testing.T) {
+	proc := fstest.MapFS{"pressure/io": {Data: []byte(
+		"some avg10=80.10 avg60=70.00 avg300=50.25 total=123\nfull avg10=46.00 avg60=38.50 avg300=30.00 total=99\n")}}
+	if v := ioStall(proc); v == nil || *v != [3]float64{46, 38.5, 30} {
+		t.Fatal(v)
+	}
+	proc["pressure/io"].Data = []byte("some avg10=1.00 avg60=1.00 avg300=1.00 total=1\n")
+	if ioStall(proc) != nil {
+		t.Fatal("no full line")
+	}
+	if ioStall(fstest.MapFS{}) != nil {
+		t.Fatal("no pressure file")
 	}
 }

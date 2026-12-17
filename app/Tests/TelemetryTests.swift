@@ -156,6 +156,40 @@ extension TelemetryTests {
         XCTAssertThrowsError(try frame(#"{"net_tx_bps":-1}"#))
     }
 
+    func testDiskLoadStallAndOperationsDecode() throws {
+        func frame(_ rates: String) throws -> Reading {
+            let json = overview.replacingOccurrences(of:"\"disk\":null",with:"\"rates\":" + rates)
+            return try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).overview()
+        }
+        let r = try frame(#"{"disk_read_bps":1,"disk_write_bps":2,"disk_load":[2.6,2.4,2.1],"disk_stall_pct":[46,38.5,30],"disk_write_iops":850,"disk_flush_iops":60}"#)
+        XCTAssertEqual(r.system.disk_load,[2.6,2.4,2.1])
+        XCTAssertEqual(r.system.disk_stall,[46,38.5,30])
+        XCTAssertEqual(r.system.write_iops,850)
+        XCTAssertEqual(r.system.flush_iops,60)
+        // Wrong lengths and out-of-range values drop only that measurement.
+        let bad = try frame(#"{"disk_read_bps":1,"disk_load":[1,2],"disk_stall_pct":[101,1,1]}"#)
+        XCTAssertNil(bad.system.disk_load)
+        XCTAssertNil(bad.system.disk_stall)
+        XCTAssertEqual(bad.system.read_bytes_per_sec,1)
+        var m = r.system
+        m.clearRates()
+        XCTAssertNil(m.disk_load)
+        XCTAssertNil(m.disk_stall)
+        XCTAssertNil(m.write_iops)
+        XCTAssertNil(m.flush_iops)
+    }
+
+    func testLoadAverageSeedsThenDecays() {
+        var l = LoadAverage()
+        XCTAssertEqual(l.add(4,seconds:1),[4,4,4])
+        let v = try! XCTUnwrap(l.add(0,seconds:1))
+        XCTAssertEqual(v[0],4*exp(-0.1),accuracy:1e-9)
+        XCTAssertTrue(v[0] < v[1] && v[1] < v[2] && v[2] < 4)
+        XCTAssertNil(l.add(nil,seconds:1))
+        XCTAssertEqual(l.add(1,seconds:1),[1,1,1],"a missing sample restarts the averages")
+        XCTAssertNil(l.add(.nan,seconds:1))
+    }
+
     func testThroughputTracksAttemptsAndTerminalJobsSeparately() throws {
         var s = Session()
         s.accept(.hello("p","host",250),uptime:0)

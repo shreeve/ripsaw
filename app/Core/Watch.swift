@@ -58,6 +58,8 @@ struct WatchFrame: Decodable {
     let memory_pressure: Bool?
     struct Rates: Decodable {
         let disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps: UInt64?
+        let disk_write_iops, disk_flush_iops: UInt64?
+        let disk_load, disk_stall_pct: [Double]?
         let window_ms: Int?
     }
     let rates: Rates?
@@ -93,11 +95,21 @@ struct WatchFrame: Decodable {
                         read_bytes_per_sec: rates?.disk_read_bps.map { Double($0) },
                         write_bytes_per_sec: rates?.disk_write_bps.map { Double($0) },
                         rx_bytes_per_sec: rates?.net_rx_bps.map { Double($0) },
-                        tx_bytes_per_sec: rates?.net_tx_bps.map { Double($0) })
+                        tx_bytes_per_sec: rates?.net_tx_bps.map { Double($0) },
+                        disk_load: triple(rates?.disk_load,max:.infinity),
+                        disk_stall: triple(rates?.disk_stall_pct,max:100),
+                        write_iops: rates?.disk_write_iops.map { Double($0) },
+                        flush_iops: rates?.disk_flush_iops.map { Double($0) })
         let sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: m)
         try sample.validate()
         return sample
     }
+}
+
+/// Three finite averages in range, or nothing.
+private func triple(_ v: [Double]?, max: Double) -> [Double]? {
+    guard let v, v.count == 3, v.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= max }) else { return nil }
+    return v
 }
 
 enum Update {

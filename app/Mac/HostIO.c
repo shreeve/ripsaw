@@ -18,6 +18,7 @@ static int counter(CFDictionaryRef stats, CFStringRef key, uint64_t *out) {
 
 RSBytes readHostBytes(void) {
     RSBytes b = {0};
+    b.timed = 1;
     io_iterator_t it = 0;
     if (IOServiceGetMatchingServices(0, IOServiceMatching(kIOBlockStorageDriverClass), &it) == KERN_SUCCESS) {
         io_object_t entry;
@@ -29,6 +30,12 @@ RSBytes readHostBytes(void) {
                 counter(stats, CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey), &r) &&
                 counter(stats, CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey), &w)) {
                 b.read += r; b.written += w; b.disks += id + 1;
+                uint64_t rt, wt, wn;
+                if (counter(stats, CFSTR(kIOBlockStorageDriverStatisticsTotalReadTimeKey), &rt) &&
+                    counter(stats, CFSTR(kIOBlockStorageDriverStatisticsTotalWriteTimeKey), &wt) &&
+                    counter(stats, CFSTR(kIOBlockStorageDriverStatisticsWritesKey), &wn)) {
+                    b.disk_ns += rt + wt; b.writes += wn;
+                } else b.timed = 0;
             }
             if (stats) CFRelease(stats);
             IOObjectRelease(entry);

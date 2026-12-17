@@ -358,9 +358,17 @@ struct Metrics: Codable {
     var disk_mode, disk_state: String?
     var disk_waiting, io_sample_ms: Int?
     var read_bytes_per_sec, write_bytes_per_sec, rx_bytes_per_sec, tx_bytes_per_sec: Double?
+    /// Average disk requests in flight and percent of time stalled on the disk,
+    /// each over 10 seconds, 1 minute and 5 minutes. Stall is Linux only.
+    var disk_load, disk_stall: [Double]?
+    var write_iops, flush_iops: Double?
 
     mutating func clearRates() {
         io_sample_ms = nil
+        disk_load = nil
+        disk_stall = nil
+        write_iops = nil
+        flush_iops = nil
         read_bytes_per_sec = nil
         write_bytes_per_sec = nil
         rx_bytes_per_sec = nil
@@ -736,4 +744,22 @@ func jobLine(_ job: Group, now stamp: Int, cpus: Double?, hold: String?) -> Stri
     if job.live > 0, let cpus { parts.append(String(format:"%.1f CPUs",cpus)) }
     if job.queued > 0, let hold { parts.append(hold) }
     return parts.joined(separator:" · ")
+}
+
+/// Exponentially damped averages over 10 s, 1 min and 5 min, as the kernel
+/// computes the CPU load average. The first sample seeds all three.
+struct LoadAverage {
+    static let spans: [Double] = [10,60,300]
+    private(set) var values: [Double]?
+
+    mutating func add(_ value: Double?, seconds: Double) -> [Double]? {
+        guard let value, value.isFinite, value >= 0, seconds > 0 else { values = nil; return nil }
+        values = values.map { old in
+            zip(old,Self.spans).map { avg,span in
+                let keep = exp(-seconds/span)
+                return avg*keep + value*(1-keep)
+            }
+        } ?? Array(repeating:value,count:3)
+        return values
+    }
 }

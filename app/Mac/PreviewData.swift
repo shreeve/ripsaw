@@ -216,6 +216,10 @@ extension Monitor {
             system.write_bytes_per_sec = (80+22*sin(t/3))*1e6
             system.rx_bytes_per_sec = (35+9*cos(t/6)+4*sin(t/3))*1e6
             system.tx_bytes_per_sec = (6+2*sin(t/4))*1e6
+            system.disk_load = [2.6+0.3*sin(t/5),2.4,2.1]
+            system.disk_stall = [46+6*sin(t/4),38,30]
+            system.write_iops = 850+60*sin(t/3)
+            system.flush_iops = 60+5*cos(t/3)
             session.accept(.reading(Reading(stream:"example",seq:i-first+2,stamp:stamp,pool:pool,groups:groups,system:system)),uptime:now-Double(age)/4)
         }
         for i in first...240 { append(i,to:&replay) }

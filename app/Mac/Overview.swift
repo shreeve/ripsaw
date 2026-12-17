@@ -574,6 +574,55 @@ struct Machine: View {
 
     private var diskMode: String { diskModeName(r.system.disk_mode) }
 
+    private var loadValues: [Double]? { r.system.disk_load.flatMap { $0.count == 3 ? $0 : nil } }
+    private var stallValues: [Double]? { r.system.disk_stall.flatMap { $0.count == 3 ? $0 : nil } }
+
+    private var diskOperations: String? {
+        guard let w = r.system.write_iops else { return nil }
+        var text = "\(Int(w.rounded()).formatted()) writes/s"
+        if let f = r.system.flush_iops { text += " · \(Int(f.rounded()).formatted()) flushes/s" }
+        return text
+    }
+
+    private var diskExtraHeight: CGFloat {
+        (loadValues == nil ? 0 : 44) + (stallValues == nil ? 0 : 30) + (diskOperations == nil ? 0 : 16)
+    }
+
+    // Like `uptime`: the latest 10 seconds large, then 1 and 5 minutes.
+    @ViewBuilder private var diskLoad: some View {
+        if let load = loadValues {
+            VStack(spacing:3) {
+                averageRow(nil,["now","1 min","5 min"].map { Text($0).font(.system(size:10)).foregroundStyle(Ink.muted) })
+                averageRow("Load",load.indices.map { i in
+                    averageText(load[i].formatted(.number.precision(.fractionLength(1))),large:i == 0,color:Ink.main)
+                }).help("Average disk requests in flight, like CPU load: over the last 10 seconds, 1 minute and 5 minutes.")
+                if let stall = stallValues {
+                    // The disk guard reacts at 10%, so warn from there.
+                    averageRow("Stalled",stall.indices.map { i in
+                        averageText("\(Int(stall[i].rounded()))%",large:i == 0,color:stall[i] >= 10 ? Ink.warn : Ink.main)
+                    }).help("Share of time every active task waited on the disk (Linux pressure stall): over the last 10 seconds, 1 minute and 5 minutes.")
+                    averageRow(nil,stall.map { v in
+                        Capsule().fill(Ink.line).frame(width:52,height:4)
+                            .overlay(alignment:.leading) {
+                                Capsule().fill(v >= 10 ? Ink.warn : Ink.good).frame(width:52*min(1,v/100))
+                            }
+                    })
+                }
+            }.padding(.top,6)
+        }
+    }
+
+    private func averageText(_ text: String,large: Bool,color: Color) -> Text {
+        Text(text).font(.system(size:large ? 20 : 13,weight:large ? .semibold : .regular)).monospacedDigit().foregroundStyle(color)
+    }
+
+    private func averageRow<V: View>(_ name: String?,_ cells: [V]) -> some View {
+        HStack(alignment:.firstTextBaseline,spacing:0) {
+            Text(name ?? "").font(.system(size:12)).foregroundStyle(Ink.muted).frame(width:58,alignment:.leading)
+            ForEach(cells.indices,id:\.self) { i in cells[i].frame(maxWidth:.infinity,alignment:.trailing) }
+        }
+    }
+
     @ViewBuilder func io(_ network: Bool) -> some View {
         let a = network ? r.system.rx_bytes_per_sec : r.system.read_bytes_per_sec
         let b = network ? r.system.tx_bytes_per_sec : r.system.write_bytes_per_sec
@@ -592,19 +641,30 @@ struct Machine: View {
             if network && !m.network {
                 Text("Network activity is hidden. It has no effect on scheduling.").foregroundStyle(Ink.muted).padding(.top,19)
             } else if a != nil || b != nil || m.session.supportsRates || !m.endpoint.remote {
+                if !network { diskLoad }
+                // A white card with a hairline edge, like the CPU chart's ground,
+                // so the chart reads as something to hover over.
                 Plot(history:m.session.history,mode:network ? .network : .disk,host:m.endpoint.name,timeScale:m.timeScale).frame(height:57)
                     .overlay {
                         if a == nil && b == nil {
                             Text(m.session.stale ? "Last known activity" : "Waiting for measurements…")
                                 .font(.caption).foregroundStyle(Ink.muted).padding(4).background(Ink.panel)
                         }
-                    }.padding(.top,9)
+                    }
+                    .padding(.horizontal,6).padding(.vertical,5)
+                    .background(Ink.paper,in:RoundedRectangle(cornerRadius:6))
+                    .overlay(RoundedRectangle(cornerRadius:6).strokeBorder(Ink.line,lineWidth:1))
+                    .padding(.top,9)
                 HStack {
                     let h = m.session.history
                     key(network ? 2 : 0,network ? "In":"Read",bytes(a == nil ? nil : h.steady { network ? $0.system.rx_bytes_per_sec : $0.system.read_bytes_per_sec }))
                     Spacer()
                     key(network ? 3 : 1,network ? "Out":"Write",bytes(b == nil ? nil : h.steady { network ? $0.system.tx_bytes_per_sec : $0.system.write_bytes_per_sec }))
                 }.frame(height:22).padding(.top,8)
+                if !network, let ops = diskOperations {
+                    Text(ops).font(.system(size:11)).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,2)
+                        .help("Completed disk writes and cache flushes per second. Many small synced writes can keep a disk busy at low MB/s.")
+                }
             } else if !network {
                 VStack(spacing:10) {
                     Pair("Disk",diskState.text)
@@ -614,7 +674,7 @@ struct Machine: View {
                 Text("This host doesn’t report network rates.").foregroundStyle(Ink.muted).padding(.top,19)
             }
             Spacer(minLength:0)
-        }.frame(height:155)
+        }.frame(height:165 + (network ? 0 : diskExtraHeight))
             .help(m.endpoint.remote && !m.session.supportsRates
                   ? "This version of the remote observer reports disk pressure and waits only."
                   : "Rates cover the whole machine, including programs outside Ripsaw.")
