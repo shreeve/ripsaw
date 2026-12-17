@@ -243,16 +243,16 @@ struct Group: Codable, Identifiable {
                          progress:p,band:band,member:true,max_label:max_label)
         }
     }
-    // The owner's line above the bar: "324 finished · 1,566 waiting · 2,003 total".
-    // Running sits under the label and failed shows apart in red, so the
-    // parts still add up to the total. A single task reads as one word.
+    // The owner's line above the bar: "324 finished · 12 running · 1,566 waiting · 2,003 total".
+    // Failed shows apart in red and cancelled in amber, so the parts add up
+    // to the total. A single task reads as one word.
     var counts: (finished: String, rest: String)? {
         guard let p = progress else { return nil }
         if p.total == 1 { return (p.done == 1 ? "Finished" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting", "") }
         // Nothing finished and nothing waits: the zeros would say nothing.
         if p.completed == 0 && queued == 0 { return (live > 0 ? "Running" : p.withdrawn > 0 ? "Cancelled" : "Waiting", "") }
         // Never "0 waiting". A queue with nothing finished keeps "0 finished".
-        let rest = (queued > 0 ? ["\(queued.formatted()) waiting"] : []) + ["\(p.total.formatted()) total"]
+        let rest = (live > 0 ? ["\(live.formatted()) running"] : []) + (queued > 0 ? ["\(queued.formatted()) waiting"] : []) + ["\(p.total.formatted()) total"]
         return ("\(p.done.formatted()) finished", rest.joined(separator:" · "))
     }
     var taskSummary: String {

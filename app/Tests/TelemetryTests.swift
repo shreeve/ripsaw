@@ -419,7 +419,7 @@ extension TelemetryTests {
         let g = Group(label:"build",jobs:1,live:1,queued:1,progress:p)
         XCTAssertNil(p.startedCount(live:g.live))
         XCTAssertEqual(g.live,1)
-        XCTAssertEqual(g.taskSummary,"0 finished · 1 waiting · 2 total")
+        XCTAssertEqual(g.taskSummary,"0 finished · 1 running · 1 waiting · 2 total")
         XCTAssertEqual(p.fraction,0)
     }
 
@@ -457,7 +457,7 @@ extension TelemetryTests {
         g.live = 1
         g.queued = 4
         g.progress?.started = 1
-        XCTAssertEqual(g.taskSummary,"0 finished · 4 waiting · 5 total")
+        XCTAssertEqual(g.taskSummary,"0 finished · 1 running · 4 waiting · 5 total")
         XCTAssertEqual(g.progress?.fraction,0)
         g.live = 0
         g.queued = 5
@@ -465,11 +465,11 @@ extension TelemetryTests {
         g.live = 4
         g.queued = 0
         g.progress = InputProgress(total:5,done:1,failed:0,withdrawn:0,job_id:1,started:5)
-        XCTAssertEqual(g.taskSummary,"1 finished · 5 total")
+        XCTAssertEqual(g.taskSummary,"1 finished · 4 running · 5 total")
         XCTAssertEqual(g.progress?.percent,20)
         g.progress = InputProgress(total:5,done:1,failed:1,withdrawn:0,job_id:1,started:4)
         g.live = 3
-        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 5 total")
+        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 3 running · 5 total")
         XCTAssertEqual(g.progress?.percent,40)
     }
 
@@ -485,12 +485,12 @@ extension TelemetryTests {
     func testTaskSummaryAndFillExcludeRunningTasks() {
         var p = InputProgress(total:7,done:2,failed:0,withdrawn:0,job_id:1,started:5)
         var g = Group(label:"batch",jobs:1,live:3,queued:2,progress:p)
-        XCTAssertEqual(g.taskSummary,"2 finished · 2 waiting · 7 total")
+        XCTAssertEqual(g.taskSummary,"2 finished · 3 running · 2 waiting · 7 total")
         XCTAssertEqual(p.percent,29)
         XCTAssertEqual(p.fraction,2.0/7.0,accuracy:0.0001)
         g.live = 5
         g.queued = 0
-        XCTAssertEqual(g.taskSummary,"2 finished · 7 total")
+        XCTAssertEqual(g.taskSummary,"2 finished · 5 running · 7 total")
         XCTAssertEqual(g.progress?.percent,29)
         p = InputProgress(total:7,done:6,failed:1,withdrawn:0,job_id:1)
         XCTAssertEqual(p.percent,100)
@@ -924,7 +924,7 @@ extension TelemetryTests {
         XCTAssertEqual(r.pool.done_total,12)
         let rows = r.groups[0].members
         XCTAssertEqual(rows.map { $0.progress?.job_id },[587,590])
-        XCTAssertEqual(rows[0].taskSummary,"5 finished · 1 failed · 2 waiting · 10 total")
+        XCTAssertEqual(rows[0].taskSummary,"5 finished · 1 failed · 2 running · 2 waiting · 10 total")
         XCTAssertEqual(rows[1].waitText,"waiting for CPU")
         XCTAssertEqual(r.groups[0].progress?.omitted_jobs,1)
         XCTAssertNotEqual(rows[0].id,r.groups[0].id)
@@ -1121,8 +1121,8 @@ extension TelemetryTests {
         // emdb:gate: three one-task jobs, all running.
         XCTAssertEqual(g(3,0,0,live:3,queued:0).taskSummary,"Running")
         XCTAssertEqual(g(2000,0,0,live:0,queued:2000,jobs:1).taskSummary,"0 finished · 2,000 waiting · 2,000 total")
-        XCTAssertEqual(g(10,4,0,live:6,queued:0).taskSummary,"4 finished · 10 total")
-        XCTAssertEqual(g(10,0,2,live:8,queued:0).taskSummary,"0 finished · 2 failed · 10 total")
+        XCTAssertEqual(g(10,4,0,live:6,queued:0).taskSummary,"4 finished · 6 running · 10 total")
+        XCTAssertEqual(g(10,0,2,live:8,queued:0).taskSummary,"0 finished · 2 failed · 8 running · 10 total")
         XCTAssertFalse(g(10,4,0,live:6,queued:0).taskSummary.contains("0 waiting"))
     }
 

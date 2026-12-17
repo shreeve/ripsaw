@@ -264,10 +264,13 @@ private struct WorkloadRow: View {
 
     private var member: Bool { group.member == true }
 
+    // The counts beside it carry running and waiting, so this names the
+    // job, or how many jobs share the label.
     private var subtitle: String {
         if finished { return "Finished" }
-        if group.progress == nil { return taskCount(group.jobs,"job") }
-        return group.live > 0 ? "\(group.live.formatted()) running" : "\(group.queued.formatted()) waiting"
+        if member { return "" }
+        if group.jobs != 1 || group.progress?.job_id == nil { return taskCount(group.jobs,"job") }
+        return "Job " + String(group.progress?.job_id ?? 0)
     }
 
     var body: some View {
@@ -282,27 +285,29 @@ private struct WorkloadRow: View {
                     Text(member ? "Job " + String(group.progress?.job_id ?? 0) : group.label)
                         .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.tail)
                         .help(member ? "" : group.label)
-                    Text(subtitle)
-                        .foregroundStyle(finished ? Ink.good : Ink.muted)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .foregroundStyle(finished ? Ink.good : Ink.muted)
+                    }
                 }
             }.frame(width:labelWidth - (member ? 29 : 0),alignment:.leading).clipped()
             VStack(alignment:.leading,spacing:compact ? 4 : 6) {
-                HStack(spacing:5) {
+                HStack(spacing:0) {
                     if let c = group.counts {
                         Text(c.finished).fontWeight(.semibold).fixedSize().layoutPriority(2)
                         if let p = group.progress, p.failed > 0, p.total > 1 {
-                            Text("· \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
+                            Text(" · \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
                         }
                         if let p = group.progress, p.withdrawn > 0 {
-                            Text("· \(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn)
+                            Text(" · \(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn)
                         }
-                        if !c.rest.isEmpty { Text("· " + c.rest).fontWeight(.semibold).layoutPriority(1) }
+                        if !c.rest.isEmpty { Text(" · " + c.rest).fontWeight(.semibold).layoutPriority(1) }
                     } else {
                         Text(group.taskSummary).fontWeight(.semibold).layoutPriority(1)
                     }
                     Spacer(minLength:0)
                     if let p = group.progress, p.completed > 0 {
-                        Text("\(p.percent)%").fontWeight(.semibold)
+                        Text("\(p.percent)%").fontWeight(.semibold).padding(.leading,6)
                     }
                 }.font(.system(size:narrow ? 12 : 13)).minimumScaleFactor(0.8)
                 if let p = group.progress { progressBar(p) }
