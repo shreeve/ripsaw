@@ -425,7 +425,7 @@ struct Machine: View {
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:30)
             } else { Pair("Exclusive time","Unknown").frame(height:30) }
-            Pair("Available",balance(r.pool.spare)).frame(height:30)
+            Pair("Available",balance(shownAvailable(m.session.history,r))).frame(height:30)
             rule.padding(.top,15).padding(.bottom,23)
             Text("What happens next?").font(.system(size:14,weight:.semibold)).padding(.bottom,12)
             Text("Other jobs resume when it ends. Jobs that waited get a turn before the next solo run. Other limits still apply.")
@@ -438,7 +438,9 @@ struct Machine: View {
         HStack(spacing:8) {
             title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
             Spacer(minLength:8)
-            let spare = m.session.history.steady { $0.pool.spare } ?? r.pool.spare
+            // Never more than the Idle figure below: the budget may allow more,
+            // but other programs hold the rest. The tooltip gives both terms.
+            let spare = shownAvailable(m.session.history,r)
             let cpus = r.system.host?.cpus ?? r.pool.budget
             Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) available")
                 .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
@@ -511,20 +513,20 @@ struct Machine: View {
         rule
     }
 
-    // Name the term that limits available: the budget, or what the host has idle.
+    /// The Idle figure in the CPU bar, smoothed the same way.
+    private var hostIdle: Double? {
+        guard let h = r.system.host else { return nil }
+        return min(Double(h.cpus),max(0,m.session.history.steady { $0.system.host?.idle } ?? h.idle))
+    }
+
+    // Available is the smaller of two terms; name both, and which one holds.
     private var availableHelp: String {
         let p = r.pool
-        let budget = "the \(p.budget)-CPU budget minus Ripsaw's charge of \(decimal(p.charge))"
+        let budget = "The budget balance is \(decimal(p.balance)): the \(p.budget)-CPU budget minus Ripsaw's charge of \(decimal(p.charge))."
         let tail = " A task starts at 1.0 or more. Below that, waiting tasks wait; running tasks are never slowed."
-        guard let spare = p.available else {
-            return "Available is " + budget + ", the higher of its last two readings. It ignores other programs, so it can exceed idle CPU." + tail
-        }
-        // The server names the term that holds starts; otherwise the smaller one.
-        let byIdle = p.cpu_limit.map { $0 == "host idle" } ?? (p.host_idle.map { $0 < p.balance - 0.05 && abs(spare - $0) < 0.05 } ?? false)
-        if byIdle, let idle = p.host_idle {
-            return "Limited by idle CPU: other programs use the rest. \(decimal(idle)) CPUs are idle; " + budget + " would allow \(decimal(p.balance))." + tail
-        }
-        return "Limited by the budget: " + budget + (p.host_idle.map { ". \(decimal($0)) CPUs are idle." } ?? ".") + tail
+        guard let idle = hostIdle ?? p.host_idle else { return "Available is the budget balance. " + budget + tail }
+        let which = idle < p.balance - 0.05 ? "Idle CPU holds it: other programs use the rest." : "The budget holds it."
+        return "Available is never more than idle CPU (\(decimal(idle))) or the budget balance. " + which + " " + budget + tail
     }
 
     func key(_ i: Int?,_ label: String,_ value: String,

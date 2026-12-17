@@ -187,7 +187,7 @@ struct Numbers: View {
         VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
             Text("A job is one submission of a number of tasks under a label. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the job's tasks. A retried task stays the same task.")
-            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what jobs' tasks use, and never more than the host has idle when the host reports it. A task starts at 1.0 available. Running tasks are never slowed.")
+            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what jobs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 available. Running tasks are never slowed.")
             Divider()
             Text("A job, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
@@ -259,7 +259,7 @@ struct Tray: View {
                 Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other jobs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
                     .fixedSize(horizontal:false,vertical:true).font(.system(size:12)).lineSpacing(4).foregroundStyle(Ink.muted).frame(minHeight:37)
             } else if let r = m.current {
-                Pair("CPU",available(m.session.history.steady { $0.pool.spare } ?? r.pool.spare)).frame(height:30)
+                Pair("CPU",available(shownAvailable(m.session.history,r))).frame(height:30)
                 Pair("Tasks","\(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting").frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,12)
                 ForEach(r.groups.prefix(4)) { g in

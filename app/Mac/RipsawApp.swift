@@ -103,6 +103,12 @@ func balance(_ n: Double) -> String {
 /// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
 /// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
+/// The headline figure: never more than the host's idle CPUs.
+func shownAvailable(spare: Double, idle: Double?) -> Double { idle.map { min(spare,$0) } ?? spare }
+func shownAvailable(_ h: History, _ r: Reading) -> Double {
+    let idle = r.system.host.map { host in min(Double(host.cpus),max(0,h.steady { $0.system.host?.idle } ?? host.idle)) }
+    return shownAvailable(spare:h.steady { $0.pool.spare } ?? r.pool.spare,idle:idle)
+}
 /// CPU per task, to one decimal like every other figure.
 /// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
 /// A value that would round to 1000 moves to the next unit instead.
