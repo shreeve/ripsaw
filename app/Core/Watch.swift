@@ -890,6 +890,9 @@ extension History {
         // A label with several jobs has no single start.
         if let p = group.progress, p.job_id != nil, let start = p.first_start_ms, start > 0 {
             pieces.append(duration((stamp-start)/1000) + " elapsed")
+        } else if let p = group.progress, group.counts?.finished == "Running", let start = p.oldest_start_ms, start > 0, stamp >= start {
+            // Every task is running: the longest has run this long.
+            pieces.append(duration((stamp-start)/1000) + " elapsed")
         }
         if let avg = averageTask(for:group) {
             pieces.append((avg.estimated ? "~" : "") + taskTime(avg.seconds) + " average")

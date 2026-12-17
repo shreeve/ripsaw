@@ -91,7 +91,7 @@ struct Overview: View {
             } else if let solo = r.pool.solo {
                 Image(systemName:locked ? "lock.fill" : "clock")
                 Text(solo.title).bold()
-                Text(solo.label + "  #" + String(solo.id)).bold()
+                Text(solo.label + " · Job " + String(solo.id)).bold()
                 if let why = solo.why { Text(why).layoutPriority(-1) }
                 Spacer()
                 if locked, let timer = m.session.history.soloTimer {
@@ -179,6 +179,7 @@ struct Overview: View {
                     Text(!m.filter.isEmpty ? "No matching labels" : "Ready for the next job").foregroundStyle(Ink.muted)
                     Spacer()
                 } else {
+                    ScrollViewReader { list in
                     ScrollView {
                         VStack(spacing:0) {
                             ForEach(rows) { g in
@@ -195,7 +196,7 @@ struct Overview: View {
                                 .modifier(FinishedFade(time:ended?.time))
                                 .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
                                 if open && m.isOpen(g.id) {
-                                    JobDetails(m:m,group:g).padding(.leading,55).padding(.trailing,26).padding(.bottom,14)
+                                    JobDetails(m:m,group:g).padding(.leading,55).padding(.trailing,26).padding(.bottom,14).id("open:" + g.id)
                                 }
                                 Ink.line.frame(height:1).padding(.horizontal,13)
                                 // A label with several jobs heads one row per job.
@@ -209,7 +210,7 @@ struct Overview: View {
                                     }
                                     .accessibilityHint(m.isOpen(job.id) ? "Hides the job's details" : "Shows the job's details")
                                     if m.isOpen(job.id) {
-                                        JobDetails(m:m,group:job,label:g).padding(.leading,84).padding(.trailing,26).padding(.bottom,12)
+                                        JobDetails(m:m,group:job,label:g).padding(.leading,84).padding(.trailing,26).padding(.bottom,12).id("open:" + job.id)
                                     }
                                     Ink.line.opacity(0.5).frame(height:1).padding(.leading,55).padding(.trailing,13)
                                 }
@@ -220,6 +221,14 @@ struct Overview: View {
                                 }
                             }
                         }.padding(.top,3)
+                    }
+                    // An opened row scrolls into view once its detail has laid out.
+                    .onChange(of:m.expanded) { _, id in
+                        guard let id else { return }
+                        DispatchQueue.main.asyncAfter(deadline:.now() + 0.3) {
+                            withAnimation(.easeOut(duration:0.2)) { list.scrollTo("open:" + id) }
+                        }
+                    }
                     }
                 }
             }.padding(.horizontal,13).padding(.bottom,10).frame(maxHeight:.infinity)
@@ -270,7 +279,7 @@ private struct WorkloadRow: View {
                         .frame(width:32,height:32).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
                 }
                 VStack(alignment:.leading,spacing:5) {
-                    Text(member ? "Job #" + String(group.progress?.job_id ?? 0) : group.label)
+                    Text(member ? "Job " + String(group.progress?.job_id ?? 0) : group.label)
                         .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.tail)
                         .help(member ? "" : group.label)
                     Text(subtitle)
@@ -396,7 +405,7 @@ struct Machine: View {
                     .frame(width:41,height:41).background(Color("RSP3").opacity(0.13),in:RoundedRectangle(cornerRadius:11))
                 VStack(alignment:.leading,spacing:6) {
                     Text(m.endpoint.name).font(.system(size:19,weight:.semibold))
-                    Text("Solo job #\(String(s.id))").foregroundStyle(Ink.muted)
+                    Text("Solo job \(String(s.id))").foregroundStyle(Ink.muted)
                 }
             }.frame(height:48).padding(.vertical,23)
             HStack(alignment:.top,spacing:11) {
@@ -407,7 +416,7 @@ struct Machine: View {
                 }
             }.padding(15).frame(maxWidth:.infinity,minHeight:105,alignment:.leading).background(Color("RSBadbg"),in:RoundedRectangle(cornerRadius:12))
             rule.padding(.vertical,15)
-            Pair("Solo job","#\(s.id)").frame(height:30)
+            Pair("Solo job",String(s.id)).frame(height:30)
             Pair("Label",s.label).frame(height:30)
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:30)

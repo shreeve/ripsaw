@@ -246,7 +246,7 @@ struct Tray: View {
                     .clipShape(RoundedRectangle(cornerRadius:9))
                 HStack(alignment:.firstTextBaseline,spacing:10) {
                     Text(s.label).font(.system(size:19,weight:.bold)).lineLimit(1)
-                    Text("#"+String(s.id)).font(.system(size:15)).foregroundStyle(Ink.muted)
+                    Text("Job "+String(s.id)).font(.system(size:15)).foregroundStyle(Ink.muted)
                 }.frame(height:24).padding(.top,18)
                 if let reason = s.why {
                     Text(reason).lineLimit(3).font(.system(size:12)).foregroundStyle(Ink.muted).frame(minHeight:19).padding(.top,6)

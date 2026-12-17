@@ -24,34 +24,40 @@ struct JobDetails: View {
                 if jobs.isEmpty {
                     Text("Per-job detail shown after the pool updates").foregroundStyle(Ink.muted)
                 } else {
-                    VStack(alignment:.leading,spacing:3) {
-                        ForEach(jobs) { job in Text(jobLine(job,label:group)) }
+                    let stamp = m.session.current?.stamp ?? 0
+                    VStack(alignment:.leading,spacing:6) {
+                        ForEach(jobs) { job in
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(jobLine(job,now:stamp,cpus:job.progress?.job_id.flatMap { m.session.detail?.cpus(job:$0) },
+                                             hold:job.holdLine(labelLive:group.live)))
+                                if let c = command(job) {
+                                    Text(c).font(.system(size:11,design:.monospaced)).foregroundStyle(Ink.muted)
+                                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(c)
+                                }
+                            }
+                        }
                         if let n = group.progress?.omitted_jobs, n > 0 { Text("and \(taskCount(n,"more job"))").foregroundStyle(Ink.muted) }
+                        if jobs.allSatisfy({ command($0) == nil }) && !m.session.supportsDetail {
+                            Text("Command shown after the pool updates").foregroundStyle(Ink.muted)
+                        }
                     }
                     let shown = jobs.first { $0.live > 0 } ?? jobs[0]
                     Divider()
-                    Text("Job #" + String(shown.progress?.job_id ?? 0)).fontWeight(.semibold)
+                    Text("Job " + String(shown.progress?.job_id ?? 0)).fontWeight(.semibold)
                     JobDetails(m:m,group:shown,label:group,nested:true)
                 }
             }.font(.system(size:12)).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
         } else {
             let running = label.map { l in (l.members.isEmpty ? (m.session.detail?.members(of:l) ?? []) : l.members)
                 .filter { $0.live > 0 }.compactMap { $0.progress?.job_id } } ?? (group.live > 0 ? [group.progress?.job_id].compactMap { $0 } : [])
-            Single(m:m,group:group,holds:nested ? [] : holdWords(group,label,running:running))
+            Single(m:m,group:group,holds:nested ? [] : holdWords(group,label,running:running),showCommand:!nested)
         }
     }
 
-    // "#12 · 3 finished · 2 failed · 5 waiting · label limit 1 (1 running)"
-    private func jobLine(_ job: Group,label: Group) -> String {
-        var parts = ["#" + String(job.progress?.job_id ?? 0)]
-        if let p = job.progress {
-            parts.append("\(p.done.formatted()) finished")
-            if p.failed > 0 { parts.append("\(p.failed.formatted()) failed") }
-        }
-        if job.live > 0 { parts.append("\(job.live.formatted()) running") }
-        if job.queued > 0 { parts.append("\(job.queued.formatted()) waiting") }
-        if let hold = job.holdLine(labelLive:label.live) { parts.append(hold) }
-        return parts.joined(separator:" · ")
+    /// A job's command from local status, the feed, or what the feed sent earlier.
+    private func command(_ job: Group) -> String? {
+        guard let id = job.progress?.job_id else { return nil }
+        return m.session.detail?.job(for:job)?.commandLine ?? job.progress?.commandLine ?? m.session.commands[id]
     }
 
     /// Why work waits, in plain words. A solo blocker names who it waits behind.
@@ -82,6 +88,8 @@ private struct Single: View {
     @Bindable var m: Monitor
     let group: Group
     let holds: [HoldWords]
+    /// Inside an open label the job list already shows the command.
+    var showCommand = true
     @State private var confirming = false
 
     var body: some View {
@@ -91,7 +99,8 @@ private struct Single: View {
                           sent:id.flatMap { m.session.commands[$0] })
         VStack(alignment:.leading,spacing:10) {
             HoldLines(words:holds)
-            if let command = d.command {
+            if !showCommand {
+            } else if let command = d.command {
                 Text(command).font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(command)
             } else if d.id != nil {
@@ -106,7 +115,7 @@ private struct Single: View {
                     }.font(.system(size:11,weight:.semibold)).foregroundStyle(Ink.muted)
                     ForEach(d.running) { r in
                         GridRow {
-                            Text("#" + r.task.formatted())
+                            Text(r.task.formatted())
                             Text(String(r.attempt))
                             Text(duration(Int(r.seconds)))
                             Text(decimal(r.cpus))
@@ -126,7 +135,7 @@ private struct Single: View {
             }
             if let id = d.id, !m.endpoint.remote {
                 Button("Cancel job…") { confirming = true }.buttonStyle(Pill()).disabled(m.busy || !m.session.connected)
-                    .confirmationDialog("Cancel job #\(String(id)), \(group.label)?",isPresented:$confirming) {
+                    .confirmationDialog("Cancel job \(String(id)), \(group.label)?",isPresented:$confirming) {
                         Button("Cancel job",role:.destructive) { m.cancel(job:id,label:group.label) }
                         Button("Keep running",role:.cancel) {}
                     } message: { Text("Running tasks stop now. Waiting tasks never start.") }

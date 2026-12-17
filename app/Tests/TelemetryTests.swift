@@ -465,11 +465,11 @@ extension TelemetryTests {
         g.live = 4
         g.queued = 0
         g.progress = InputProgress(total:5,done:1,failed:0,withdrawn:0,job_id:1,started:5)
-        XCTAssertEqual(g.taskSummary,"1 finished · 0 waiting · 5 total")
+        XCTAssertEqual(g.taskSummary,"1 finished · 5 total")
         XCTAssertEqual(g.progress?.percent,20)
         g.progress = InputProgress(total:5,done:1,failed:1,withdrawn:0,job_id:1,started:4)
         g.live = 3
-        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 0 waiting · 5 total")
+        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 5 total")
         XCTAssertEqual(g.progress?.percent,40)
     }
 
@@ -477,7 +477,7 @@ extension TelemetryTests {
         for n in [1,2,5] {
             let g = Group(label:"suite:review",jobs:n,live:n,queued:0,cpus:0,
                           progress:InputProgress(total:n,done:0,failed:0,withdrawn:0,job_id:nil))
-            XCTAssertEqual(g.taskSummary,n == 1 ? "Running" : "0 finished · 0 waiting · \(n) total")
+            XCTAssertEqual(g.taskSummary,"Running")
             XCTAssertEqual(g.progress?.fraction,0)
         }
     }
@@ -490,7 +490,7 @@ extension TelemetryTests {
         XCTAssertEqual(p.fraction,2.0/7.0,accuracy:0.0001)
         g.live = 5
         g.queued = 0
-        XCTAssertEqual(g.taskSummary,"2 finished · 0 waiting · 7 total")
+        XCTAssertEqual(g.taskSummary,"2 finished · 7 total")
         XCTAssertEqual(g.progress?.percent,29)
         p = InputProgress(total:7,done:6,failed:1,withdrawn:0,job_id:1)
         XCTAssertEqual(p.percent,100)
@@ -990,7 +990,7 @@ extension TelemetryTests {
         XCTAssertEqual(d.limits,"Time limit 5m 00s per task · at most 10 at a time · 1 retry per task")
         XCTAssertEqual(d.running.map(\.task),[29,28,27,26,25,24,23,22])
         XCTAssertEqual(d.moreRunning,2)
-        XCTAssertEqual(d.failures.first,"Task #9 · exit 137")
+        XCTAssertEqual(d.failures.first,"Task 9 · exit 137")
         XCTAssertEqual(d.failures.count,5)
         XCTAssertEqual(d.moreFailures,2)
     }
@@ -1085,7 +1085,7 @@ extension TelemetryTests {
         XCTAssertEqual(d.command,"/bin/sh -c 'make -j4'")
         let first = try JSONDecoder().decode(WatchFrame.self,from:Data(frame(2,command:true).utf8)).overview().groups[0]
         let f = JobDetail(group:first,job:nil,tasks:[])
-        XCTAssertEqual(f.failures,["Task #2 · exit 1"])
+        XCTAssertEqual(f.failures,["Task 2 · exit 1"])
         XCTAssertEqual(f.moreFailures,3)
         s.accept(.finished(Completion(id:7,label:"a:b",total:9,done:5,failed:4,result:"failure",code:1)),uptime:3)
         XCTAssertNil(s.commands[7])
@@ -1110,5 +1110,31 @@ extension TelemetryTests {
         XCTAssertEqual(rows[1].progress?.failed,1)
         XCTAssertEqual(s.job(for:rows[1])?.id,9)
         XCTAssertTrue(s.members(of:Group(label:"other",jobs:1)).isEmpty)
+    }
+}
+
+extension TelemetryTests {
+    func testCountLineDropsZerosThatSayNothing() {
+        func g(_ total: Int,_ done: Int,_ failed: Int,live: Int,queued: Int,jobs: Int = 3) -> Group {
+            Group(label:"x",jobs:jobs,live:live,queued:queued,progress:InputProgress(total:total,done:done,failed:failed,withdrawn:0,job_id:nil))
+        }
+        // emdb:gate: three one-task jobs, all running.
+        XCTAssertEqual(g(3,0,0,live:3,queued:0).taskSummary,"Running")
+        XCTAssertEqual(g(2000,0,0,live:0,queued:2000,jobs:1).taskSummary,"0 finished · 2,000 waiting · 2,000 total")
+        XCTAssertEqual(g(10,4,0,live:6,queued:0).taskSummary,"4 finished · 10 total")
+        XCTAssertEqual(g(10,0,2,live:8,queued:0).taskSummary,"0 finished · 2 failed · 10 total")
+        XCTAssertFalse(g(10,4,0,live:6,queued:0).taskSummary.contains("0 waiting"))
+    }
+
+    func testJobLinesInAnOpenLabelSayWhatEachJobIs() {
+        var p = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:9332)
+        p.first_start_ms = 1_000
+        let one = Group(label:"emdb:gate",jobs:1,live:1,progress:p,member:true)
+        XCTAssertEqual(jobLine(one,now:1_000+724_000,cpus:1.2,hold:nil),"Job 9332 · running 12m 04s · 1.2 CPUs")
+        let many = Group(label:"emdb:gate",jobs:1,live:1,queued:5,
+                         progress:InputProgress(total:9,done:3,failed:0,withdrawn:0,job_id:9334),member:true)
+        XCTAssertEqual(jobLine(many,now:0,cpus:1.4,hold:nil),"Job 9334 · 3 finished · 1 running · 5 waiting · 1.4 CPUs")
+        let held = Group(label:"emdb:disk",jobs:1,queued:90,progress:InputProgress(total:90,done:0,failed:0,withdrawn:0,job_id:1878),member:true)
+        XCTAssertEqual(jobLine(held,now:0,cpus:nil,hold:"1 at a time (--max-label 1)"),"Job 1878 · 0 finished · 90 waiting · 1 at a time (--max-label 1)")
     }
 }

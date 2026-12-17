@@ -234,7 +234,11 @@ struct Group: Codable, Identifiable {
     var counts: (finished: String, rest: String)? {
         guard let p = progress else { return nil }
         if p.total == 1 { return (p.done == 1 ? "Finished" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting", "") }
-        return ("\(p.done.formatted()) finished", "\(queued.formatted()) waiting · \(p.total.formatted()) total")
+        // Nothing finished and nothing waits: the zeros would say nothing.
+        if p.completed == 0 && queued == 0 { return (live > 0 ? "Running" : p.withdrawn > 0 ? "Cancelled" : "Waiting", "") }
+        // Never "0 waiting". A queue with nothing finished keeps "0 finished".
+        let rest = (queued > 0 ? ["\(queued.formatted()) waiting"] : []) + ["\(p.total.formatted()) total"]
+        return ("\(p.done.formatted()) finished", rest.joined(separator:" · "))
     }
     var taskSummary: String {
         guard let c = counts else { return "\(live.formatted()) running · \(queued.formatted()) waiting" }
@@ -370,6 +374,12 @@ struct Snapshot {
     var byJob: [Int:[Attempt]] = [:]
     var allGroups: [Group] = []
     var pending: Bool { detail == nil }
+
+    /// CPUs a job's running tasks use now, when every one is measured.
+    func cpus(job id: Int) -> Double? {
+        guard let items = byJob[id], !items.isEmpty, items.allSatisfy({ $0.measured != nil }) else { return nil }
+        return items.reduce(0) { $0 + $1.cpus }
+    }
 
     /// A label's jobs as member rows, from local status, for feeds that don't list them.
     func members(of group: Group) -> [Group] {
@@ -575,7 +585,7 @@ struct JobDetail {
         }
         if let list = job?.failures ?? p?.failures, !list.isEmpty {
             let latest = list.suffix(JobDetail.shownFailures).reversed()
-            failures = latest.map { "Task #\($0.index.formatted()) · exit \($0.code)" }
+            failures = latest.map { "Task \($0.index.formatted()) · exit \($0.code)" }
             moreFailures = Swift.max(0,(p?.failed ?? job?.failed ?? 0) - failures.count)
         }
     }
@@ -660,4 +670,25 @@ struct HoldWords: Equatable {
             return HoldWords(why:w.prefix(1).uppercased() + w.dropFirst() + ".")
         }
     }
+}
+
+/// One job inside an open label, saying what it is rather than repeating
+/// the label's counts: "Job 9332 · running 12m 04s · 1.2 CPUs", or
+/// "Job 9334 · 3 finished · 1 running · 5 waiting · 1.4 CPUs".
+func jobLine(_ job: Group, now stamp: Int, cpus: Double?, hold: String?) -> String {
+    var parts = ["Job " + String(job.progress?.job_id ?? 0)]
+    if let p = job.progress, p.total == 1 {
+        if job.live > 0 {
+            parts.append("running" + (p.first_start_ms.map { $0 > 0 && stamp >= $0 ? " " + duration((stamp-$0)/1000) : "" } ?? ""))
+        } else if job.queued > 0 { parts.append("waiting") }
+        else { parts.append(p.failed > 0 ? "failed" : p.withdrawn > 0 ? "cancelled" : "finished") }
+    } else if let p = job.progress {
+        if p.completed > 0 || job.queued > 0 { parts.append("\(p.done.formatted()) finished") }
+        if p.failed > 0 { parts.append("\(p.failed.formatted()) failed") }
+        if job.live > 0 { parts.append("\(job.live.formatted()) running") }
+        if job.queued > 0 { parts.append("\(job.queued.formatted()) waiting") }
+    }
+    if job.live > 0, let cpus { parts.append(String(format:"%.1f CPUs",cpus)) }
+    if job.queued > 0, let hold { parts.append(hold) }
+    return parts.joined(separator:" · ")
 }
