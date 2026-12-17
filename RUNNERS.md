@@ -291,7 +291,7 @@ inconclusive. These estimates never change a task's charge. The
 
 | `held` | What allows progress |
 | --- | --- |
-| `cpu` | A lower measured charge or an exit restores a full token. |
+| `cpu` | A lower measured charge or an exit restores a full token. If `cpu_limit` is `host idle`, programs outside Ripsaw hold the CPUs: they must ease, or the pool must empty to its one-task valve. |
 | `measuring launch` | The first or a parallel launch needs a reading or completion before more work from this batch starts. |
 | `job limit` | An attempt in this job finishes, freeing a place under `run --max`. |
 | `disk I/O` | A live task in this label took part in repeated I/O stalls. A lower or missing reading, the last contributor's exit or the next one-second trial can release the wait. |

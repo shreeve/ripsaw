@@ -29,6 +29,7 @@ type config struct {
 	period, idle  time.Duration
 	trace         bool
 	autoCPUs      bool
+	hostIdle      bool // cap available CPU by measured host idle
 	disk          string
 	groups        cgroup.Options
 }
@@ -55,11 +56,13 @@ type server struct {
 	memory        pressure.Reading
 	memorySince   time.Time
 	starts        uint64
+	done, failed  uint64 // terminal outcomes since this process started
 }
 type batch struct {
 	submittedMS  int64
 	firstStartMS int64
 	diskNotified bool
+	sums         finishedSums
 	solo         *soloView
 	client       *client
 	result       reply
@@ -80,6 +83,7 @@ type exit struct {
 	code           int
 	cpu            time.Duration
 	cleanup        error
+	ended          time.Time
 	waited, posted time.Time
 }
 type gone struct{ c *client }
@@ -307,9 +311,15 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			next := meter.ReadHost()
 			s.host = next.Since(counters)
 			counters = next
+			if s.cfg.hostIdle && s.host != nil {
+				s.pool.SetHostIdle(s.host.Idle, true)
+			} else {
+				s.pool.SetHostIdle(0, false)
+			}
 			if len(s.procs) > 0 {
 				s.sample()
 			}
+			s.trackShares(time.Now())
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle {
 				return nil
 			}
@@ -517,7 +527,7 @@ func (s *server) start(t *pool.Task) {
 	if err != nil {
 		b.result = reply{Error: err.Error(), Code: 126}
 		s.pool.Cancel(t.Job)
-		s.pool.Finish(t, 126, 0)
+		s.finish(t, 126, 0)
 		s.complete(t.Job)
 		return
 	}
@@ -536,7 +546,7 @@ func (s *server) start(t *pool.Task) {
 	}
 	go func() {
 		cmd.Wait()
-		e := exit{task: t, code: 125}
+		e := exit{task: t, code: 125, ended: time.Now()}
 		if !launching.IsZero() {
 			e.waited = time.Now()
 		}
@@ -593,7 +603,8 @@ func (s *server) finished(e exit) {
 	}
 	delete(s.procs, t)
 	measured := max(t.CPU, e.cpu)
-	s.pool.Finish(t, e.code, e.cpu)
+	b.sums.add(e.ended.Sub(t.Started), measured, e.code)
+	s.finish(t, e.code, e.cpu)
 	delete(s.disk.evidence, t)
 	if len(s.procs) == 0 {
 		s.resetDisk()
@@ -616,6 +627,15 @@ func (s *server) finished(e exit) {
 		}
 	}
 	s.complete(j)
+}
+
+// finish counts terminal outcomes for the whole pool. A requeued retry is neither.
+func (s *server) finish(t *pool.Task, code int, cpu time.Duration) {
+	j := t.Job
+	done, failed := j.Done, j.Failed
+	s.pool.Finish(t, code, cpu)
+	s.done += uint64(j.Done - done)
+	s.failed += uint64(j.Failed - failed)
 }
 
 func (s *server) complete(j *pool.Job) {

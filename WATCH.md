@@ -53,8 +53,10 @@ a solo release from a gap or disconnect.
 
 ## Reading an overview
 
-- `pid` identifies the server. `budget`, signed `balance`, `max_live`, `sample_ms`,
-  `accounting` and `starts` follow [status](RUNNERS.md#inspect-a-wait-from-another-terminal).
+- `pid` identifies the server. `budget`, signed `balance`, `available`, `charge`,
+  optional `host_idle` and `cpu_limit`, `done_total`, `failed_total`, `max_live`, `sample_ms`,
+  `accounting` and `starts` follow [status](RUNNERS.md#inspect-a-wait-from-another-terminal)
+  and the [README](README.md#see-why-work-is-waiting).
   Read `starts` as an unsigned 64-bit count of launched attempts including retries.
 - `counts` gives `jobs` (outstanding submissions), `running` (live attempts)
   and `waiting` (remaining inputs or retries). `groups` lists at most 16 exact
@@ -70,7 +72,8 @@ a solo release from a gap or disconnect.
   `why`, and `state`. `waiting` yields `ordinary_turns` starts, `draining`
   reports the number of other live commands under `draining`, `active`
   restricts launches to this job and `ending` keeps the restriction until
-  cleanup finishes. The same shape appears in `solo` events.
+  cleanup finishes. While draining, `oldest_start_ms` and `oldest_job` name
+  the oldest other live task. The same shape appears in `solo` events.
 - `host` can be null before the first reading. `memory`, `memory_pressure` and
   `disk` have the same meaning as in status. Disk reports at most eight
   contributors and gives `omitted_contributors` if more matched.
@@ -108,7 +111,8 @@ Project totals across multiple labels may be incomplete when groups are omitted.
 
 Single-job `progress` and the terminal `job_finished.job` can carry two
 optional Unix timestamps in milliseconds from the pool's clock. A group
-with multiple jobs omits both timestamps.
+with multiple jobs omits both timestamps from `progress` and gives them
+per job in `progress.jobs`.
 
 - `submitted_ms` records when the pool accepted the submission.
 - `first_start_ms` records when the pool confirmed the first successful
@@ -120,6 +124,22 @@ This includes delays between attempts and excludes the initial queue wait.
 While waiting to start, use `ts_ms - submitted_ms` for queue age. Clamp
 negative results to zero if the source clock changes. A remote viewer's
 local wall clock may differ from the pool's.
+
+### Job story
+
+With the `job_story` capability, a single job's `progress` also carries
+`max`, `timeout_ms`, `retried`, `asleep`, `oldest_start_ms`, `finished_n`,
+`finished_wall_ms`, `finished_cpu_ms`, `fast_exits`, `eta_lo_ms`, `eta_hi_ms`
+and `eta_reason`, as in status. [DESIGN](DESIGN.md#per-job-numbers-and-the-eta)
+gives the formulas.
+
+For a label with several jobs, `progress` carries the sums of the counts
+and times, the earliest `oldest_start_ms`, and no limits or ETA. Its `jobs`
+array has one entry per job, those with running tasks first, at most 16.
+`omitted_jobs` counts the rest. Each entry has `job_id`, `total`, `done`,
+`failed`, `withdrawn`, `running`, `waiting`, optional `held`, `submitted_ms`
+and `first_start_ms`, plus the story fields above. The group's own `jobs`
+field stays the count of submissions.
 
 ### Optional Linux host rates
 

@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/shreeve/ripsaw/internal/pool"
+)
 
 type soloView struct {
 	ID       int    `json:"id"`
@@ -9,6 +13,10 @@ type soloView struct {
 	Turns    int    `json:"ordinary_turns,omitempty"`
 	Draining int    `json:"draining,omitempty"`
 	Why      string `json:"why,omitempty"`
+	// While draining: the oldest other live task, which the solo is most
+	// likely waiting behind, and its job.
+	OldestStartMS int64 `json:"oldest_start_ms,omitempty"`
+	OldestJob     int   `json:"oldest_job,omitempty"`
 }
 
 func (s *server) soloStatus() *soloView {
@@ -26,6 +34,13 @@ func (s *server) soloStatus() *soloView {
 		v.State = "ending"
 	} else if v.Draining > 0 {
 		v.State = "draining"
+		var oldest *pool.Task
+		for t := range s.pool.Live {
+			if t.Job != j && (oldest == nil || t.Started.Before(oldest.Started)) {
+				oldest = t
+			}
+		}
+		v.OldestStartMS, v.OldestJob = oldest.Started.UnixMilli(), oldest.Job.ID
 	}
 	return v
 }

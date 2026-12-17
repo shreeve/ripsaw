@@ -19,7 +19,7 @@ func TestDelegatedPool(t *testing.T) {
 	dir := private(t)
 	t.Setenv("RIPSAW_TEST_HANDOFF", "1")
 	t.Chdir(dir)
-	srv := command("serve", "--cgroup=required", "--cpu-max=0.5", "--memory-high=67108864", "--sample=40ms")
+	srv := command("serve", "--cgroup=required", "--cpu-max=0.5", "--memory-high=67108864", "--sample=40ms", "--host-idle=false")
 	srv.Stderr = os.Stderr
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)

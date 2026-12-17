@@ -56,7 +56,8 @@ func private(t *testing.T) string {
 func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	t.Helper()
 	private(t)
-	args := []string{"serve", "--sample", "50ms", "--cpus", strconv.Itoa(n)}
+	// Admission must not depend on what else the test host is running.
+	args := []string{"serve", "--sample", "50ms", "--host-idle=false", "--cpus", strconv.Itoa(n)}
 	cmd := command(append(args, flags...)...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {

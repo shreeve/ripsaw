@@ -104,6 +104,12 @@ PSI alone cannot tell compaction from reclaim. A high reading now holds only wit
 
 A private pool on pup built from the change, under 27–37% PSI from the same guests, read a steady warning (`reclaiming` false, 60–65% available) after its first one-second window. It started 60 queued two-second tasks, held only by the live limit. The regression tests are `TestLinuxCompactionWithoutReclaimIsWarning` and `TestSupplySeparatesReclaimFromCompaction`.
 
+## Available promised CPUs other programs held
+
+On pop on 2026-12-16, status showed +4.8 available on a host at 100% busy. Programs outside Ripsaw used 5.5 CPUs, and the balance counts only Ripsaw's own tasks. On burst, tasks measured 98 CPUs on 96 with CPU PSI at 37%. Each start there added a runnable thread to a full queue. The app showed the balance as spare CPU. Thanks to the critic panel for the snapshots.
+
+Available is now `min(balance, host idle)`, and admission spends that same number. Host idle follows the charge's rule: the lower of two readings, less unmeasured launches. An unread host falls back to the balance. An empty pool may always start one task, so outside load can slow the pool but never starve it. The tests are `TestHostIdleCapsAvailable`, `TestHostIdleValveFromEmptyPool` and `TestStatusAvailable`. The suite runs its live pools with `--host-idle=false` so the test host's load cannot change admission.
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous
@@ -123,9 +129,10 @@ what is holding it, and what event will release it?**
 1. Separate machines with no submissions from machines with a backlog. A quiet
    machine can have no work assigned, a deliberate concurrency limit or real
    resource constraints. Preserve local execution.
-2. Inspect `ripsaw status --json`. Compare `held`, token balance, pending or stale
+2. Inspect `ripsaw status --json`. Compare `held`, `cpu_limit`, balance, `host_idle`, pending or stale
    tasks, live limits, solo owner and pressure with host activity. Host CPU includes
-   the pool's own work. Subtracting it again would double count that work.
+   the pool's own work. Subtracting it again would double count that work, which is
+   why host idle caps available rather than adding to the charge.
 3. Distinguish an explicit limit from a scheduler decision. Record the observed
    value, threshold, age and release event for a wait. Treat predicted needs as
    hypotheses unless the measurements establish what actually blocked admission.

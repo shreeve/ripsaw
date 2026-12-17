@@ -50,6 +50,12 @@ func TestWatchOverview(t *testing.T) {
 	}
 }
 
+// Compare the outcome counts and identity. Stories have their own tests.
+func sameProgress(a, b watchProgress) bool {
+	return a.watchTimes == b.watchTimes && a.Total == b.Total && a.Done == b.Done &&
+		a.Failed == b.Failed && a.Withdrawn == b.Withdrawn && a.JobID == b.JobID
+}
+
 func TestWatchProgress(t *testing.T) {
 	s := observationPool(2)
 	now := time.Now()
@@ -62,7 +68,7 @@ func TestWatchProgress(t *testing.T) {
 	check := func(expected watchProgress) {
 		t.Helper()
 		g := s.overview(now).Groups[0]
-		if g.Progress == nil || *g.Progress != expected ||
+		if g.Progress == nil || !sameProgress(*g.Progress, expected) ||
 			g.Running+g.Waiting+expected.Done+expected.Failed+expected.Withdrawn != expected.Total {
 			t.Fatalf("group %+v, progress %+v, want %+v", g, g.Progress, expected)
 		}
@@ -77,12 +83,17 @@ func TestWatchProgress(t *testing.T) {
 	k := p.Add(pool.Spec{Label: j.Label, Count: 3})
 	p.Finish(p.Next(now), 1, time.Millisecond)
 	check(watchProgress{Total: 7, Done: 1, Failed: 1, Withdrawn: 2})
-	if b, err := json.Marshal(s.overview(now).Groups[0]); err != nil || bytes.Contains(b, []byte(`"job_id"`)) {
-		t.Fatal("multiple submissions must not carry a single identity", string(b), err)
+	mixed := s.overview(now).Groups[0]
+	if b, err := json.Marshal(mixed.Progress); err != nil || bytes.Count(b, []byte(`"job_id"`)) != 2 ||
+		len(mixed.Progress.Jobs) != 2 || mixed.Progress.Jobs[0].JobID != j.ID || mixed.Progress.Jobs[1].Running != 0 {
+		t.Fatal("multiple submissions must carry one identity per job, none for the label", string(b), err)
+	}
+	if mixed.Progress.Retried != 1 || mixed.Progress.Jobs[0].Retried != 1 || mixed.Progress.Jobs[0].Withdrawn != 2 {
+		t.Fatal("label sums", mixed.Progress)
 	}
 	p.Finish(live, 130, time.Millisecond)
 	check(watchProgress{Total: 3, Failed: 1, JobID: k.ID})
-	if original == nil || *original != (watchProgress{Total: 4, JobID: j.ID}) {
+	if original == nil || !sameProgress(*original, watchProgress{Total: 4, JobID: j.ID}) {
 		t.Fatal("mutated previous overview", original)
 	}
 }

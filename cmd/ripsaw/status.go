@@ -32,6 +32,9 @@ type jobView struct {
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
+
+	FirstStartMS int64 `json:"first_start_ms,omitempty"`
+	jobStory
 }
 type taskView struct {
 	StartedMS int64         `json:"started_ms,omitempty"`
@@ -83,6 +86,32 @@ type snapshot struct {
 	Warning     string            `json:"warning,omitempty"`
 	Jobs        []jobView         `json:"jobs"`
 	Tasks       []taskView        `json:"tasks"`
+
+	cpuView
+}
+
+// The terms admission uses, rounded like the balance so that
+// available = min(balance, host_idle) and charge = budget - balance hold
+// exactly in the published numbers.
+type cpuView struct {
+	Available   float64  `json:"available"`
+	Charge      float64  `json:"charge"`
+	HostIdle    *float64 `json:"host_idle,omitempty"` // absent when unread or with --host-idle=false
+	CPULimit    string   `json:"cpu_limit,omitempty"` // "budget" or "host idle" while it holds starts
+	DoneTotal   uint64   `json:"done_total"`          // tasks that exited 0 since this server started
+	FailedTotal uint64   `json:"failed_total"`        // tasks that failed for good since then
+}
+
+func (s *server) cpuView() cpuView {
+	p := s.pool
+	balance := balanceValue(p.Free())
+	v := cpuView{Available: balanceValue(p.Available()), Charge: roundAt(float64(p.Budget)-balance, 1e6),
+		CPULimit: p.CPULimit(), DoneTotal: s.done, FailedTotal: s.failed}
+	if idle, ok := p.HostIdle(); ok {
+		idle = balanceValue(idle)
+		v.HostIdle = &idle
+	}
+	return v
 }
 
 func view(j *pool.Job) jobView {
@@ -128,7 +157,7 @@ func (s *server) status() *snapshot {
 		PoolVersion: buildVersion(), PoolRelease: releaseTag,
 		PendingRelease: s.upgrade.Release,
 		Solo:           s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
-		Host: s.host, Budget: p.Budget, Balance: p.Free(), Limit: p.MaxLive,
+		Host: s.host, Budget: p.Budget, Balance: p.Free(), cpuView: s.cpuView(), Limit: p.MaxLive,
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{},
@@ -138,11 +167,13 @@ func (s *server) status() *snapshot {
 	if !s.memorySince.IsZero() {
 		v.MemoryAge = now.Sub(s.memorySince).Milliseconds()
 	}
+	book := s.storyBook(now)
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		row.jobStory = s.story(j, row.Held, book)
 		if b := s.jobs[j]; b != nil {
-			row.SubmittedMS = b.submittedMS
+			row.SubmittedMS, row.FirstStartMS = b.submittedMS, b.firstStartMS
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
@@ -238,6 +269,9 @@ func (v *snapshot) write(w io.Writer) {
 	if h := v.Host; h != nil {
 		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
+	if v.HostIdle != nil && *v.HostIdle < v.Balance {
+		fmt.Fprintf(w, "Available %s, limited by host idle CPUs (programs outside Ripsaw)\n", balanceText(v.Available))
+	}
 	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
 		fmt.Fprintf(w, "Memory %s for %ss", v.Memory.State, decimal(float64(v.MemoryAge)/1000))
 		value := "unavailable"
@@ -268,6 +302,9 @@ func (v *snapshot) write(w io.Writer) {
 	for _, j := range v.Jobs {
 		if j.Solo {
 			j.Label += " [SOLO]"
+		}
+		if j.Held == "cpu" && v.CPULimit != "" {
+			j.Held += " (" + v.CPULimit + ")"
 		}
 		if j.DiskWaitMS != nil {
 			j.Held += fmt.Sprintf(" for %s", time.Duration(*j.DiskWaitMS)*time.Millisecond)

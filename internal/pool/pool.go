@@ -26,6 +26,7 @@ type Job struct {
 	Spec
 	ID                    int
 	Running, Done, Failed int
+	Retried               int // failed attempts put back in the queue
 	Cancelled             bool
 	next                  int
 	retry                 []attempt
@@ -65,6 +66,9 @@ func (t *Task) SampledAt(at time.Time) bool {
 	return !t.Pending && t.Misses == 0 && t.lastRead.Equal(at)
 }
 
+// Asleep means the last two valid readings were both below the noise cutoff.
+func (t *Task) Asleep() bool { return t.quietSamples == 2 }
+
 type Pool struct {
 	paced           map[string]*pace
 	ioExpires       time.Time
@@ -81,6 +85,8 @@ type Pool struct {
 	turn            map[*Job]bool // ordinary jobs still owed a start after a solo
 	nextID          int
 	lastSample      time.Time
+	idle            [2]float64 // previous and latest host idle CPUs
+	idleKnown       bool
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
@@ -196,6 +202,60 @@ func (p *Pool) Free() float64 {
 	return float64(p.Budget) - max(prev.charge(), cur.charge())
 }
 
+// SetHostIdle records the host's idle CPUs over the last sampling period.
+// An unreadable interval drops the host term until a fresh reading, so
+// admission falls back to the budget alone rather than to a stale number.
+func (p *Pool) SetHostIdle(idle float64, ok bool) {
+	switch {
+	case !ok:
+		p.idleKnown = false
+	case !p.idleKnown:
+		p.idle, p.idleKnown = [2]float64{idle, idle}, true
+	default:
+		p.idle = [2]float64{p.idle[1], idle}
+	}
+}
+
+// HostIdle mirrors the charge: the lower of the last two readings, so one
+// quiet interval cannot open admission. Launches no reading has seen yet
+// cost one CPU each, as they do in the charge. Never below zero.
+func (p *Pool) HostIdle() (float64, bool) {
+	if !p.idleKnown {
+		return 0, false
+	}
+	idle := min(p.idle[0], p.idle[1])
+	for t := range p.Live {
+		if t.Pending {
+			idle--
+		}
+	}
+	return max(0, idle), true
+}
+
+// Available is the smaller of the budget's balance and the host's idle CPUs.
+// Both describe the same CPUs, so taking the minimum never counts Ripsaw's
+// own work twice. It only stops Ripsaw promising CPUs other programs hold.
+func (p *Pool) Available() float64 {
+	free := p.Free()
+	if idle, ok := p.HostIdle(); ok && idle < free {
+		return idle
+	}
+	return free
+}
+
+// CPULimit names the term that holds starts, or "" if neither does. An empty
+// pool may always start one task on its budget, so load outside Ripsaw can
+// slow the pool to one task at a time but never stop it.
+func (p *Pool) CPULimit() string {
+	if p.Free() < 1 {
+		return "budget"
+	}
+	if idle, ok := p.HostIdle(); ok && idle < 1 && len(p.Live) > 0 {
+		return "host idle"
+	}
+	return ""
+}
+
 // SetPressure separates the latest observation from the guard. An unreadable
 // sample cannot establish recovery from critical pressure. A fresh warning
 // allows ordinary launches again. Only normal permits extra live slots.
@@ -217,7 +277,7 @@ func (p *Pool) Blocked() string {
 	switch {
 	case len(p.Live) >= p.MaxLive:
 		return "live limit"
-	case p.Free() < 1:
+	case p.CPULimit() != "":
 		return "cpu"
 	case p.guarded && len(p.Live) > 0:
 		return "memory pressure"
@@ -538,6 +598,7 @@ func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
 		j.Done++
 	case !j.Cancelled && x.Try <= j.Retries:
 		j.retry = append(j.retry, attempt{x.Index, x.Try + 1})
+		j.Retried++
 	default:
 		j.Failed++
 	}

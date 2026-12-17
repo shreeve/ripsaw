@@ -40,7 +40,7 @@ type changes struct {
 }
 
 func defaults() config {
-	return config{disk: "observe", budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), autoCPUs: true, period: 100 * time.Millisecond}
+	return config{disk: "observe", budget: min(runtime.NumCPU(), runtime.GOMAXPROCS(0)), autoCPUs: true, hostIdle: true, period: 100 * time.Millisecond}
 }
 
 func (s *server) refreshLimits() {
@@ -125,6 +125,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	if r.Op == "serve" {
 		f.IntVar(&values.limit, "max-live", 0, "alias for --max")
 		f.BoolVar(&cfg.trace, "trace", false, "write admission events to stderr")
+		f.BoolVar(&cfg.hostIdle, "host-idle", true, "never count more CPUs available than the host has idle")
 		f.StringVar(&cfg.groups.Mode, "cgroup", "auto", "Linux cgroup v2 mode (auto, required, off)")
 		f.Float64Var(&cfg.groups.CPUMax, "cpu-max", 0, "Linux CPU bandwidth ceiling across all workers, e.g. 1.5 (0 for none)")
 		f.Int64Var(&cfg.groups.MemoryHigh, "memory-high", 0, "Linux memory.high in bytes across all workers (0 for none)")

@@ -132,8 +132,21 @@ ripsaw watch --jsonl    # read-only event stream, Ctrl-C to leave
 | No running pool | Normal before first use and after one idle minute. Bare `ripsaw` starts or joins a pool. Status, version and watch are passive. |
 | Negative balance | A command expanded after launch. New work needs one full token. Existing work continues. |
 | Spare tokens, queued job | Check `jobs[].held` for a live limit, a Solo owner, memory pressure or disk pacing. [Wait guide](RUNNERS.md#inspect-a-wait-from-another-terminal) |
-| Host busy, pool has capacity | The host includes unrelated processes. Compare the pool’s measured CPU use with host activity and [CPU wait estimates](PLATFORMS.md#read-the-numbers). |
+| Host busy, pool has capacity | The host includes unrelated processes. `available` is capped by `host_idle`, and `cpu_limit: "host idle"` means outside programs hold the CPUs. An empty pool still starts one task at a time. [Host idle](DESIGN.md#host-idle) |
 | Terminal needs to close | An attached job cancels on disconnect. Submit with `--detach` up front and read `result.json` in the returned directory. [Detached jobs](RUNNERS.md#work-that-outlives-the-shell) |
+
+The pool numbers in `status --json`:
+
+| Field | Meaning |
+| --- | --- |
+| `balance` | Budget minus Ripsaw's charge. Unchanged. |
+| `charge` | Ripsaw's charge: the higher of its last two readings, unmeasured launches at one each. |
+| `host_idle` | The host's idle CPUs, lower of the last two readings, less unmeasured launches. Absent when unread or with `serve --host-idle=false`. |
+| `available` | `min(balance, host_idle)`. A start needs 1. |
+| `cpu_limit` | `budget` or `host idle` while that term holds starts. |
+| `done_total`, `failed_total` | Tasks that exited 0, or failed for good, since this server process started. |
+
+Each job adds `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep`, `oldest_start_ms`, the sums `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` over exited attempts, and an ETA range `eta_lo_ms`/`eta_hi_ms` with `eta_reason` (`ok`, `too_few`, `waiting_for_cpu` or `starved`). A draining `solo` adds `oldest_start_ms` and `oldest_job` for the oldest other task. [How these are computed](DESIGN.md#per-job-numbers-and-the-eta)
 
 ## Mac dashboard
 
@@ -217,7 +230,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. Switch the pool once idle. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID` | Cancel a job using the numeric ID in status. |
-| `serve` | Run in the foreground. Accepts the limits from `set`, `--trace` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
+| `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
 Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY` and `RIPSAW_JOB`. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.

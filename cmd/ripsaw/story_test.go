@@ -1,0 +1,188 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
+)
+
+func storyPool(n int) (*server, *pool.Job) {
+	s := observationPool(n)
+	j := s.pool.Add(pool.Spec{Project: "emdb", Label: "emdb:model", Count: 1000, Max: 30})
+	s.jobs[j] = &batch{client: &client{request: request{Timeout: time.Minute}}}
+	return s, j
+}
+
+// The panel's example: 30 at a time, 12.7 s each, 0.33 CPU each.
+func TestStoryETA(t *testing.T) {
+	s, j := storyPool(96)
+	now := time.Now()
+	b := s.jobs[j]
+	v := s.story(j, "", s.storyBook(now))
+	if v.ETAReason != "too_few" || v.ETALoMS != nil || v.Max != 30 || v.TimeoutMS != 60000 {
+		t.Fatal(v)
+	}
+	var tasks []*pool.Task
+	for range 30 {
+		tasks = append(tasks, s.pool.Next(now))
+		s.pool.Finish(tasks[len(tasks)-1], 0, time.Millisecond) // counts only
+	}
+	for range 30 {
+		x := s.pool.Next(now.Add(-6350 * time.Millisecond)) // half way through
+		if x == nil {
+			t.Fatal("blocked", s.pool.JobBlocked(j), s.pool.Blocked())
+		}
+		tasks = append(tasks, x)
+	}
+	for range 300 {
+		b.sums.add(12700*time.Millisecond, 4191*time.Millisecond, 0)
+	}
+	v = s.story(j, "", s.storyBook(now))
+	if v.ETAReason != "ok" || v.FinishedN != 300 || v.FinishedWallMS != 3810000 || v.FinishedCPUMS != 1257300 || v.FastExits != 0 {
+		t.Fatal(v)
+	}
+	// 940 waiting at 30 per 12.7 s, plus the 6.35 s the running wave still needs.
+	if want := int64(940*12700/30 + 6350); *v.ETALoMS != want || *v.ETAHiMS != want {
+		t.Fatal(*v.ETALoMS, *v.ETAHiMS, want)
+	}
+	// Running below its share: the fair rate gives eta_lo, the observed eta_hi.
+	for _, x := range tasks[30:50] {
+		s.pool.Finish(x, 0, time.Millisecond)
+	}
+	v = s.story(j, "", s.storyBook(now))
+	if *v.ETALoMS >= *v.ETAHiMS || *v.ETAHiMS != int64(940*12700/10+6350) {
+		t.Fatal(*v.ETALoMS, *v.ETAHiMS)
+	}
+	s.trackShares(now)
+	if b.sums.belowSince.IsZero() || s.story(j, "", s.storyBook(now)).ETAReason != "ok" {
+		t.Fatal("starved too soon")
+	}
+	if v := s.story(j, "", s.storyBook(now.Add(starvedAfter+time.Second))); v.ETAReason != "starved" || v.ETALoMS == nil {
+		t.Fatal("starved", v)
+	}
+	for _, x := range tasks[50:] {
+		s.pool.Finish(x, 0, time.Millisecond)
+	}
+	if v := s.story(j, "cpu", s.storyBook(now)); v.ETAReason != "waiting_for_cpu" || v.ETALoMS != nil {
+		t.Fatal(v)
+	}
+}
+
+func TestFinishedSums(t *testing.T) {
+	var f finishedSums
+	f.add(300*time.Millisecond, 0, 0)
+	f.add(300*time.Millisecond, 0, 1)
+	f.add(2*time.Second, time.Second, 0)
+	if f.n != 3 || f.fast != 1 || f.wall != 2600*time.Millisecond || f.mean() != 2.6/3 {
+		t.Fatal(f)
+	}
+	s, j := storyPool(4)
+	j.Retries = 1
+	now := time.Now()
+	s.finish(s.pool.Next(now), 1, 0) // requeued, not a failure
+	s.finish(s.pool.Next(now), 0, 0)
+	if s.done != 1 || s.failed != 0 || j.Retried != 1 {
+		t.Fatal(s.done, s.failed, j.Retried)
+	}
+	j.Retries = 0
+	s.finish(s.pool.Next(now), 1, 0)
+	if s.done != 1 || s.failed != 1 {
+		t.Fatal(s.done, s.failed)
+	}
+}
+
+// The terms admission used are published, and the text names the one holding.
+func TestStatusAvailable(t *testing.T) {
+	s, j := storyPool(10)
+	other := s.pool.Add(pool.Spec{Project: "rig", Label: "rig:proj", Count: 1})
+	s.jobs[other] = &batch{client: &client{}}
+	now := time.Now()
+	x := s.pool.Next(now)
+	s.pool.Sample(now.Add(time.Second), map[*pool.Task]time.Duration{x: time.Second})
+	v := s.status()
+	if v.HostIdle != nil || v.Available != 9 || v.Charge != 1 || v.CPULimit != "" {
+		t.Fatal("budget only", v.cpuView)
+	}
+	s.pool.SetHostIdle(0.25, true)
+	v = s.status()
+	if *v.HostIdle != 0.25 || v.Available != 0.25 || v.Charge != 1 || v.CPULimit != "host idle" || v.Jobs[1].Held != "cpu" {
+		t.Fatal("host idle", v.cpuView, v.Jobs)
+	}
+	var out bytes.Buffer
+	v.write(&out)
+	if !strings.Contains(out.String(), "cpu (host idle)") || !strings.Contains(out.String(), "Available 0.25, limited by host idle") {
+		t.Fatal(out.String())
+	}
+	data, _ := json.Marshal(v)
+	for _, key := range []string{`"balance":9`, `"available":0.25`, `"charge":1`, `"host_idle":0.25`, `"cpu_limit":"host idle"`, `"done_total":0`, `"held":"cpu"`, `"max":30`, `"eta_reason":"too_few"`} {
+		if !bytes.Contains(data, []byte(key)) {
+			t.Error("missing", key, string(data))
+		}
+	}
+	w := s.overview(now)
+	if w.Available != 0.25 || *w.HostIdle != 0.25 || w.Groups[0].Progress.Max != 30 || w.Groups[0].Progress.OldestStartMS != now.UnixMilli() {
+		t.Fatal("watch", w.cpuView, w.Groups[0].Progress)
+	}
+	_ = j
+}
+
+func TestSoloNamesOldestTask(t *testing.T) {
+	s := observationPool(4)
+	now := time.Now()
+	a := s.pool.Add(pool.Spec{Label: "emdb:test", Count: 2})
+	first := s.pool.Next(now.Add(-time.Hour))
+	s.pool.Sample(now, map[*pool.Task]time.Duration{first: 0})
+	s.pool.Next(now)
+	s.pool.Add(pool.Spec{Label: "rig:timing", Count: 1, Solo: true})
+	v := s.soloStatus()
+	if v.State != "draining" || v.OldestJob != a.ID || v.OldestStartMS != now.Add(-time.Hour).UnixMilli() {
+		t.Fatal(v)
+	}
+}
+
+// Every finished attempt adds its CPU on macOS and Linux alike.
+func TestFinishedCPU(t *testing.T) {
+	startPool(t, 2)
+	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
+	job := command("run", "-n", "2", "--max", "1", "-l", "cpu:sums", "--", "sh", "-c",
+		`if [ "$RIPSAW_INDEX" = 1 ]; then i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 0; fi
+		while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	if err := job.Start(); err != nil {
+		t.Fatal(err)
+	}
+	v := until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && v.Jobs[0].FinishedN == 1 })
+	if j := v.Jobs[0]; j.FinishedCPUMS < 50 || j.FinishedCPUMS > j.FinishedWallMS+50 || j.Max != 1 || j.FirstStartMS == 0 || v.DoneTotal != 1 {
+		t.Fatal(j.jobStory, v.DoneTotal)
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A live pool reads host idle on its own timer unless told not to.
+func TestHostIdleReported(t *testing.T) {
+	startPressurePool(t, config{budget: 1, period: 40 * time.Millisecond, hostIdle: true}, 1)
+	until(t, func(v snapshot) bool { return v.HostIdle != nil && v.Available <= v.Balance })
+}
+
+func TestHostIdleSurvivesHandoff(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		cfg := defaults()
+		cfg.groups.Mode, cfg.hostIdle = "auto", on
+		var asJSON bool
+		got, code := settings(flag.NewFlagSet("serve", flag.ContinueOnError), cfg.resumeArgs(), &request{Op: "serve"}, &asJSON)
+		if code >= 0 || got.hostIdle != on {
+			t.Fatal(on, code, cfg.resumeArgs())
+		}
+	}
+}

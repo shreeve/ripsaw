@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"math"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/meter"
@@ -12,6 +14,7 @@ import (
 
 const watchGroupLimit = 16
 const watchContributorLimit = 8
+const watchMemberLimit = 16
 
 // The subscription has its own allowlist. In particular, a status snapshot
 // can include output paths and per-process diagnostics. Neither belongs here.
@@ -39,6 +42,33 @@ type watchProgress struct {
 	Failed    int `json:"failed"`
 	Withdrawn int `json:"withdrawn"`
 	JobID     int `json:"job_id,omitempty"`
+	// A single job's story, or for a label with several jobs the sums of
+	// the additive fields, with each job listed in Jobs.
+	jobStory
+	Jobs        []*watchMember `json:"jobs,omitempty"`
+	OmittedJobs int            `json:"omitted_jobs,omitempty"`
+}
+
+// One job inside a label with several, so a reader can show a row per job.
+// The field names match watchProgress so one decoder serves both.
+type watchMember struct {
+	watchTimes
+	JobID     int    `json:"job_id"`
+	Total     int    `json:"total"`
+	Done      int    `json:"done"`
+	Failed    int    `json:"failed"`
+	Withdrawn int    `json:"withdrawn"`
+	Running   int    `json:"running"`
+	Waiting   int    `json:"waiting"`
+	Held      string `json:"held,omitempty"`
+	jobStory
+}
+
+func withdrawn(j *pool.Job) int {
+	if !j.Cancelled {
+		return 0
+	}
+	return j.Count - j.Done - j.Failed - j.Running
 }
 
 func (g *watchGroup) add(j *pool.Job) {
@@ -59,9 +89,7 @@ func (g *watchGroup) add(j *pool.Job) {
 	p.Total += j.Count
 	p.Done += j.Done
 	p.Failed += j.Failed
-	if j.Cancelled {
-		p.Withdrawn += j.Count - j.Done - j.Failed - j.Running
-	}
+	p.Withdrawn += withdrawn(j)
 }
 
 type watchRemainder struct {
@@ -90,6 +118,8 @@ type watchOverview struct {
 	Counts     watchCounts      `json:"counts"`
 	Groups     []*watchGroup    `json:"groups"`
 	Omitted    watchRemainder   `json:"omitted"`
+
+	cpuView
 }
 
 func (n *watchCounts) add(j *pool.Job) {
@@ -103,7 +133,7 @@ func (n *watchCounts) add(j *pool.Job) {
 func (s *server) overview(now time.Time) *watchOverview {
 	p := s.pool
 	v := &watchOverview{
-		PID: os.Getpid(), Budget: p.Budget, Balance: balanceValue(p.Free()),
+		PID: os.Getpid(), Budget: p.Budget, Balance: balanceValue(p.Free()), cpuView: s.cpuView(),
 		Limit: p.MaxLive, SampleMS: p.Period.Milliseconds(), Starts: s.starts,
 		Host: roundedHost(s.host), Memory: s.memory, Pressure: p.Guarded(),
 		Groups: make([]*watchGroup, 0, min(watchGroupLimit, len(p.Jobs))),
@@ -139,6 +169,8 @@ func (s *server) overview(now time.Time) *watchOverview {
 	}
 	blocked := p.Blocked()
 	diskHolds := make(map[string]int)
+	members := make(map[*watchGroup][]*pool.Job, len(v.Groups))
+	held := make(map[*pool.Job]string)
 	for _, j := range p.Jobs {
 		v.Counts.add(j)
 		g := add(j.Label)
@@ -149,6 +181,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 			}
 		} else {
 			g.add(j)
+			members[g] = append(members[g], j)
 			if g.Jobs == 1 && g.Progress != nil {
 				g.Progress.watchTimes = s.jobs[j].watchTimes()
 			}
@@ -160,6 +193,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 		if reason == "" {
 			reason = blocked
 		}
+		held[j] = reason
 		if g != nil && reason != "" {
 			g.Holds[reason] += j.Waiting()
 		}
@@ -188,6 +222,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 			}
 		}
 	}
+	s.addStories(now, members, held)
 	v.Omitted.Groups = len(s.watch.labels) - len(v.Groups)
 	if d := s.diskSummary(now, diskHolds); d != nil {
 		v.Disk = &watchDisk{diskView: d}
@@ -197,4 +232,32 @@ func (s *server) overview(now time.Time) *watchOverview {
 		}
 	}
 	return v
+}
+
+// A single job's group carries its story directly. A label with several jobs
+// carries their sums plus one entry per job, those with running tasks first,
+// so a reader can tell which job a solo is draining behind.
+func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, held map[*pool.Job]string) {
+	book := s.storyBook(now)
+	for g, jobs := range members {
+		p := g.Progress
+		if p == nil {
+			continue
+		}
+		if len(jobs) == 1 {
+			p.jobStory = s.story(jobs[0], held[jobs[0]], book)
+			continue
+		}
+		slices.SortStableFunc(jobs, func(a, b *pool.Job) int { return cmp.Compare(min(b.Running, 1), min(a.Running, 1)) })
+		for _, j := range jobs {
+			story := s.story(j, held[j], book)
+			p.sum(story)
+			if len(p.Jobs) == watchMemberLimit {
+				p.OmittedJobs++
+				continue
+			}
+			p.Jobs = append(p.Jobs, &watchMember{watchTimes: s.jobs[j].watchTimes(), JobID: j.ID, Total: j.Count,
+				Done: j.Done, Failed: j.Failed, Withdrawn: withdrawn(j), Running: j.Running, Waiting: j.Waiting(), Held: held[j], jobStory: story})
+		}
+	}
 }

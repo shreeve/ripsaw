@@ -53,6 +53,9 @@ func (cfg config) resumeArgs() []string {
 	if cfg.trace {
 		args = append(args, "--trace")
 	}
+	if !cfg.hostIdle {
+		args = append(args, "--host-idle=false")
+	}
 	return args
 }
 

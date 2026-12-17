@@ -142,7 +142,7 @@ func TestWatchRealJobs(t *testing.T) {
 	startPool(t, 1)
 	c, read := watchTestConn(t)
 	hello := read("hello")
-	if !slices.Contains(hello.Capabilities, "group_progress") {
+	if !slices.Contains(hello.Capabilities, "group_progress") || !slices.Contains(hello.Capabilities, "job_story") {
 		t.Fatal(hello.Capabilities)
 	}
 	if slices.Contains(hello.Capabilities, "rates") != (runtime.GOOS == "linux") {

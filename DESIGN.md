@@ -4,16 +4,17 @@ A token is permission to launch one more command against a soft CPU budget. A li
 
 ## One changing job
 
-Suppose a machine has ten logical CPUs and a pool budget of eight. Four single-threaded tests keep running. A build arrives. These are illustrative values after each reading settles.
+Suppose a machine has ten logical CPUs and a pool budget of eight. Four single-threaded tests keep running. A build arrives. These are illustrative values after each reading settles. Host idle is the ten CPUs less everything running on them, Ripsaw or not.
 
-| Phase | Build charge | Test charge | Balance | May another command start? |
-| --- | ---: | ---: | ---: | --- |
-| Launch | 1 | 4 | +3 | Yes |
-| Six busy compiler children | 6 | 4 | −2 | No |
-| Two children finish | 4 | 4 | 0 | No |
-| Three more finish | 1 | 4 | +3 | Yes |
-| Parent waits for I/O | 0 | 4 | +4 | Yes |
-| Parent exits | 0 | 4 | +4 | Yes |
+| Phase | Build charge | Test charge | Balance | Host idle | Available | May another command start? |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Launch | 1 | 4 | +3 | 5 | +3 | Yes |
+| Six busy compiler children | 6 | 4 | −2 | 0 | −2 | No |
+| Two children finish | 4 | 4 | 0 | 2 | 0 | No |
+| Three more finish | 1 | 4 | +3 | 5 | +3 | Yes |
+| A program outside Ripsaw takes 4.5 CPUs | 1 | 4 | +3 | 0.5 | +0.5 | No, held by host idle |
+| It exits, parent waits for I/O | 0 | 4 | +4 | 6 | +4 | Yes |
+| Parent exits | 0 | 4 | +4 | 6 | +4 | Yes |
 
 The last row is important. A sleeping parent that already returned everything has nothing left to refund. A counter incremented on every exit would create capacity out of thin air.
 
@@ -26,21 +27,37 @@ The last row is important. A sleeping parent that already returned everything ha
 For each live task, retain two consecutive rates. A new task starts with one in both positions. Ignore a first interval shorter than half a period. Admission uses this calculation.
 
 ```text
-bill(w)  = pending(w) + filterNoise(sum(measured rates in w))
-charge   = max(bill(previous), bill(latest))
-balance  = budget - charge
-canStart = balance >= 1 and live < maxLive and eligible(job)
+bill(w)   = pending(w) + filterNoise(sum(measured rates in w))
+charge    = max(bill(previous), bill(latest))
+balance   = budget - charge
+hostIdle  = max(0, min(idle(previous), idle(latest)) - pending)
+available = min(balance, hostIdle)       # balance alone if host idle is unread
+canStart  = (available >= 1 or (live == 0 and balance >= 1)) and live < maxLive and eligible(job)
 ```
 
 Each measured rate is rounded to millionths of a CPU before summing. This keeps dispatch independent of map iteration order. A measured sum below 0.01 counts as zero to accommodate timer noise. Unmeasured starts are added separately so issuing one permit always costs exactly one token. The maximum applies **after summation**. If A stops using three CPUs exactly when B starts using three, taking the individual maxima would incorrectly charge six. Removing a finished task from both sums releases its charge immediately. CPU time already spent still counts toward fairness.
 
 ## What holds a start
 
-1. The CPU balance must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this.
+1. Available CPU must cover one launch. A negative balance blocks all new launches. No timeout, project weight or priority overrides this. See [host idle](#host-idle) for the second term.
 2. A separate ceiling bounds live commands, including sleepers. Critical macOS pressure or high Linux memory stalls stop additional starts while a task is live. The pool can still start one task when empty.
 3. A job can impose a lower concurrency limit. A new batch gets one trial start. If either of a task’s last two rates exceeds 1.1 CPUs, its batch can have only one unmeasured launch at once. Two consecutive rates at or below this threshold restore normal dispatch once all peers have also settled. No previous peak reserves CPUs for a future task.
 4. With automatic disk pacing enabled, repeated pressure can delay another start under a label with a matching live contributor. A solo measurement is exempt.
 5. Among eligible projects compare recent CPU seconds divided by weight. The history has a two-second half-life. Provisional launches count for one sampling period until reconciled. Within a project compare jobs by recent CPU time. A project cannot erase its service by resubmitting work while others wait.
+
+### Host idle
+
+The balance only knows Ripsaw's own tasks. On pop, status showed +4.8 available on a host at 100% busy, because programs outside Ripsaw used 5.5 CPUs. On burst, tasks measured 98 CPUs on 96. A start there only adds a runnable thread to a full run queue. So available is capped by the host's idle CPUs, and admission uses that same number.
+
+The host counters are read on the same timer as the tasks, over the same interval: idle plus iowait on Linux, idle ticks on macOS. Like the charge, the term keeps two readings and takes the more cautious, here the lower. One quiet interval cannot open admission, and a rise in outside load closes it at once. A launch no reading has seen yet costs one idle CPU, as it costs one token in the charge. Otherwise a fast refill could start many tasks on one stale reading.
+
+Taking the minimum never counts Ripsaw's work twice: Ripsaw's work lowers both terms, and only the smaller one applies. Using host load as an extra debit on top of the charge would count it twice.
+
+- An unreadable interval drops the term until the next valid reading. Admission then uses the balance alone, as before.
+- An empty pool may start one task whenever its balance allows, whatever the host term says. Load outside Ripsaw can slow a pool to one task at a time but never stop it. The memory guard's single start from an empty pool is the precedent.
+- `serve --host-idle=false` turns the term off. The test suite uses it so that admission tests do not depend on the test host's load.
+
+`status --json` and the watch overview publish `available`, `charge` (budget minus balance), `host_idle` (the term above) and `cpu_limit`, which names the term holding starts: `budget` or `host idle`. `balance` keeps its meaning. A job held for this reason still reports `held: "cpu"`. Text status shows `cpu (budget)` or `cpu (host idle)`.
 
 ### Independent submissions with a shared limit
 
@@ -170,7 +187,25 @@ The meter observes delivered CPU time. On a fully saturated eight-CPU host, twel
 
 Project weights always influence the next eligible start. In a delegated Linux pool the same weights apply to sibling project cgroups. The kernel can share CPU among running projects, including during a long burst with no exits. A job with no live attempts still has to wait for admission. Neither mechanism guarantees a bound on queue latency.
 
-The host line in status shows activity across the whole machine. It provides a cross-check against the pool's readings. Using host load as an additional debit would risk charging the same work twice.
+The host line in status shows activity across the whole machine. Admission uses it only as a cap on available CPU, never as a second debit (see [host idle](#host-idle)). Host idle counts every logical CPU, so on Linux a pool confined to some CPUs can see idle CPUs it cannot use. The balance still applies there.
+
+### Per-job numbers and the ETA
+
+Status jobs and watch groups add `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep` (live tasks with two quiet readings), `oldest_start_ms`, and sums over exited attempts: `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` (exit 0 in under a second). Attempt CPU is the cgroup total on delegated Linux and the session total elsewhere, so the sums work on both platforms. Fast exits stay in the sums because an ETA needs the true mean. The pool adds `done_total` and `failed_total` since the server process started. An update handoff resets them.
+
+The server computes the ETA because only it knows the weights and the other jobs. With D the mean attempt duration and k the CPU per attempt (CPU over wall time of finished attempts):
+
+```text
+share    = weight / (sum of weights of projects with jobs) / (jobs in this project)
+fair     = min(cpus × share / max(k, 0.05), maxLive × share, running + waiting, --max, label limit), at least 1
+           where cpus = min(budget, charge + hostIdle)
+observed = max(running, 1)
+tail     = max(0, D − mean age of running attempts), or 0 with none running
+eta_lo   = waiting × D / max(observed, fair) + tail
+eta_hi   = waiting × D / min(observed, fair) + tail
+```
+
+`eta_reason` is `waiting_for_cpu` when nothing runs and a hold applies (see `held`), `too_few` before five attempts exit, `starved` when the job ran below half its fair concurrency on every tick for over two minutes, and otherwise `ok`. Only `ok` and `starved` carry `eta_lo_ms` and `eta_hi_ms`. The model assumes later tasks resemble finished ones and ignores retries still to come. Treat it as a range, not a promise.
 
 An unreadable task counter preserves the last charge through two misses. The third miss changes the charge to one estimated token and paces further launches from that job. A returning cumulative counter is measured from the last good reading. This compromise can undercharge parallel work during a meter failure. The independent live limit still applies.
 
