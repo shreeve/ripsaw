@@ -51,10 +51,19 @@ func (s *server) detached(c *client, enc *json.Encoder) {
 	if !accepted {
 		return
 	}
-	result := <-c.out
+	s.awaitDetached(c, *first.Detached)
+}
+
+// awaitDetached publishes the final result. A handover closes the channel
+// instead and takes the files with it. The next image writes the result.
+func (s *server) awaitDetached(c *client, d receipt) {
+	result, ok := <-c.out
+	if !ok {
+		return
+	}
 	c.closeFiles()
-	if err := first.Detached.complete(result); err != nil {
-		fmt.Fprintf(os.Stderr, "ripsaw: writing job %d result: %v\n", first.Detached.ID, err)
+	if err := d.complete(result); err != nil {
+		fmt.Fprintf(os.Stderr, "ripsaw: writing job %d result: %v\n", d.ID, err)
 	}
 }
 

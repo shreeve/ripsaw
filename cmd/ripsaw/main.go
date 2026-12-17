@@ -89,6 +89,16 @@ func cli(args []string) int {
 			return fail(1, err)
 		}
 		return 0
+	case "_handover":
+		if err := resumeHandover(args[1:]); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "_handover-check":
+		if err := checkHandover(); err != nil {
+			return fail(1, err)
+		}
+		return 0
 	case "watch":
 		return watchCLI(f, args[1:])
 	case "_exec-on":

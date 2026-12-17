@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -171,7 +172,8 @@ type client struct {
 	files              []*os.File
 	outputDir          string
 	out                chan reply
-	accepted, received time.Time // server-local trace only
+	broken             atomic.Bool // a write failed, so the stream may hold a partial message
+	accepted, received time.Time   // server-local trace only
 }
 
 // peer names the process that sent a request, for the pool's log and the

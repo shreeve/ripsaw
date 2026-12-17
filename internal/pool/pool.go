@@ -58,6 +58,7 @@ type Task struct {
 	quietSamples    int
 	wide            bool
 	lastRead        time.Time
+	rebase          bool // restored by a handover: the next reading is a baseline
 }
 
 // SampledAt lets diagnostics follow the same intervals as the CPU meter.
@@ -471,6 +472,13 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 	p.lastSample = now
 	for x := range p.Live {
 		total, ok := totals[x]
+		if ok && x.rebase {
+			// A new meter's cumulative count can differ from the old one's.
+			// Keep the saved rates and measure from here.
+			x.rebase = false
+			x.CPU, x.lastRead, x.Misses = total, now, 0
+			continue
+		}
 		if !ok || total < x.CPU {
 			x.Misses++
 			x.quietSamples = 0

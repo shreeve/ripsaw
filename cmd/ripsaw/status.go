@@ -61,6 +61,7 @@ type snapshot struct {
 	PoolRelease    string  `json:"pool_release,omitempty"`
 	PendingRelease string  `json:"pending_release,omitempty"`
 	Draining       bool    `json:"update_draining,omitempty"`
+	UpdateError    string  `json:"update_error,omitempty"` // why the last handover was rolled back
 	ClientRelease  string  `json:"client_release,omitempty"`
 
 	Solo        *soloView         `json:"solo,omitempty"`
@@ -157,8 +158,8 @@ func (s *server) status() *snapshot {
 	v := &snapshot{
 		NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(), PoolRelease: releaseTag,
-		PendingRelease: s.upgrade.Release,
-		Solo:           s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
+		PendingRelease: s.upgrade.Release, UpdateError: s.updateError,
+		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), cpuView: s.cpuView(), Limit: p.MaxLive,
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
@@ -270,6 +271,9 @@ func (v *snapshot) write(w io.Writer) {
 		fmt.Fprintln(w, "Updating to", v.PendingRelease, "• new submissions waiting outside the pool while accepted jobs finish")
 	} else if v.PendingRelease != "" {
 		fmt.Fprintln(w, "Update pending • switching to", v.PendingRelease, "when idle")
+	}
+	if v.UpdateError != "" {
+		fmt.Fprintln(w, "Last update rolled back •", v.UpdateError)
 	}
 	if v.Solo != nil {
 		fmt.Fprintln(w, v.Solo.message())

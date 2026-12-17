@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,8 +22,18 @@ func TestMain(m *testing.M) {
 		if os.Args[1] == "serve" {
 			releaseTag = "v0.0.0"
 		}
-		if os.Args[1] == "_resume" {
+		if os.Args[1] == "_resume" || os.Args[1] == "_handover" {
 			releaseTag = "v0.0.1"
+		}
+		// Inject a failed health check or exec to test the rollback.
+		switch os.Getenv("RIPSAW_TEST_HANDOVER_FAIL") {
+		case "check":
+			if os.Args[1] == "_handover-check" {
+				fmt.Fprintln(os.Stderr, "injected check failure")
+				os.Exit(1)
+			}
+		case "exec":
+			execHandover = func(string, []string, []string) error { return errors.New("injected exec failure") }
 		}
 	}
 	if (len(os.Args) == 1 && os.Getenv("RIPSAW_CLI_TEST") == "1") ||
