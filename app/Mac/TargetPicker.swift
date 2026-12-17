@@ -28,7 +28,7 @@ struct TargetPicker: View {
                 Divider()
                 Text("Telemetry").font(.subheadline.weight(.semibold))
                 Text("Collect while Ripsaw is running, even when viewing another host.")
-                    .font(.caption).foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 ScrollView {
                     VStack(spacing:3) {
                         ForEach(Array(m.targets.enumerated()),id:\.element.id) { i,t in
@@ -42,7 +42,7 @@ struct TargetPicker: View {
                                         Text(t.name).lineLimit(1)
                                         if t.alias == m.endpoint.alias { Image(systemName:"checkmark").foregroundStyle(Ink.link) }
                                         Spacer()
-                                        if i < 9 { Text("⌘\(i+1)").foregroundStyle(Ink.muted) }
+                                        if i < 9 { Text("⌘\(i+1)").foregroundStyle(.secondary) }
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain).help(t.local ? "This Mac" : t.alias)
                                 Toggle("Collect telemetry for " + t.name, isOn:Binding(
@@ -64,11 +64,11 @@ struct TargetPicker: View {
                         TextField("SSH alias",text:$alias).textFieldStyle(.roundedBorder).focused($typing).onSubmit { add() }
                         Button("Add") { add() }.disabled(!TargetFile.validAlias(alias))
                     }
-                    Text("Active Linux hosts use two read-only SSH streams: one for Ripsaw and one for per-CPU counters.").font(.caption).foregroundStyle(Ink.muted)
+                    Text("Active Linux hosts use two read-only SSH streams: one for Ripsaw and one for per-CPU counters.").font(.caption).foregroundStyle(.secondary)
                 }
                 Divider()
                 Button("Connection Settings…") { open = false; m.sheet = .settings }.buttonStyle(.link)
-            }.padding(15).frame(width:325).background(Ink.panel).foregroundStyle(Ink.main).buttonStyle(.automatic).modifier(KeyboardFocusRings())
+            }.padding(15).frame(width:325).foregroundStyle(.primary).presentationBackground(.regularMaterial).buttonStyle(.automatic).modifier(KeyboardFocusRings())
         }
     }
     func add() {

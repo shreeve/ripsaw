@@ -676,21 +676,24 @@ private struct TimeScaleControl: View {
                 HStack {
                     Text("Latest minute").fontWeight(.semibold)
                     Spacer()
-                    Text("\(percent.formatted(.number.precision(.fractionLength(1))))% of chart").monospacedDigit().foregroundStyle(Ink.muted)
+                    Text("\(percent.formatted(.number.precision(.fractionLength(1))))% of chart").monospacedDigit().foregroundStyle(.secondary)
                 }
                 VStack(spacing:4) {
                     TimeScaleSlider(setting:setting)
                     HStack { Text("More history"); Spacer(); Text("More recent detail") }
-                        .font(.caption).foregroundStyle(Ink.muted)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Divider()
                 HStack {
-                    Text("Always shows 15 minutes").foregroundStyle(Ink.muted)
+                    Text("Always shows 15 minutes").foregroundStyle(.secondary)
                     Spacer()
                     Button("Reset") { setting.commit(ChartTimeScale.defaultPercent) }
                         .disabled(percent == ChartTimeScale.defaultPercent)
                 }
             }.font(.system(size:13)).lineLimit(nil).frame(width:265).padding(16).modifier(KeyboardFocusRings())
+                // System colors on the popover's own material: the popover window takes the
+                // system appearance, which can differ from the app's ink.
+                .foregroundStyle(.primary).presentationBackground(.regularMaterial)
         }
     }
 }
