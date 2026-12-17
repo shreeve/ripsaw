@@ -36,6 +36,7 @@ type config struct {
 }
 
 type server struct {
+	physical      uint64 // macOS: physical memory, the default per-task ceiling
 	executable    string
 	upgrade       handoff
 	reloading     bool
@@ -84,19 +85,20 @@ type batch struct {
 	hostWide     string        // why a solo given --on still has the whole pool
 }
 type process struct {
-	pid       int
-	group     *cgroup.Attempt
-	session   meter.Session
-	last      meter.Observation
-	demand    *meter.Demand
-	probe     meter.Probe
-	members   []int
-	timer     *time.Timer
-	deadline  time.Time // the attempt's timeout, zero without -t
-	stopped   int
-	stoppedAt time.Time          // SIGTERM sent, the hard kill follows 500 ms later
-	reaped    *exit              // collected by the loop, group still draining
-	moved     map[int]cpuset.Set // reserved CPUs taken from each thread
+	pid        int
+	group      *cgroup.Attempt
+	session    meter.Session
+	last       meter.Observation
+	demand     *meter.Demand
+	probe      meter.Probe
+	members    []int
+	timer      *time.Timer
+	deadline   time.Time // the attempt's timeout, zero without -t
+	stopped    int
+	stoppedAt  time.Time          // SIGTERM sent, the hard kill follows 500 ms later
+	reaped     *exit              // collected by the loop, group still draining
+	overMemory bool               // macOS: stopped by the memory watchdog
+	moved      map[int]cpuset.Set // reserved CPUs taken from each thread
 }
 type exit struct {
 	task           *pool.Task
@@ -171,8 +173,8 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 	}
 	// Controller availability is fixed at startup. Refuse before a detached
 	// request creates any output files, and before the job enters the queue.
-	if c.Op == "run" && c.MemoryMax != 0 && !s.groups.CanLimitMemory() {
-		enc.Encode(reply{Error: "--memory-max requires a delegated Linux pool with the memory controller", Code: 2})
+	if c.Op == "run" && c.MemoryMax != 0 && !s.groups.CanLimitMemory() && !macWatchdog() {
+		enc.Encode(reply{Error: "--memory-max requires a delegated Linux pool with the memory controller, or macOS", Code: 2})
 		return
 	}
 	if trace {
@@ -249,7 +251,7 @@ func serveListener(l *net.UnixListener, lock *os.File, cfg config, readPressure 
 func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverState, open func(int) *os.File, readPressure func() pressure.Reading, readDisk diskReader) error {
 	defer lock.Close()
 	var err error
-	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg}
+	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg, physical: meter.PhysicalMemory()}
 	s.executable, _ = executablePath()
 	s.listener = l
 	s.starts = cfg.priorStarts
@@ -641,7 +643,11 @@ func (s *server) start(t *pool.Task) {
 	if s.cfg.trace {
 		launching = time.Now()
 	}
-	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight, c.MemoryMax)
+	hardMax := c.MemoryMax
+	if !s.groups.CanLimitMemory() {
+		hardMax = 0 // macOS: the memory watchdog enforces it while sampling
+	}
+	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight, hardMax)
 	if err != nil {
 		b.result = reply{Error: fmt.Sprintf("cannot launch task %d: %v", t.Index, err), Code: 126}
 		s.pool.Cancel(t.Job)
@@ -783,6 +789,8 @@ func (s *server) finished(e exit) {
 			// deadline should produce a timeout diagnostic.
 			if cleanup != nil {
 				b.result.Error = b.cleanup
+			} else if r.overMemory {
+				b.result.Error = "memory limit"
 			} else if r.stopped == 124 {
 				b.result.Error = "timeout"
 			}
@@ -915,6 +923,7 @@ func (s *server) sample() {
 		}
 	}
 	s.pool.Sample(now, totals)
+	s.enforceMemory(reading, now)
 	for t, r := range s.procs {
 		r.members = reading.Members[r.pid]
 		if t.Misses > 0 {

@@ -243,6 +243,9 @@ func ReadHost() Counters {
 // OOMKills is the host's count of processes the kernel killed for lack of
 // memory, from /proc/vmstat. It serves pools without a cgroup of their own;
 // such pools cannot set --memory-max, so no kill here is a task's own limit.
+// PhysicalMemory is unused on Linux: cgroups enforce --memory-max there.
+func PhysicalMemory() uint64 { return 0 }
+
 func OOMKills() (uint64, bool) {
 	data, err := os.ReadFile("/proc/vmstat")
 	if err != nil {

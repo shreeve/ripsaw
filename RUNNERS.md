@@ -229,7 +229,7 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | --- | --- |
 | `--max 3` | At most three live commands in this job, for example for three test devices. The default `0` adds no job limit. Each command can still use multiple CPUs. |
 | `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. Other labels can keep running. |
-| `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Requires a delegated Linux pool with the memory controller. Omit it for ordinary jobs. |
+| `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Needs a delegated Linux pool with the memory controller, or macOS, where the pool checks each attempt's footprint every sample and kills it when it passes the limit. Omit it for ordinary jobs. |
 | `--on 6` or `--on timing` | Linux only. Start each attempt on an exact CPU list or a [named group](PLATFORMS.md#linux-cpu-placement). Ordinary jobs need no placement. |
 | `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |

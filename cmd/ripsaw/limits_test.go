@@ -39,6 +39,9 @@ func TestCrossSubmissionLimit(t *testing.T) {
 }
 
 func TestRefuseUnsupportedLimit(t *testing.T) {
+	if macWatchdog() {
+		t.Skip("macOS enforces --memory-max with the pool's memory watchdog")
+	}
 	private(t)
 	srv := command("serve", "--cgroup=off")
 	if err := srv.Start(); err != nil {

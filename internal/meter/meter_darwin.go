@@ -2,6 +2,7 @@ package meter
 
 /*
 #include <libproc.h>
+#include <stdlib.h>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
@@ -57,7 +58,7 @@ static int pressure(void) {
 }
 
 typedef struct {
- uint64_t children, self, runnable, start, rd, wr;
+ uint64_t children, self, runnable, start, rd, wr, phys;
 } cpu_sample;
 
 // V4 adds runnable time for live threads. Older systems can still bill CPU
@@ -75,6 +76,7 @@ static int cpu_ns(int pid, cpu_sample *out) {
   out->start = v4.ri_proc_start_abstime;
   out->rd=v4.ri_diskio_bytesread;
   out->wr=v4.ri_diskio_byteswritten;
+  out->phys=v4.ri_phys_footprint;
   ticks = v4.ri_child_user_time + v4.ri_child_system_time;
   out->children = (__uint128_t)ticks * scale.numer / scale.denom;
   return 4;
@@ -83,6 +85,7 @@ static int cpu_ns(int pid, cpu_sample *out) {
  struct rusage_info_v1 v1 = {0};
  if (proc_pid_rusage(pid, RUSAGE_INFO_V1, (rusage_info_t *)&v1)) return 0;
  out->start = v1.ri_proc_start_abstime;
+ out->phys = v1.ri_phys_footprint;
  ticks = v1.ri_user_time + v1.ri_system_time;
  out->self = (__uint128_t)ticks * scale.numer / scale.denom;
  ticks = v1.ri_child_user_time + v1.ri_child_system_time;
@@ -143,6 +146,12 @@ func (r *Reading) add(sid, pid int) {
 		// A live member with unreadable CPU invalidates this scan.
 		r.sessions[sid][pid] = usage{}
 	}
+	if version != 0 && r.Memory != nil {
+		f := r.Memory[sid]
+		f.Bytes += uint64(info.phys)
+		f.PIDs = append(f.PIDs, pid)
+		r.Memory[sid] = f
+	}
 	if r.live[sid] == nil {
 		r.live[sid] = make(map[int]activity)
 	}
@@ -168,7 +177,7 @@ func (r *Reading) add(sid, pid int) {
 func Read(roots []int) (Reading, error)      { return read(roots, false) }
 func ReadForIO(roots []int) (Reading, error) { return read(roots, true) }
 func read(roots []int, withIO bool) (Reading, error) {
-	r := Reading{CPU: make(map[int]time.Duration)}
+	r := Reading{CPU: make(map[int]time.Duration), Memory: make(map[int]Footprint)}
 	if withIO {
 		r.IO = make(map[int]storage.Task, len(roots))
 	}
@@ -202,6 +211,18 @@ func read(roots []int, withIO bool) (Reading, error) {
 		r.add(sid, int(pid))
 	}
 	return r, nil
+}
+
+// PhysicalMemory is the Mac's RAM in bytes, or 0 when unreadable.
+func PhysicalMemory() uint64 {
+	var n C.uint64_t
+	size := C.size_t(unsafe.Sizeof(n))
+	name := C.CString("hw.memsize")
+	defer C.free(unsafe.Pointer(name))
+	if C.sysctlbyname(name, unsafe.Pointer(&n), &size, nil, 0) != 0 {
+		return 0
+	}
+	return uint64(n)
 }
 
 func ReadHost() Counters {

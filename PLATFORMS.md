@@ -188,6 +188,12 @@ The manager stays outside the worker subtree. The server controls apply to all w
 
 For a known memory safety boundary, `ripsaw run --memory-max 8G -- command` sets `memory.max` on each fresh attempt **before launch**. A plain count means bytes. K, M, G and T are binary multiples. The limit covers the command and its descendants together. Each parallel attempt has its own limit. Use `--max` or `--max-label` if simultaneous workers also need a ceiling. The kernel can reclaim memory or kill the attempt as a group under memory exhaustion. Ripsaw never uses the ceiling as a forecast or deducts it from available memory.
 
+### macOS memory watchdog
+
+macOS has no cgroups, so a Mac pool enforces memory itself. Every sample, about ten times a second, it adds up the physical footprint of each attempt's session: the command and every descendant that stays in its session. An attempt over its `--memory-max` is stopped at once with SIGKILL to every member, and fails with exit code 137 and the `memory limit` diagnostic. The pool log names the job, the footprint and the limit.
+
+An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that leaves the session with `setsid` escapes both the watchdog and the CPU accounting.
+
 The pool rejects that request if delegated memory control is unavailable. Older servers reject the new limit options too. Check `ripsaw version` if a recently installed client is talking to a previous server. In JSON, `jobs[].memory_max_bytes` reports the request and `tasks[].resources.memory_max_bytes` reports the kernel's finite limit when available.
 
 Each project gets a sibling cgroup with the project's `--weight` as `cpu.weight`. Each attempt gets a fresh child group. A build with weight three can use spare CPU while a project of weight one sleeps. Under sustained competition the kernel favors the heavier project. A project with no live work still needs a launch token. No weight guarantees a maximum wait.

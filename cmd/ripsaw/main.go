@@ -144,7 +144,7 @@ func cli(args []string) int {
 		f.IntVar(&s.Count, "n", 1, "number of tasks")
 		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this job (zero for no limit)")
 		f.IntVar(&s.MaxLabel, "max-label", 0, "limit live tasks across submissions with the same label")
-		f.Func("memory-max", "hard memory limit per attempt, e.g. 512M or 8G (delegated Linux only)", func(value string) (err error) {
+		f.Func("memory-max", "hard memory limit per attempt, e.g. 512M or 8G (delegated Linux cgroup; checked every sample on macOS)", func(value string) (err error) {
 			r.MemoryMax, err = memorySize(value)
 			return err
 		})

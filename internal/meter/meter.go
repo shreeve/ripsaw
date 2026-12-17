@@ -14,7 +14,15 @@ type Reading struct {
 	sessions map[int]family
 	live     map[int]map[int]activity
 	IO       map[int]storage.Task
-	Members  map[int][]int // session membership for optional Linux diagnostics
+	Members  map[int][]int     // session membership for optional Linux diagnostics
+	Memory   map[int]Footprint // macOS: physical footprint of each task session
+}
+
+// Footprint is a task session's physical memory on macOS, and the processes
+// that hold it, so a watchdog can stop every one of them.
+type Footprint struct {
+	Bytes uint64
+	PIDs  []int
 }
 
 func targets(roots []int) map[int]bool {
