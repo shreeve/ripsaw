@@ -95,7 +95,7 @@ struct WatchFrame: Decodable {
 }
 
 enum Update {
-    case hello(String, String, Int, rates: Bool = false)
+    case hello(String, String, Int, rates: Bool = false, detail: Bool = false)
     case reading(Reading)
     case solo(Solo?, Int)
     case finished(Completion)
@@ -130,7 +130,8 @@ struct Framer {
                           interval > 0, interval <= 60_000 else { throw MonitorError.failure("Expected watch hello") }
                     previous = 1
                     generation = frame.pool_id
-                    try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true))
+                    try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true,
+                                         detail: frame.capabilities?.contains("job_detail") == true))
                     continue
                 }
                 guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {

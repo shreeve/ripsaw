@@ -1026,3 +1026,42 @@ extension TelemetryTests {
         XCTAssertNil(s.job(for:Group(label:"x:one",jobs:2)))
     }
 }
+
+extension TelemetryTests {
+    func testHeldRowsNameTheirHold() {
+        XCTAssertEqual(Group(label:"emdb:disk",jobs:1,queued:5,holds:["label limit":5]).holdLine,"Waiting: label limit reached")
+        XCTAssertEqual(Group(label:"rig:build",jobs:3,queued:9,holds:["cpu":3,"job limit":6]).holdLine,"Waiting: job limit (6) · CPU (3)")
+        XCTAssertNil(Group(label:"a:b",jobs:1,live:2).holdLine)
+    }
+
+    func testFeedCommandIsKeptAfterItsFirstFrame() throws {
+        func frame(_ seq: Int, command: Bool) -> String {
+            let detail = command ? #","command":["/bin/sh","-c","make -j4"],"failures":[{"index":2,"code":1}],"failed_more":3"# : ""
+            return """
+            {"v":1,"pool_id":"p","seq":\(seq),"type":"overview","ts_ms":\(1000*seq),"pid":1,"budget":4,"balance":4,"max_live":4,"sample_ms":100,
+             "starts":0,"accounting":"x","host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,
+             "counts":{"jobs":1,"running":1,"waiting":0},"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0},
+             "groups":[{"label":"a:b","jobs":1,"running":1,"waiting":0,"cpus":1,"holds":{},
+               "progress":{"total":9,"done":4,"failed":4,"withdrawn":0,"job_id":7,"finished_n":8\(detail)}}]}
+            """
+        }
+        var s = Session()
+        s.accept(.hello("p","host",250,detail:true),uptime:0)
+        for (i,c) in [true,false].enumerated() {
+            let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame(i+2,command:c).utf8)).overview()
+            s.accept(.reading(r),uptime:Double(i))
+        }
+        XCTAssertTrue(s.supportsDetail)
+        XCTAssertEqual(s.commands[7],"/bin/sh -c 'make -j4'")
+        let g = try XCTUnwrap(s.current?.groups.first)
+        XCTAssertNil(g.progress?.command)
+        let d = JobDetail(group:g,job:nil,tasks:[],sent:s.commands[7])
+        XCTAssertEqual(d.command,"/bin/sh -c 'make -j4'")
+        let first = try JSONDecoder().decode(WatchFrame.self,from:Data(frame(2,command:true).utf8)).overview().groups[0]
+        let f = JobDetail(group:first,job:nil,tasks:[])
+        XCTAssertEqual(f.failures,["Task #2 · exit 1"])
+        XCTAssertEqual(f.moreFailures,3)
+        s.accept(.finished(Completion(id:7,label:"a:b",total:9,done:5,failed:4,result:"failure",code:1)),uptime:3)
+        XCTAssertNil(s.commands[7])
+    }
+}

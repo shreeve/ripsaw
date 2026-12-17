@@ -35,20 +35,39 @@ type jobView struct {
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
-	// Local status only, never the watch feed: the argv as submitted and
-	// the latest tasks that failed for good, oldest first.
+	jobDetail
+}
+
+// What a job runs and how it failed: the argv as submitted, and the latest
+// tasks that failed for good, oldest first, with how many more failed.
+// The watch feed sends the command once per connection.
+type jobDetail struct {
 	Command     []string  `json:"command,omitempty"`
 	CommandMore int       `json:"command_more,omitempty"` // arguments left out to bound the reply
 	Failures    []failure `json:"failures,omitempty"`
+	FailedMore  int       `json:"failed_more,omitempty"`
 }
 
-const commandBytes = 4 << 10
+func (s *server) jobDetail(j *pool.Job, bytes int) jobDetail {
+	b := s.jobs[j]
+	if b == nil {
+		return jobDetail{}
+	}
+	var d jobDetail
+	if b.client != nil {
+		d.Command, d.CommandMore = shownCommand(b.client.Args, bytes)
+	}
+	d.Failures, d.FailedMore = b.failures, max(0, j.Failed-len(b.failures))
+	return d
+}
+
+const commandBytes, watchCommandBytes = 4 << 10, 1 << 10
 
 // The leading arguments that fit in a few KiB, and how many were left out.
-func shownCommand(args []string) ([]string, int) {
+func shownCommand(args []string, bytes int) ([]string, int) {
 	n := 0
 	for i, a := range args {
-		if n += len(a) + 1; n > commandBytes {
+		if n += len(a) + 1; n > bytes {
 			return args[:i:i], len(args) - i
 		}
 	}
@@ -191,13 +210,12 @@ func (s *server) status() *snapshot {
 		row := s.jobView(j, now)
 		row.MaxLabel = p.LabelLimit(j.Label)
 		row.jobStory = s.story(j, row.Held, book)
+		row.jobDetail = s.jobDetail(j, commandBytes)
 		if b := s.jobs[j]; b != nil {
 			row.SubmittedMS, row.FirstStartMS = b.submittedMS, b.firstStartMS
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
-			row.Command, row.CommandMore = shownCommand(b.client.Args)
-			row.Failures = b.failures
 		}
 		v.Jobs = append(v.Jobs, row)
 	}

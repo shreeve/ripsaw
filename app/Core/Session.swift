@@ -9,6 +9,10 @@ struct Session {
     var generation = ""
     var hostname = ""
     var supportsRates = false
+    /// The pool sends each job's command and failures in the feed.
+    var supportsDetail = false
+    /// Commands by job ID. The feed sends each once per connection.
+    private(set) var commands: [Int:String] = [:]
     var current: Reading?
     var detail: Snapshot?
     var history = History()
@@ -48,15 +52,22 @@ struct Session {
 
     mutating func accept(_ update: Update, uptime: Double) {
         switch update {
-        case let .hello(id,name,_,rates):
+        case let .hello(id,name,_,rates,detail):
             if generation != id { self = Session() }
             generation = id
             hostname = name
             supportsRates = rates
+            supportsDetail = detail
         case .reading(let sample):
             finishing.removeAll { item in
                 uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }
             }
+            for g in sample.groups {
+                for p in [g.progress].compactMap({ $0 }) + (g.progress?.jobs ?? []) {
+                    if let id = p.job_id, let line = p.commandLine { commands[id] = line }
+                }
+            }
+            if commands.count > 4096 { commands.removeAll() }
             current = history.add(sample, uptime: uptime)
             if since == nil { since = Date() }
             stale = false
@@ -84,6 +95,7 @@ struct Session {
             finished += 1
             if job.result == "failure" { failed += 1 }
             if job.result == "cancelled" { cancelled += 1 }
+            commands[job.id] = nil
             outcomes.removeAll { $0.id == job.id }
             outcomes.insert(job, at: 0)
             if outcomes.count > 100 { outcomes.removeLast() }

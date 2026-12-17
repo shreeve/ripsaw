@@ -145,7 +145,7 @@ func TestWatchBoundedAndPrivate(t *testing.T) {
 		j := s.pool.Add(pool.Spec{Label: fmt.Sprintf("%05d:%s", i, strings.Repeat("&", 250)), Count: 2})
 		if i == 0 {
 			s.jobs[j] = &batch{client: &client{outputDir: "DO-NOT-PUBLISH", request: request{
-				Env: []string{"DO-NOT-PUBLISH"}, Args: []string{"DO-NOT-PUBLISH"}, Dir: "DO-NOT-PUBLISH",
+				Env: []string{"DO-NOT-PUBLISH"}, Args: []string{"/bin/true"}, Dir: "DO-NOT-PUBLISH",
 			}}}
 		}
 	}
@@ -263,5 +263,47 @@ func BenchmarkWatchOverview(b *testing.B) {
 				s.watchSnapshot(now)
 			}
 		})
+	}
+}
+
+// A connection gets each command once, never past the frame budget, and the
+// shared event never changes.
+func TestWatchDetailOncePerConnection(t *testing.T) {
+	s := observationPool(4)
+	now := time.Now()
+	add := func(label string, args ...string) *pool.Job {
+		j := s.pool.Add(pool.Spec{Label: label, Count: 9})
+		s.jobs[j] = &batch{client: &client{request: request{Args: args}}}
+		return j
+	}
+	a := add("a:one", "/bin/echo", "a")
+	add("b:two", "/bin/echo", "b")
+	add("b:two", "/bin/echo", "c")
+	s.jobs[a].fail(3, 2)
+	e := watchEvent{Type: "overview", watchOverview: s.overview(now)}
+	sent := map[int]bool{}
+	first, carried := trimDetail(e, sent, watchDetailBudget)
+	data, _ := json.Marshal(first)
+	if len(carried) != 3 || !bytes.Contains(data, []byte(`"command":["/bin/echo","c"]`)) || !bytes.Contains(data, []byte(`"failures":[{"index":3,"code":2}]`)) {
+		t.Fatal(carried, string(data))
+	}
+	for _, id := range carried {
+		sent[id] = true
+	}
+	second, carried := trimDetail(e, sent, watchDetailBudget)
+	data, _ = json.Marshal(second)
+	if len(carried) != 0 || bytes.Contains(data, []byte(`"command"`)) || !bytes.Contains(data, []byte(`"failures"`)) {
+		t.Fatal("command sent twice or failures lost", string(data))
+	}
+	if original, _ := json.Marshal(e); !bytes.Contains(original, []byte(`"command":["/bin/echo","a"]`)) {
+		t.Fatal("trimming changed the shared event")
+	}
+	none, carried := trimDetail(e, map[int]bool{}, -1)
+	if data, _ = json.Marshal(none); len(carried) != 0 || bytes.Contains(data, []byte(`"command"`)) || bytes.Contains(data, []byte(`"failures"`)) {
+		t.Fatal("no detail when over the line", string(data))
+	}
+	tight, carried := trimDetail(e, map[int]bool{}, 30)
+	if data, _ = json.Marshal(tight); len(carried) != 1 {
+		t.Fatal("budget", carried, string(data))
 	}
 }

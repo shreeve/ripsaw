@@ -13,7 +13,7 @@ import (
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
-// Local status names the command and the latest failures; the watch feed never does.
+// Status and the watch feed name the command and the latest failures.
 func TestStatusCommandAndFailures(t *testing.T) {
 	s, j := storyPool(4)
 	b := s.jobs[j]
@@ -31,12 +31,15 @@ func TestStatusCommandAndFailures(t *testing.T) {
 		kept[0] != (failure{3, 103}) || kept[4] != (failure{7, 107}) {
 		t.Fatal("latest failures, oldest first, without changing a published list", v.Failures, kept)
 	}
-	data, _ := json.Marshal(s.overview(time.Now()))
-	if bytes.Contains(data, []byte("exit 3")) || bytes.Contains(data, []byte(`"failures"`)) || bytes.Contains(data, []byte(`"command"`)) {
-		t.Fatal("watch feed carries private detail", string(data))
+	if v.FailedMore != 0 {
+		t.Fatal("failed_more", v.FailedMore)
+	}
+	w := s.overview(time.Now()).Groups[0].Progress
+	if strings.Join(w.Command, " ") != "/bin/sh -c exit 3" || len(w.Failures) != keptFailures {
+		t.Fatal("watch detail", w.jobDetail)
 	}
 	long := append([]string{"tool"}, strings.Split(strings.Repeat("argument ", 2000), " ")...)
-	shown, more := shownCommand(long)
+	shown, more := shownCommand(long, commandBytes)
 	if len(strings.Join(shown, " ")) > commandBytes || len(shown)+more != len(long) || more == 0 {
 		t.Fatal(len(shown), more)
 	}

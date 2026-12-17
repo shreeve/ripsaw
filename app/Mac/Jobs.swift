@@ -10,12 +10,20 @@ struct JobDetails: View {
 
     var body: some View {
         let job = m.session.detail?.job(for:group)
-        let d = JobDetail(group:group,job:job,tasks:job.flatMap { m.session.detail?.byJob[$0.id] } ?? [])
+        let id = job?.id ?? group.progress?.job_id
+        let d = JobDetail(group:group,job:job,tasks:job.flatMap { m.session.detail?.byJob[$0.id] } ?? [],
+                          sent:id.flatMap { m.session.commands[$0] })
         VStack(alignment:.leading,spacing:10) {
+            if group.other == true {
+                Text("Labels past the busiest 16 share this row as one sum, so it has no per-job detail.").foregroundStyle(Ink.muted)
+            }
             if let command = d.command {
                 Text(command).font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(command)
+            } else if d.id != nil && !m.session.supportsDetail {
+                Text("Command shown after the pool updates").foregroundStyle(Ink.muted)
             }
+            if let hold = group.holdLine { Text(hold).foregroundStyle(Ink.warn) }
             if let limits = d.limits { Text(limits).foregroundStyle(Ink.muted) }
             if let why = m.session.history.blocker(for:group,host:m.endpoint.name) {
                 Label(why,systemImage:"clock").foregroundStyle(Ink.warn)

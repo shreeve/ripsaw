@@ -93,16 +93,17 @@ struct Job: Decodable, Identifiable, Story {
     // Local status only: the argv as submitted (arguments past a few KiB
     // counted in command_more), retries per task, and the latest failures.
     var command: [String]?
-    var command_more, retries: Int?
+    var command_more, retries, failed_more: Int?
     var failures: [Failure]?
     var resolved: Int { done + failed }
+    var commandLine: String? { commandText(command,command_more) }
 
     func matches(_ other: Job) -> Bool {
         id == other.id && label == other.label && submitted_ms != nil && submitted_ms == other.submitted_ms
     }
 }
 
-struct Failure: Decodable, Equatable {
+struct Failure: Codable, Equatable {
     let index, code: Int
 }
 
@@ -160,6 +161,11 @@ struct InputProgress: Codable, Story {
     var submitted_ms: Int?
     var started: Int?
     var max, finished_n, finished_wall_ms, finished_cpu_ms, fast_exits, retried, asleep, retries: Int?
+    // Newer feeds: the command (first frame only) and the latest failures.
+    var command: [String]?
+    var command_more, failed_more: Int?
+    var failures: [Failure]?
+    var commandLine: String? { commandText(command,command_more) }
     var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
     // A label with several jobs: one entry per job (running ones first, at
@@ -239,6 +245,16 @@ struct Group: Codable, Identifiable {
     func each(_ cpus: Double?) -> String? {
         guard live >= 2, let cpus else { return nil }
         return String(format:"%.1f each",cpus/Double(live))
+    }
+
+    /// Why tasks wait, as one line: "Waiting: label limit reached", or with
+    /// several reasons the count held by each, most first.
+    var holdLine: String? {
+        guard queued > 0, !holds.isEmpty else { return nil }
+        func name(_ k: String) -> String { k == "cpu" ? "CPU" : k == "unreported" ? "reason not reported" : k }
+        if holds.count == 1 { let w = waitWords(holds.keys.first!); return w.prefix(1).uppercased() + w.dropFirst() }
+        return "Waiting: " + holds.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .map { name($0.key) + " (\($0.value.formatted()))" }.joined(separator:" · ")
     }
 
     var reason: String {
@@ -500,13 +516,11 @@ struct JobDetail {
     var failures: [String] = []
     var moreFailures = 0
 
-    init(group: Group, job: Job?, tasks: [Attempt]) {
+    /// `sent` is the command the feed gave earlier for this job, if any.
+    init(group: Group, job: Job?, tasks: [Attempt], sent: String? = nil) {
         let p = group.progress
         id = job?.id ?? p?.job_id
-        if let args = job?.command, !args.isEmpty {
-            let more = job?.command_more ?? 0
-            command = shellLine(args) + (more > 0 ? " … " + taskCount(more,"more argument") : "")
-        }
+        command = job?.commandLine ?? p?.commandLine ?? sent
         // Newer servers always send finished_n, so a missing limit means none.
         let story: Story? = job.map { $0 as Story } ?? p.map { $0 as Story }
         if let story, story.finished_n != nil {
@@ -523,12 +537,19 @@ struct JobDetail {
             }
             moreRunning = sorted.count - running.count
         }
-        if let list = job?.failures, !list.isEmpty {
+        if let list = job?.failures ?? p?.failures, !list.isEmpty {
             let latest = list.suffix(JobDetail.shownFailures).reversed()
             failures = latest.map { "Task #\($0.index.formatted()) · exit \($0.code)" }
             moreFailures = Swift.max(0,(p?.failed ?? job?.failed ?? 0) - failures.count)
         }
     }
+}
+
+/// The command as one line, noting arguments the server left out.
+func commandText(_ args: [String]?, _ more: Int?) -> String? {
+    guard let args, !args.isEmpty else { return nil }
+    let n = more ?? 0
+    return shellLine(args) + (n > 0 ? " … " + taskCount(n,"more argument") : "")
 }
 
 /// An argv as one shell line, quoting only what needs it.

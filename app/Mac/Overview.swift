@@ -130,8 +130,7 @@ struct Overview: View {
         return max(narrow ? 156 : 185, min(widest,width(String(repeating:"n",count:24))) + 44)
     }
 
-    // One job per row opens in place; a label with several opens per job.
-    private func opens(_ g: Group) -> Bool { g.other != true && g.jobs == 1 }
+    // Every row opens in place; a label with several jobs also opens per job.
     private func toggle(_ g: Group) { m.expanded = m.expanded == g.id ? nil : g.id }
 
     private var workloadRows: [Group] {
@@ -184,7 +183,7 @@ struct Overview: View {
                         VStack(spacing:0) {
                             ForEach(rows) { g in
                                 let ended = m.session.finishing.first { $0.group.id == g.id && $0.group.progress?.job_id == g.progress?.job_id }
-                                let open = ended == nil && opens(g)
+                                let open = ended == nil
                                 Button { if open { toggle(g) } } label: {
                                     WorkloadRow(group:ended?.group ?? g, history:m.session.history,
                                                 finished:ended != nil, compact:m.viewSize < 2, narrow:area.size.width < 865,
@@ -192,7 +191,6 @@ struct Overview: View {
                                         .padding(.horizontal,13).frame(height:m.row+41)
                                         .contentShape(Rectangle())
                                 }
-                                .disabled(!open)
                                 .accessibilityHint(open ? (m.expanded == g.id ? "Hides the job's details" : "Shows the job's details") : "")
                                 .modifier(FinishedFade(time:ended?.time))
                                 .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))

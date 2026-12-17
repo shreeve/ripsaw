@@ -48,21 +48,31 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 	host, _ := os.Hostname()
 	hello := watchEvent{Type: "hello", Time: initial.Time, watchHello: &watchHello{
 		Version: buildVersion(), Release: releaseTag, Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
-		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story"},
+		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail"},
 	}}
 	if hello.OS == "linux" {
 		hello.Capabilities = append(hello.Capabilities, "rates")
 	}
 	frame := watchFrame{V: 1, Pool: s.watch.id}
 	batch := []watchEvent{hello, initial}
+	sent := make(map[int]bool) // jobs whose command this connection has carried
 	for {
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		for _, e := range batch {
 			frame.Seq++
-			frame.watchEvent = e
+			var carried []int
+			frame.watchEvent, carried = trimDetail(e, sent, watchDetailBudget)
 			data, err := json.Marshal(frame)
+			if err == nil && len(data) >= watchMaxLine {
+				// Never close a stream over detail: send the counts without it.
+				frame.watchEvent, carried = trimDetail(e, sent, -1)
+				data, err = json.Marshal(frame)
+			}
 			if err != nil || len(data) >= watchMaxLine {
 				return
+			}
+			for _, id := range carried {
+				sent[id] = true
 			}
 			if _, err = conn.Write(append(data, '\n')); err != nil {
 				return
@@ -150,4 +160,61 @@ func readWatch(conn net.Conn, out io.Writer) (int, error) {
 			return 1, err
 		}
 	}
+}
+
+// Commands and failures a frame may add on top of its counts.
+const watchDetailBudget = 16 << 10
+
+// A copy of e for one connection. A job's command goes out once, in the first
+// frame with room for it; failures go out while they fit. A negative budget
+// drops all detail. Events are shared between connections, so nothing in e
+// changes. Returns the jobs whose command this frame carries.
+func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int) {
+	v := e.watchOverview
+	if v == nil {
+		return e, nil
+	}
+	var carried []int
+	keep := func(id int, d jobDetail) jobDetail {
+		if budget < 0 {
+			return jobDetail{}
+		}
+		if d.Command != nil && (sent[id] || id == 0) {
+			d.Command, d.CommandMore = nil, 0
+		}
+		size := len(d.Failures) * 24
+		for _, a := range d.Command {
+			size += len(a) + 4
+		}
+		if size > budget {
+			return jobDetail{}
+		}
+		budget -= size
+		if d.Command != nil {
+			carried = append(carried, id)
+		}
+		return d
+	}
+	copied := *v
+	copied.Groups = make([]*watchGroup, len(v.Groups))
+	for i, g := range v.Groups {
+		copied.Groups[i] = g
+		if g.Progress == nil {
+			continue
+		}
+		group, p := *g, *g.Progress
+		p.jobDetail = keep(p.JobID, p.jobDetail)
+		if len(g.Progress.Jobs) > 0 {
+			p.Jobs = make([]*watchMember, len(g.Progress.Jobs))
+			for k, m := range g.Progress.Jobs {
+				member := *m
+				member.jobDetail = keep(m.JobID, m.jobDetail)
+				p.Jobs[k] = &member
+			}
+		}
+		group.Progress = &p
+		copied.Groups[i] = &group
+	}
+	e.watchOverview = &copied
+	return e, carried
 }

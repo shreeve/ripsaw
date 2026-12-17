@@ -45,6 +45,7 @@ type watchProgress struct {
 	// A single job's story, or for a label with several jobs the sums of
 	// the additive fields, with each job listed in Jobs.
 	jobStory
+	jobDetail
 	Jobs        []*watchMember `json:"jobs,omitempty"`
 	OmittedJobs int            `json:"omitted_jobs,omitempty"`
 }
@@ -62,6 +63,7 @@ type watchMember struct {
 	Waiting   int    `json:"waiting"`
 	Held      string `json:"held,omitempty"`
 	jobStory
+	jobDetail
 }
 
 func withdrawn(j *pool.Job) int {
@@ -246,6 +248,7 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 		}
 		if len(jobs) == 1 {
 			p.jobStory = s.story(jobs[0], held[jobs[0]], book)
+			p.jobDetail = s.jobDetail(jobs[0], watchCommandBytes)
 			continue
 		}
 		slices.SortStableFunc(jobs, func(a, b *pool.Job) int { return cmp.Compare(min(b.Running, 1), min(a.Running, 1)) })
@@ -257,7 +260,8 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 				continue
 			}
 			p.Jobs = append(p.Jobs, &watchMember{watchTimes: s.jobs[j].watchTimes(), JobID: j.ID, Total: j.Count,
-				Done: j.Done, Failed: j.Failed, Withdrawn: withdrawn(j), Running: j.Running, Waiting: j.Waiting(), Held: held[j], jobStory: story})
+				Done: j.Done, Failed: j.Failed, Withdrawn: withdrawn(j), Running: j.Running, Waiting: j.Waiting(), Held: held[j], jobStory: story,
+				jobDetail: s.jobDetail(j, watchCommandBytes)})
 		}
 	}
 }

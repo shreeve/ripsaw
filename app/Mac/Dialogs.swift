@@ -288,6 +288,6 @@ struct Tray: View {
             openWindow(id:"main")
             NSApp.activate(ignoringOtherApps:true)
         }
-        if let g, g.other != true, g.jobs == 1 { m.expanded = g.id }
+        if let g { m.expanded = g.id }
     }
 }
