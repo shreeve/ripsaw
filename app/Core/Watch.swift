@@ -1016,7 +1016,7 @@ extension History {
             case "draining other tasks" where s != nil, "waiting for ordinary jobs" where s != nil: return solo(s!, own:true)
             case "cpu":
                 let spare = r.pool.spare
-                return "Waiting for CPU: " + String(format:"%.1f",spare).replacingOccurrences(of:"-",with:"−") + " of \(r.pool.budget) available; a task starts at 1.0."
+                return "Waiting for CPU: " + String(format:"%.1f",spare).replacingOccurrences(of:"-",with:"−") + " of \(r.pool.budget) free; a task starts at 1.0."
             default:
                 let words = waitWords(reason)
                 return words.prefix(1).uppercased() + words.dropFirst() + "."

@@ -187,7 +187,7 @@ struct Numbers: View {
         VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
             Text("A job is one submission of a number of tasks under a label. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the job's tasks. A retried task stays the same task.")
-            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what jobs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 available. Running tasks are never slowed.")
+            Text("The budget is the CPUs Ripsaw may hand out on this host. Free is the budget minus what jobs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 free. Running tasks are never slowed.")
             Divider()
             Text("A job, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
@@ -200,7 +200,7 @@ struct Numbers: View {
             Divider()
             Text("Available · example").bold()
             Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Running tasks keep running; waiting tasks wait." :
-                    "The compiler children finish. Their parent keeps running at no CPU, so available rises.")
+                    "The compiler children finish. Their parent keeps running at no CPU, so free rises.")
             Pair("Budget","8"); Pair("Jobs use",step == 0 ? "10 CPUs" : "4 CPUs")
             Pair("Available",step == 0 ? "−2.0" : "+4.0")
             HStack {

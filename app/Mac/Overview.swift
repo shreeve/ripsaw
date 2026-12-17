@@ -431,7 +431,7 @@ struct Machine: View {
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:30)
             } else { Pair("Exclusive time","Unknown").frame(height:30) }
-            Pair("Available",balance(shownAvailable(m.session.history,r))).frame(height:30)
+            Pair("Free",balance(shownAvailable(m.session.history,r))).frame(height:30)
             rule.padding(.top,15).padding(.bottom,23)
             Text("What happens next?").font(.system(size:14,weight:.semibold)).padding(.bottom,12)
             Text("Other jobs resume when it ends. Jobs that waited get a turn before the next solo run. Other limits still apply.")
@@ -448,10 +448,10 @@ struct Machine: View {
             // but other programs hold the rest. The tooltip gives both terms.
             let spare = shownAvailable(m.session.history,r)
             let cpus = r.system.host?.cpus ?? r.pool.budget
-            Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) available")
+            Text(r.pool.budget == cpus ? available(spare) : "\(balance(spare)) of \(r.pool.budget) free")
                 .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
                 .foregroundStyle(spare >= 1 ? Ink.good : spare >= 0 ? Ink.warn : Ink.bad)
-                .accessibilityLabel("\(balance(spare)) CPUs available")
+                .accessibilityLabel("\(balance(spare)) CPUs free")
                 .help(availableHelp)
         }
         .frame(height:24).padding(.top,24)
@@ -530,9 +530,9 @@ struct Machine: View {
         let p = r.pool
         let budget = "The budget balance is \(decimal(p.balance)): the \(p.budget)-CPU budget minus Ripsaw's charge of \(decimal(p.charge))."
         let tail = " A task starts at 1.0 or more. Below that, waiting tasks wait; running tasks are never slowed."
-        guard let idle = hostIdle ?? p.host_idle else { return "Available is the budget balance. " + budget + tail }
+        guard let idle = hostIdle ?? p.host_idle else { return "Free is the budget balance. " + budget + tail }
         let which = idle < p.balance - 0.05 ? "Idle CPU holds it: other programs use the rest." : "The budget holds it."
-        return "Available is never more than idle CPU (\(decimal(idle))) or the budget balance. " + which + " " + budget + tail
+        return "Free is never more than idle CPU (\(decimal(idle))) or the budget balance. " + which + " " + budget + tail
     }
 
     func key(_ i: Int?,_ label: String,_ value: String,

@@ -87,7 +87,7 @@ struct HostsOverview: View {
         let cpus = Text(taskCount(total.cpus,"CPU")).foregroundColor(Ink.muted)
         guard let free = total.free else { return cpus }
         let tone: Color = free >= 1 ? Ink.good : free >= 0 ? Ink.warn : Ink.bad
-        return cpus + Text(" · ").foregroundColor(Ink.muted) + Text(balance(free) + " free").fontWeight(.semibold).foregroundColor(tone)
+        return cpus + Text(" · ").foregroundColor(Ink.muted) + Text(available(free)).fontWeight(.semibold).foregroundColor(tone)
     }
 
     private func grid(_ cards: [HostCard]) -> some View {
@@ -118,21 +118,12 @@ struct HostsOverview: View {
 
     private func footer(_ count: Int) -> some View {
         HStack(spacing:12) {
-            legend("RSP0","Jobs")
-            legend("RSP1","Other")
-            legend("RSEdge","Idle")
-            Text("· Charts show the last 15 minutes")
+            Text("Charts show the last 15 minutes")
             Spacer(minLength:8)
             Text(count > 1 ? "Click a host to view it · ⌘1–⌘\(min(9,count))" : "Click to view it · ⌘1")
         }.font(.system(size:11)).foregroundStyle(Ink.muted).lineLimit(1)
     }
 
-    private func legend(_ color: String,_ name: String) -> some View {
-        HStack(spacing:5) {
-            RoundedRectangle(cornerRadius:2).fill(Color(color)).frame(width:8,height:8)
-            Text(name)
-        }
-    }
 
     private func select(_ target: SystemTarget) {
         m.switchTo(target)
@@ -214,6 +205,25 @@ struct HostCardView: View {
             }
             soloPill
             Spacer(minLength:4)
+            headerSide
+        }
+    }
+
+    /// The main panel's corner figure: spare CPUs, green, amber or red.
+    @ViewBuilder private var headerSide: some View {
+        if case .stale(let seconds) = card.phase {
+            Text("Last known · " + ago(seconds)).font(.system(size:11,weight:.medium)).foregroundStyle(Ink.warn).lineLimit(1)
+        } else if card.cpu != nil, let free = card.free {
+            // Beside a solo pill the word drops before the number is cut.
+            ViewThatFits(in:.horizontal) {
+                Text(card.budgetLimited ? "\(balance(free)) of \(card.budget ?? 0) free" : available(free))
+                Text(balance(free))
+            }
+            .font(.system(size:13,weight:.semibold)).monospacedDigit()
+            .foregroundStyle(tone(card.freeTone)).lineLimit(1)
+            .contentTransition(.numericText()).animation(motion,value:free)
+            .help(available(free))
+        } else {
             Text(card.cpuText).font(.system(size:12)).foregroundStyle(Ink.muted).lineLimit(1).fixedSize()
         }
     }
@@ -250,9 +260,10 @@ struct HostCardView: View {
     private var live: some View {
         VStack(alignment:.leading,spacing:0) {
             hero.frame(height:38)
-            CPUBar(cpu:card.cpu,motion:motion).frame(height:8).padding(.top,8)
+            CPUBar(cpu:card.cpu,motion:motion).frame(height:8).padding(.top,6)
+            split.frame(height:15).padding(.top,7)
             CPUSpark(spark:card.cpuSpark,cpus:card.cpus,budget:card.budget,gray:false)
-                .frame(height:46).padding(.top,10)
+                .frame(height:40).padding(.top,8)
             stats.frame(height:34).padding(.top,12)
             holdLine.frame(height:16).padding(.top,6)
             Spacer(minLength:10)
@@ -266,22 +277,34 @@ struct HostCardView: View {
     }
 
     private var hero: some View {
-        HStack(alignment:.firstTextBaseline,spacing:5) {
-            Text(card.free.map(balance) ?? "—").font(.system(size:32,weight:.bold)).monospacedDigit()
-                .contentTransition(.numericText()).animation(motion,value:card.free)
-            Text("free").font(.system(size:14,weight:.semibold))
+        HStack(alignment:.firstTextBaseline,spacing:4) {
+            Text(card.cpus.map { String($0) } ?? "—")
+            Text(card.cpus == 1 ? "CPU" : "CPUs").font(.system(size:13,weight:.semibold))
             Spacer(minLength:4)
-            heroSide
+            Text(card.cpu.map { "\(Int(($0.busy*100).rounded()))%" } ?? "—")
+                .contentTransition(.numericText()).animation(motion,value:card.cpu?.busy)
+            Text("busy").font(.system(size:13,weight:.semibold))
         }
-        .foregroundStyle(tone(card.freeTone))
-        .lineLimit(1).minimumScaleFactor(0.8)
+        .font(.system(size:30,weight:.bold)).monospacedDigit().foregroundStyle(Ink.main)
+        .lineLimit(1).minimumScaleFactor(0.75)
     }
 
-    @ViewBuilder private var heroSide: some View {
-        if case .stale(let seconds) = card.phase {
-            Text("Last known · " + ago(seconds)).font(.system(size:11,weight:.medium)).foregroundStyle(Ink.warn)
-        } else if let cpu = card.cpu {
-            Text("\(Int((cpu.busy*100).rounded()))% busy").font(.system(size:12)).foregroundStyle(Ink.muted)
+    /// Jobs + Other + Idle = the host's CPUs, under the bar as in the main panel.
+    private var split: some View {
+        HStack(spacing:0) {
+            part("RSP0","Jobs",card.cpu?.jobs)
+            Spacer(minLength:4)
+            part("RSP1","Other",card.cpu?.other)
+            Spacer(minLength:4)
+            part("RSEdge","Idle",card.cpu?.idle)
+        }.font(.system(size:11)).lineLimit(1)
+    }
+
+    private func part(_ color: String,_ name: String,_ value: Double?) -> some View {
+        HStack(spacing:4) {
+            Circle().fill(Color(color)).frame(width:7,height:7)
+            Text(name).foregroundStyle(Ink.muted)
+            Text(decimal(value)).fontWeight(.semibold).monospacedDigit()
         }
     }
 

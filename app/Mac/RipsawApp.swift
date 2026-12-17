@@ -103,7 +103,7 @@ func decimal(_ n: Double?, places: Int = 1) -> String {
 }
 /// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
 /// the server reports it. A new task can start at 1.0 or more.
-func available(_ n: Double) -> String { balance(n) + " available" }
+func available(_ n: Double) -> String { balance(n) + " free" }
 /// One name for each disk pacing mode, everywhere it shows: Auto, Watching only, Off.
 func diskModeName(_ mode: String?) -> String {
     switch mode {

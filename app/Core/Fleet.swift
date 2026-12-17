@@ -294,6 +294,9 @@ struct HostCard {
         return max(0,last - first)
     }
 
+    /// The pool's budget, not idle CPUs, caps what is available.
+    var budgetLimited: Bool { budget.map { b in cpus.map { b < $0 } ?? false } ?? false }
+
     var cpuText: String {
         guard let cpus else { return "" }
         let text = taskCount(cpus,"CPU")
