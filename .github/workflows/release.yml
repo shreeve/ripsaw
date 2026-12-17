@@ -36,6 +36,7 @@ jobs:
       - name: Build and test the archive on its target platform
         env:
           PLATFORM: ${{ matrix.platform }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ matrix.platform == 'osx-arm64' && secrets.SPARKLE_ED_PRIVATE_KEY || '' }}
         run: |
           tag=v0.0.1
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
@@ -44,7 +45,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ripsaw-${{ matrix.platform }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/appcast.xml
           if-no-files-found: error
 
   attest:
@@ -62,7 +66,9 @@ jobs:
           path: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
 
   publish:
     needs: attest
@@ -89,10 +95,15 @@ jobs:
             test "$(tar -xOf "$file" "${file%.tar.gz}/RELEASE")" = "$tag $GITHUB_SHA"
             assets+=("$file")
           done
+          # The Mac app's Sparkle update and its feed.
+          test -s "Ripsaw-$tag.zip"
+          grep -q "releases/download/$tag/Ripsaw-$tag.zip" appcast.xml
+          grep -q "<sparkle:version>${tag#v}</sparkle:version>" appcast.xml
+          assets+=("Ripsaw-$tag.zip")
           sums="ripsaw-$tag-checksums.txt"
           sha256sum "${assets[@]}" > "$sums"
           sha256sum -c "$sums"
           gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
             --title "Ripsaw $tag" --generate-notes \
-            --notes "Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. Reopen the app to load a new build. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
-            "${assets[@]}" "$sums"
+            --notes "Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. The app updates itself (Ripsaw → Check for Updates…), then brings the CLI and pool to the same release. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
+            "${assets[@]}" "$sums" appcast.xml

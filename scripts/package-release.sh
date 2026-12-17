@@ -39,15 +39,51 @@ if [[ $platform == osx-* ]]; then
   codesign --verify --strict "$pkg/ripsaw"
   xcodebuild -quiet -project app/Ripsaw.xcodeproj -scheme Ripsaw -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$tmp/DerivedData" \
-    MARKETING_VERSION="${tag#v}" build
+    MARKETING_VERSION="${tag#v}" CURRENT_PROJECT_VERSION="${tag#v}" build
   app="$pkg/Ripsaw.app"
   ditto "$tmp/DerivedData/Build/Products/Release/Ripsaw.app" "$app"
   plist="$app/Contents/Info.plist"
-  [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${tag#v}" ]] ||
+  # Sparkle compares the appcast's sparkle:version with CFBundleVersion.
+  [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${tag#v}" &&
+     $(plutil -extract CFBundleVersion raw "$plist") == "${tag#v}" ]] ||
     fail "app version mismatch"
+  [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || fail "Sparkle.framework missing"
   plutil -insert RipsawCommit -string "$rev" "$plist"
   codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
   codesign --verify --strict --deep --all-architectures -R='identifier "com.shreeve.ripsaw"' "$app"
+  # Sparkle: the Apple-silicon build (the app is universal) publishes the update
+  # archive and appcast.xml, signed with the release key. A tag build must have it.
+  if [[ $platform == osx-arm64 ]]; then
+    if [[ -n ${SPARKLE_ED_PRIVATE_KEY:-} ]]; then
+      zip="Ripsaw-$tag.zip"
+      ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$zip"
+      sign="$tmp/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+      [[ -x $sign ]] || fail "Sparkle sign_update missing"
+      enclosure=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign" --ed-key-file - "dist/$zip")
+      [[ $enclosure == *'sparkle:edSignature="'*'length="'* ]] || fail "Sparkle signing failed"
+      repo=${GITHUB_REPOSITORY:-shreeve/ripsaw}
+      cat > dist/appcast.xml <<APPCAST
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Ripsaw</title>
+    <item>
+      <title>Ripsaw ${tag#v}</title>
+      <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
+      <sparkle:version>${tag#v}</sparkle:version>
+      <sparkle:shortVersionString>${tag#v}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>Ripsaw $tag. After the app restarts it brings the command-line tool and the pool to the same release.</p><p><a href="https://github.com/$repo/releases/tag/$tag">Release notes</a></p>]]></description>
+      <enclosure url="https://github.com/$repo/releases/download/$tag/$zip" type="application/octet-stream" $enclosure />
+    </item>
+  </channel>
+</rss>
+APPCAST
+      xmllint --noout dist/appcast.xml || fail "invalid appcast.xml"
+    elif [[ ${GITHUB_REF:-} == refs/tags/* ]]; then
+      fail "SPARKLE_ED_PRIVATE_KEY is required to publish the Mac update"
+    fi
+  fi
 fi
 info=$(RIPSAW_HOME="$tmp/pool" "$pkg/ripsaw" version)
 [[ $info == "$(printf 'Client %s\nPool   not running\nRelease %s' "$rev" "$tag")" ]] ||

@@ -4,6 +4,7 @@ import AppKit
 @main
 struct RipsawApp: App {
     @State private var model = Monitor()
+    @StateObject private var updates = Updates()
 
     var body: some Scene {
         Window("Ripsaw", id:"main") {
@@ -14,6 +15,7 @@ struct RipsawApp: App {
                     model.sizePreviewWindow()
                     #endif
                     model.ensureStarted()
+                    Updates.catchUpCLI(model.endpoint.executable)
                 }
 
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.shutdown() }
@@ -23,6 +25,9 @@ struct RipsawApp: App {
         .defaultSize(width:1240,height:792)
         .commands {
             @Bindable var model = self.model
+            CommandGroup(after:.appInfo) {
+                Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
+            }
             CommandGroup(replacing:.newItem) {
                 Button("New Job…") { model.sheet = .submit }.keyboardShortcut("n").disabled(!model.canSubmit)
             }
