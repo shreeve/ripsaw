@@ -20,6 +20,8 @@ struct Solo: Codable, Equatable {
     let label, state: String
     var why: String?
     var draining, ordinary_turns: Int?
+    // While draining: the oldest other running task and its job.
+    var oldest_start_ms, oldest_job: Int?
     var exclusive: Bool { state == "active" || state == "ending" }
     var title: String {
         switch state {
@@ -86,7 +88,7 @@ struct Job: Decodable, Identifiable, Story {
     var held, output_dir: String?
     var solo: Bool?
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
-    var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms: Int?
+    var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
     var resolved: Int { done + failed }
 
@@ -138,6 +140,7 @@ struct Status: Decodable {
     let tasks: [Attempt]
     // Newer servers: available = min(budget − charge, host idle), and totals since start.
     var available, charge, host_idle: Double?
+    var cpu_limit: String?
     var done_total, failed_total: Int?
 }
 
@@ -148,8 +151,14 @@ struct InputProgress: Codable, Story {
     var submitted_ms: Int?
     var started: Int?
     var max, finished_n, finished_wall_ms, finished_cpu_ms, fast_exits, retried, asleep: Int?
-    var timeout_ms, eta_lo_ms, eta_hi_ms: Int?
+    var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
+    // A label with several jobs: one entry per job (running ones first, at
+    // most 16) with its own counts. Entries decode as InputProgress too.
+    var running, waiting: Int?
+    var held: String?
+    var jobs: [InputProgress]?
+    var omitted_jobs: Int?
 
     // The fraction, bar and pace all advance on terminal outcomes only.
     var completed: Int { done + failed }
@@ -183,7 +192,25 @@ struct Group: Codable, Identifiable {
     var other: Bool?
     var progress: InputProgress?
     var band: Int?
-    var id: String { other == true ? "remainder" : "label:" + label }
+    var member: Bool?
+    var id: String {
+        if other == true { return "remainder" }
+        if member == true { return "job:\(progress?.job_id ?? 0)" }
+        return "label:" + label
+    }
+
+    /// One row per job for a label with several, from the server's list.
+    /// Per-job CPU is not in the feed, so it stays unknown.
+    var members: [Group] {
+        guard jobs > 1, let list = progress?.jobs else { return [] }
+        return list.compactMap { p in
+            guard let running = p.running, let waiting = p.waiting,
+                  p.valid(jobs:1,live:running,waiting:waiting) else { return nil }
+            return Group(label:label,jobs:1,live:running,queued:waiting,cpus:nil,
+                         holds:waiting > 0 ? [p.held ?? "unreported":waiting] : [:],
+                         progress:p,band:band,member:true)
+        }
+    }
     // The owner's line above the bar: "324 finished · 1,566 waiting · 2,003 total".
     // Running sits under the label and failed shows apart in red, so the
     // parts still add up to the total. A single task reads as one word.
@@ -224,6 +251,7 @@ struct Pool: Codable {
     var solo: Solo?
     // Newer servers only. available never exceeds what the host has idle.
     var available, host_idle: Double?
+    var cpu_limit: String?
     var done_total, failed_total: Int?
     var spare: Double { available ?? balance }
 }
@@ -330,7 +358,7 @@ struct Snapshot {
         let pool = Pool(pid: s.pid, budget: s.budget, balance: s.balance, charge: Double(s.budget) - s.balance,
                         max_live: s.max_live, sample_ms: s.sample_ms, jobs: s.jobs.count, live: s.tasks.count,
                         queued: queued, starts: s.starts.map(String.init), solo: s.solo,
-                        available: s.available, host_idle: s.host_idle, done_total: s.done_total, failed_total: s.failed_total)
+                        available: s.available, host_idle: s.host_idle, cpu_limit: s.cpu_limit, done_total: s.done_total, failed_total: s.failed_total)
         let metrics = Metrics(host: s.host, memory_state: s.memory?.state ?? "unavailable", memory_guard: s.memory_pressure,
                               disk_mode: s.disk?.mode, disk_state: s.disk?.state, disk_waiting: s.disk?.waiting)
         let r = Reading(stream: "local-\(s.pid)", seq: seq, stamp: s.now_ms ?? Int(Date().timeIntervalSince1970 * 1000),

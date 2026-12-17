@@ -44,6 +44,7 @@ struct WatchFrame: Decodable {
     let pid, budget, max_live, sample_ms: Int?
     let balance: Double?
     let available, host_idle: Double?
+    let cpu_limit: String?
     let done_total, failed_total: Int?
     let starts: UInt64?
     let accounting: String?
@@ -79,7 +80,7 @@ struct WatchFrame: Decodable {
         let p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
                      max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,
                      live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo,
-                     available: available, host_idle: host_idle, done_total: done_total, failed_total: failed_total)
+                     available: available, host_idle: host_idle, cpu_limit: cpu_limit, done_total: done_total, failed_total: failed_total)
         let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
                         disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,
                         io_sample_ms: rates?.window_ms,
@@ -827,7 +828,7 @@ extension History {
         var span = 0, delta = 0, lastChange = Int.max
         for row in values.reversed() {
             let age = end - row.stamp
-            guard age <= 60_000, let prior = row.groups.first(where: { $0.id == group.id })?.progress,
+            guard age <= 60_000, let prior = Self.progress(ofJob:id,in:row),
                   prior.job_id == id, prior.total == p.total, prior.withdrawn == 0,
                   prior.done <= p.done, prior.failed <= p.failed else { break }
             span = age
@@ -845,6 +846,15 @@ extension History {
 
     // The owner's line below the bar: "48m 46s elapsed · 34s average · ~17m 50s ETA".
     // Any part that is unknown is left out rather than shown as a dash.
+    /// A job's progress in a reading, whether it has a row or sits in a label's list.
+    static func progress(ofJob id:Int, in r:Reading) -> InputProgress? {
+        for g in r.groups {
+            if g.progress?.job_id == id { return g.progress }
+            if let m = g.progress?.jobs?.first(where:{ $0.job_id == id }) { return m }
+        }
+        return nil
+    }
+
     func timing(for group:Group) -> String? {
         guard let stamp = values.last?.stamp else { return nil }
         var pieces = [String]()
@@ -862,11 +872,15 @@ extension History {
     /// The ETA, or why there is none: too few finishes, or what holds the work.
     /// A label with several jobs gets no estimate: its slope is not a throughput.
     func outlook(for group:Group) -> String? {
-        if let text = group.progress?.serverETA { return text }
+        // The hold names the cause; the server's waiting_for_cpu covers any hold.
         if group.live == 0 && group.queued > 0 { return group.waitText }
+        // Five finishes never come for a job with five tasks or fewer.
+        let small = (group.progress?.total ?? 0) <= 5
+        if let p = group.progress, p.eta_reason == "too_few" && small { return nil }
+        if let text = group.progress?.serverETA { return text }
         guard let p = group.progress, p.job_id != nil, group.live > 0 else { return nil }
         if let eta = pace(for:group)?.eta { return etaText(eta) }
-        return p.completed < 5 && group.queued > 0 ? "ETA after 5 finish" : nil
+        return p.completed < 5 && group.queued > 0 && !small ? "ETA after 5 finish" : nil
     }
 
     /// Average task time. Prefer the server's sums over finished tasks.
@@ -891,19 +905,34 @@ extension History {
             return "\(g.label) (\(g.jobs.formatted()) jobs, \(g.live.formatted()) running)"
         }
         func solo(_ s:Solo, own:Bool) -> String {
-            let who = own ? "It wants \(place) to itself" : "Waiting: \(s.label) (job \(s.id)) wants \(place) to itself"
+            let who = own ? "It" : "Blocked: \(s.label) (job \(s.id))"
             switch s.state {
             case "waiting":
-                return who + (s.ordinary_turns.map { " and lets other jobs take \($0.formatted()) more turns first." } ?? " and lets other jobs take a turn first.")
+                return who + " wants \(place) to itself and lets other jobs take " + (s.ordinary_turns.map { "\($0.formatted()) more turns" } ?? "a turn") + " first."
             case "draining":
-                let busy = r.groups.filter { $0.live > 0 && $0.label != s.label }
-                var names = busy.prefix(3).map(running)
-                if busy.count > 3 { names.append("\(busy.count-3) more labels") }
+                // Jobs with running tasks, from single-job rows and label lists.
+                var busy = [(id:Int,label:String)]()
+                for g in r.groups {
+                    if let id = g.progress?.job_id, g.live > 0 { busy.append((id,g.label)) }
+                    for m in g.progress?.jobs ?? [] where (m.running ?? 0) > 0 { if let id = m.job_id { busy.append((id,g.label)) } }
+                }
+                busy.removeAll { $0.id == s.id }
+                if let id = s.oldest_job {
+                    let name = busy.first { $0.id == id }.map { $0.label + " " } ?? ""
+                    let age = s.oldest_start_ms.map { ", running " + duration(Swift.max(0,r.stamp-$0)/1000) } ?? ""
+                    let others = busy.filter { $0.id != id }.count
+                    return who + " is waiting for \(name)(job \(id)\(age))" +
+                        (others > 0 ? " and \(others) other running " + (others == 1 ? "job" : "jobs") : "") +
+                        " to finish, then runs alone on \(place)."
+                }
+                let groups = r.groups.filter { $0.live > 0 && $0.label != s.label }
+                var names = groups.prefix(3).map(running)
+                if groups.count > 3 { names.append("\(groups.count-3) more labels") }
                 if names.isEmpty, let n = s.draining { names = ["\(n.formatted()) running tasks"] }
                 let list = names.count > 1 ? names.dropLast().joined(separator:", ") + " and " + names.last! : names.first ?? "running tasks"
-                return who + " and is waiting for \(list) to finish."
+                return who + " is waiting for \(list) to finish, then runs alone on \(place)."
             default:
-                return who + " and has it now" + (soloTimer.map { " (for \($0.clock(at:r.stamp)))" } ?? "") + "."
+                return who + " has \(place) to itself" + (soloTimer.map { " (for \($0.clock(at:r.stamp)))" } ?? "") + "."
             }
         }
         let lines = group.holds.keys.sorted().map { reason -> String in

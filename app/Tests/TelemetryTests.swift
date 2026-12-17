@@ -893,13 +893,42 @@ extension TelemetryTests {
         let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
         var pool = r.pool
         pool.solo = Solo(id:583,label:"rig:timing",state:"draining",draining:1)
+        pool.solo?.oldest_job = 525
+        pool.solo?.oldest_start_ms = 1000
         let busy = Group(label:"emdb:test",jobs:1,live:1,progress:InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:525,first_start_ms:1000))
         let held = Group(label:"emdb:model",jobs:4,queued:704,holds:["solo job 583":704])
         var h = History()
         _ = h.add(Reading(stream:"p",seq:2,stamp:1000+5_220_000,pool:pool,groups:[busy,held],system:r.system),uptime:0)
         XCTAssertEqual(h.blocker(for:held,host:"pup"),
-            "Waiting: rig:timing (job 583) wants pup to itself and is waiting for emdb:test (job 525, running 1h 27m) to finish.")
+            "Blocked: rig:timing (job 583) is waiting for emdb:test (job 525, running 1h 27m) to finish, then runs alone on pup.")
         XCTAssertEqual(h.nextMove(for:held),"after rig:timing's solo run")
         XCTAssertNil(h.blocker(for:busy,host:"pup"))
+    }
+}
+
+extension TelemetryTests {
+    // The server lists each job of a multi-job label under progress.jobs.
+    func testLabelWithSeveralJobsYieldsOneRowPerJob() throws {
+        let field = #""progress":{"total":30,"done":5,"failed":1,"withdrawn":0,"retried":2,"jobs":[{"job_id":587,"total":10,"done":5,"failed":1,"withdrawn":0,"running":2,"waiting":2,"held":"cpu","max":2,"eta_reason":"too_few"},{"job_id":590,"total":20,"done":0,"failed":0,"withdrawn":0,"running":0,"waiting":20,"held":"cpu"}],"omitted_jobs":1},"holds":{"cpu":22}"#
+        let json = overview.replacingOccurrences(of:#""jobs":1,"running":1,"waiting":0,"cpus":null,"holds":{}"#,with:#""jobs":2,"running":2,"waiting":22,"cpus":1.5,"# + field)
+            .replacingOccurrences(of:#""counts":{"jobs":5,"running":1,"waiting":4}"#,with:#""counts":{"jobs":6,"running":2,"waiting":26},"available":0.4,"cpu_limit":"host idle","host_idle":0.4,"done_total":12,"failed_total":1"#)
+        let frame = try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8))
+        let r = try frame.overview()
+        XCTAssertEqual(r.pool.cpu_limit,"host idle")
+        XCTAssertEqual(r.pool.spare,0.4)
+        XCTAssertEqual(r.pool.done_total,12)
+        let rows = r.groups[0].members
+        XCTAssertEqual(rows.map { $0.progress?.job_id },[587,590])
+        XCTAssertEqual(rows[0].taskSummary,"5 finished · 1 failed · 2 waiting · 10 total")
+        XCTAssertEqual(rows[1].waitText,"waiting for CPU")
+        XCTAssertEqual(r.groups[0].progress?.omitted_jobs,1)
+        XCTAssertNotEqual(rows[0].id,r.groups[0].id)
+        var h = History()
+        _ = h.add(r,uptime:0)
+        XCTAssertEqual(h.outlook(for:rows[0]),"ETA after 5 finish")
+        var solo = rows[1]
+        solo.holds = ["solo job 8":20]
+        solo.progress?.eta_reason = "waiting_for_cpu"
+        XCTAssertEqual(h.outlook(for:solo),"blocked by solo job 8")
     }
 }

@@ -179,6 +179,21 @@ struct Overview: View {
                                 .modifier(FinishedFade(time:ended?.time))
                                 .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
                                 Ink.line.frame(height:1).padding(.horizontal,13)
+                                // A label with several jobs heads one row per job.
+                                ForEach(g.members) { job in
+                                    Button { m.browse(g.label, job:job.progress?.job_id) } label: {
+                                        WorkloadRow(group:job, history:m.session.history, finished:false,
+                                                    compact:m.viewSize < 2, narrow:area.size.width < 865)
+                                            .padding(.leading,42).padding(.trailing,13).frame(height:m.row+33)
+                                            .contentShape(Rectangle())
+                                    }
+                                    Ink.line.opacity(0.5).frame(height:1).padding(.leading,55).padding(.trailing,13)
+                                }
+                                if let n = g.progress?.omitted_jobs, n > 0, !g.members.isEmpty {
+                                    Text("and \(taskCount(n,"more job"))").foregroundStyle(Ink.muted).font(.system(size:12))
+                                        .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,55).frame(height:26)
+                                    Ink.line.frame(height:1).padding(.horizontal,13)
+                                }
                             }
                         }.padding(.top,3)
                     }
@@ -210,6 +225,8 @@ private struct WorkloadRow: View {
     let narrow: Bool
     private var color: Color { workloadColor(group.band) }
 
+    private var member: Bool { group.member == true }
+
     private var subtitle: String {
         if finished { return "Finished" }
         if group.progress == nil { return taskCount(group.jobs,"job") }
@@ -219,15 +236,18 @@ private struct WorkloadRow: View {
     var body: some View {
         HStack(spacing:narrow ? 12 : 20) {
             HStack(spacing:10) {
-                Image(systemName:finished ? "checkmark" : "terminal")
-                    .font(.system(size:14,weight:.semibold)).foregroundStyle(color)
-                    .frame(width:32,height:32).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                if !member {
+                    Image(systemName:finished ? "checkmark" : "terminal")
+                        .font(.system(size:14,weight:.semibold)).foregroundStyle(color)
+                        .frame(width:32,height:32).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                }
                 VStack(alignment:.leading,spacing:5) {
-                    Text(group.label).font(.system(size:compact ? 13 : 15,weight:.semibold)).truncationMode(.middle)
+                    Text(member ? "Job #" + String(group.progress?.job_id ?? 0) : group.label)
+                        .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.middle)
                     Text(subtitle)
                         .foregroundStyle(finished ? Ink.good : Ink.muted)
                 }
-            }.frame(width:narrow ? 156 : 185,alignment:.leading)
+            }.frame(width:(narrow ? 156 : 185) - (member ? 29 : 0),alignment:.leading)
             VStack(alignment:.leading,spacing:compact ? 4 : 6) {
                 HStack(spacing:5) {
                     if let c = group.counts {
@@ -252,7 +272,8 @@ private struct WorkloadRow: View {
             }
             if !finished {
                 VStack(alignment:.trailing,spacing:5) {
-                    Text(decimal(group.cpus) + " CPUs").fontWeight(.semibold)
+                    // The feed has no per-job CPU; the label row above carries it.
+                    if !member { Text(decimal(group.cpus) + " CPUs").fontWeight(.semibold) }
                     // The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks.
                     if group.live > 0, let cpus = group.cpus {
                         Text(decimal(cpus/Double(group.live),places:2) + " each").foregroundStyle(Ink.muted)
@@ -457,7 +478,9 @@ struct Machine: View {
         guard let spare = p.available else {
             return "Available is " + budget + ", the higher of its last two readings. It ignores other programs, so it can exceed idle CPU." + tail
         }
-        if let idle = p.host_idle, idle < p.balance - 0.05, abs(spare - idle) < 0.05 {
+        // The server names the term that holds starts; otherwise the smaller one.
+        let byIdle = p.cpu_limit.map { $0 == "host idle" } ?? (p.host_idle.map { $0 < p.balance - 0.05 && abs(spare - $0) < 0.05 } ?? false)
+        if byIdle, let idle = p.host_idle {
             return "Limited by idle CPU: other programs use the rest. \(decimal(idle)) CPUs are idle; " + budget + " would allow \(decimal(p.balance))." + tail
         }
         return "Limited by the budget: " + budget + (p.host_idle.map { ". \(decimal($0)) CPUs are idle." } ?? ".") + tail

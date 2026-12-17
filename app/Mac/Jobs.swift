@@ -383,9 +383,21 @@ struct LabelStory: View {
                 if let p = g.progress, p.withdrawn > 0 { Text("· \(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn) }
             }.fontWeight(.semibold)
             if let t = history.timing(for:g) { Text(t).foregroundStyle(Ink.muted) }
-            if g.jobs > 1 {
-                Text("This host's feed sums these \(g.jobs.formatted()) jobs, so it has no per-job counts or ETA.")
+            if g.jobs > 1 && g.members.isEmpty {
+                Text("This host's Ripsaw sums these \(g.jobs.formatted()) jobs; update it for per-job counts and ETAs.")
                     .font(.caption).foregroundStyle(Ink.muted)
+            }
+            ForEach(g.members) { job in
+                VStack(alignment:.leading,spacing:3) {
+                    HStack(spacing:4) {
+                        Text("Job #" + String(job.progress?.job_id ?? 0)).fontWeight(.semibold)
+                        Text("· " + (job.live > 0 ? "\(job.live.formatted()) running · " : "") + job.taskSummary)
+                    }
+                    if let t = history.timing(for:job) { Text(t).foregroundStyle(job.live == 0 && job.queued > 0 ? Ink.warn : Ink.muted) }
+                }.font(.system(size:12)).padding(.leading,38)
+            }
+            if let n = g.progress?.omitted_jobs, n > 0, !g.members.isEmpty {
+                Text("and \(taskCount(n,"more job"))").font(.system(size:12)).foregroundStyle(Ink.muted).padding(.leading,38)
             }
             if let why = history.blocker(for:g,host:host) {
                 Label(why,systemImage:"clock").foregroundStyle(Ink.warn)
