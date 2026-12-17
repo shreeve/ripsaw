@@ -110,16 +110,33 @@ On pop on 2026-12-16, status showed +4.8 available on a host at 100% busy. Progr
 
 Available is now `min(balance, host idle)`, and admission spends that same number. Host idle follows the charge's rule: the lower of two readings, less unmeasured launches. An unread host falls back to the balance. An empty pool may always start one task, so outside load can slow the pool but never starve it. The tests are `TestHostIdleCapsAvailable`, `TestHostIdleValveFromEmptyPool` and `TestStatusAvailable`. The suite runs its live pools with `--host-idle=false` so the test host's load cannot change admission.
 
+## One stuck attempt cancelled a batch
+
+On burst on 2026-12-17, emdb's attached `run -n 20292` (job 24962, `-t 20m`) returned at 05:51:51 with about 600 tasks done and 19,654 never started. Nobody cancelled it and the pool never restarted. The burst ZFS pool was saturated, and about 100 inject drivers sat in uninterruptible I/O. After an attempt's root exited, the pool wrote `cgroup.kill` and waited five seconds for the group to empty. A process in D state cannot die until its I/O returns. The wait timed out, and the cleanup error cancelled the **whole job**. The client printed `cgroup cleanup failed` and exited 125, but its stderr went to `/dev/null`, and the pool logged nothing. The evidence left behind was 375 empty attempt groups under the emdb project that the pool never removed. Thanks to emdb and the critic for the timeline.
+
+A cleanup failure now fails only that attempt, with 125, under the job's usual retry rule. Its group lingers and the pool removes it once it empties. A busy project directory is no longer anyone's failure. `status --json` reports `lingering_groups`. Every early end now names its cause in the pool's log and to the client, with the job ID, the canceller's PID and the count never started. A client that leaves on a signal or a lost connection says so first. An attached client that stops reading no longer loses its job to a two-second write deadline. The tests are `TestCleanupFailureFailsOnlyTheAttempt`, `TestLingeringAttemptGroup` and `TestEarlyEndReasons`.
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous
 binary more than 25 minutes after accepting a new target. Both had zero
-queued tasks but still owned running children. A pause inside dispatch
-would strand accepted work and prevent the very condition needed to switch.
-An optional [bounded drain](DESIGN.md#updating-a-busy-pool) waits before
-submission instead. Test it with a connected job, an accepted batch, a
-late detached caller and a real process handoff. Also check timeout and
-updater exit so a failed upgrade cannot leave a stale admission lock.
+queued tasks but still owned running children. On 2026-12-17 burst had
+24,000 tasks queued behind a pending switch, and pup and pop were in the
+same state. A switch that needs an idle pool can wait for days. A pause
+inside dispatch would strand accepted work and prevent the very condition
+needed to switch. The bounded `--drain` only shortened the wait.
+
+The pool now [hands over at once](DESIGN.md#updating-a-busy-pool). It
+stops between events, saves everything, lets the new executable check
+the state, and execs in place. The PID keeps its children, so nothing
+needs relaying and there is one CPU charge. The one hazard was a
+goroutine that had reaped a child and not yet posted its exit when
+`exec` discarded it. Only the loop reaps now. Test it with hundreds of
+queued inputs, running tasks that fail, time out and exit nonzero, a
+detached job and a stream of new submissions across the switch
+(`TestHandoverUnderLoad`), a connected job reading stdin
+(`TestHandoverKeepsConnectedJob`), a failed check or exec
+(`TestHandoverRollback`) and a delegated cgroup pool (`TestDelegatedPool`).
 
 ## How to recognize a regression
 

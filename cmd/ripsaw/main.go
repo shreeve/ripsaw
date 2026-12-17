@@ -9,9 +9,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -65,7 +67,7 @@ func cli(args []string) int {
 	switch r.Op {
 	case "update":
 		const updateUsage = "usage: ripsaw update [--app | --cli-only] [--drain DURATION]"
-		drain := f.Duration("drain", 0, "wait this long for accepted jobs while new callers defer submission (e.g. 2m)")
+		drain := f.Duration("drain", 0, "for a pool before v0.2.2: wait this long for it to empty while new callers defer submission (e.g. 2m)")
 		app := f.Bool("app", false, "install Ripsaw.app on macOS even if absent")
 		cliOnly := f.Bool("cli-only", false, "skip the Mac app")
 		f.Usage = func() {
@@ -84,6 +86,16 @@ func cli(args []string) int {
 		return 0
 	case "_resume":
 		if err := resumePool(args[1:]); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "_handover":
+		if err := resumeHandover(args[1:]); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	case "_handover-check":
+		if err := checkHandover(); err != nil {
 			return fail(1, err)
 		}
 		return 0
@@ -282,6 +294,13 @@ func projectName(dir string) string {
 
 const retryHandoff = -2
 
+func jobName(id int64) string {
+	if id == 0 {
+		return "the job"
+	}
+	return fmt.Sprintf("job %d", id)
+}
+
 func call(c *net.UnixConn, r request, asJSON bool) int {
 	start := time.Now()
 	version := r.Op == "version"
@@ -291,14 +310,39 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 	if err := send(c, r); err != nil {
 		return fail(1, err)
 	}
+	attached := r.Op == "run" && !r.Detach
+	var job atomic.Int64
+	if attached {
+		// Say why the client is leaving before its job finished, then die
+		// by the same signal as before so callers see the same status.
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(signals)
+		go func() {
+			sig, ok := <-signals
+			if !ok {
+				return
+			}
+			fmt.Fprintf(os.Stderr, "\nripsaw: %v received, leaving %s. The pool cancels a job whose client disconnects.\n", sig, jobName(job.Load()))
+			signal.Reset(sig)
+			syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+		}()
+	}
 	dec := json.NewDecoder(c)
 	for first := true; ; first = false {
 		var msg reply
 		if err := dec.Decode(&msg); err != nil {
+			if attached {
+				return fail(1, fmt.Sprintf("lost the pool connection before %s finished (%v). The pool cancels a job whose client disconnects. Check ripsaw status", jobName(job.Load()), err))
+			}
 			return fail(1, fmt.Errorf("lost pool: %w", err))
 		}
 		if first && msg.Retry {
 			return retryHandoff
+		}
+		if msg.Accepted != 0 && msg.More {
+			job.Store(int64(msg.Accepted))
+			continue
 		}
 		if msg.Notice != "" {
 			if r.Progress {
@@ -333,6 +377,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 			if r.Spec.Solo && msg.Code == 2 {
 				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
+			}
+			if msg.Unstarted > 0 {
+				return fail(msg.Code, fmt.Sprintf("job %d ended early, %s. %d of %d tasks never started", msg.Job, msg.Error, msg.Unstarted, r.Spec.Count))
 			}
 			return fail(msg.Code, msg.Error)
 		}

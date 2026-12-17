@@ -1,0 +1,162 @@
+package pool
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Saved is the whole admission state, for an update handover that replaces
+// the program image while jobs are queued and tasks are running. Disk
+// evidence is left out: it expires within 1,250 ms and a fresh reading
+// must establish it again.
+type Saved struct {
+	NextID     int            `json:"next_id"`
+	Jobs       []SavedJob     `json:"jobs"`
+	Tasks      []SavedTask    `json:"tasks"`
+	Projects   []SavedProject `json:"projects"`
+	Solo       int            `json:"solo,omitempty"` // job ID of the barrier owner
+	Idle       [2]float64     `json:"idle"`
+	IdleKnown  bool           `json:"idle_known,omitempty"`
+	LastSample time.Time      `json:"last_sample"`
+}
+
+type SavedJob struct {
+	Spec
+	ID        int            `json:"id"`
+	Running   int            `json:"running"`
+	Done      int            `json:"done"`
+	Failed    int            `json:"failed"`
+	Retried   int            `json:"retried"`
+	Cancelled bool           `json:"cancelled,omitempty"`
+	Next      int            `json:"next"`
+	Retry     []SavedAttempt `json:"retry,omitempty"`
+	Service   float64        `json:"service"`
+	Warm      bool           `json:"warm,omitempty"`
+	Turn      bool           `json:"turn,omitempty"` // owed an ordinary start after a solo
+}
+
+type SavedAttempt struct {
+	Index int `json:"index"`
+	Try   int `json:"try"`
+}
+
+type SavedTask struct {
+	Job             int           `json:"job"`
+	Index           int           `json:"index"`
+	Try             int           `json:"try"`
+	Started         time.Time     `json:"started"`
+	CPU             time.Duration `json:"cpu"`
+	Rate            float64       `json:"rate"`
+	Previous        float64       `json:"previous"`
+	Pending         bool          `json:"pending,omitempty"`
+	PreviousPending bool          `json:"previous_pending,omitempty"`
+	Misses          int           `json:"misses,omitempty"`
+	Quiet           int           `json:"quiet,omitempty"`
+	Wide            bool          `json:"wide,omitempty"`
+	LastRead        time.Time     `json:"last_read"`
+}
+
+type SavedProject struct {
+	Name    string  `json:"name"`
+	Service float64 `json:"service"`
+	Weight  int     `json:"weight"`
+}
+
+// Save copies the state in queue order. Live tasks follow the order of
+// the tasks argument so the caller can pair them with its own records.
+func (p *Pool) Save(tasks []*Task) Saved {
+	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample}
+	for _, j := range p.Jobs {
+		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
+			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j]}
+		for _, a := range j.retry {
+			v.Retry = append(v.Retry, SavedAttempt(a))
+		}
+		s.Jobs = append(s.Jobs, v)
+	}
+	for _, t := range tasks {
+		s.Tasks = append(s.Tasks, SavedTask{Job: t.Job.ID, Index: t.Index, Try: t.Try, Started: t.Started, CPU: t.CPU,
+			Rate: t.Rate, Previous: t.previous, Pending: t.Pending, PreviousPending: t.previousPending,
+			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead})
+	}
+	for name, pr := range p.projects {
+		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight})
+	}
+	if p.solo != nil {
+		s.Solo = p.solo.ID
+	}
+	return s
+}
+
+// Restore loads a saved state into a new pool with its own settings. It
+// returns the jobs by ID and the live tasks in saved order. Each restored
+// task takes its next reading as a new baseline: a meter that starts
+// mid-task cannot see corrections the previous one carried. Until then
+// its last two rates keep the charge continuous.
+func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
+	if len(p.Jobs) != 0 || len(p.Live) != 0 {
+		return nil, nil, errors.New("restore needs an empty pool")
+	}
+	p.nextID = max(p.nextID, s.NextID)
+	p.idle, p.idleKnown, p.lastSample = s.Idle, s.IdleKnown, s.LastSample
+	for _, v := range s.Projects {
+		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight)}
+	}
+	jobs := make(map[int]*Job, len(s.Jobs))
+	for _, v := range s.Jobs {
+		if v.ID <= 0 || v.ID > p.nextID || jobs[v.ID] != nil || v.Count < 1 || v.Next < 0 || v.Next > v.Count {
+			return nil, nil, fmt.Errorf("invalid saved job %d", v.ID)
+		}
+		pr := p.projects[v.Project]
+		if pr == nil {
+			pr = &project{weight: max(1, v.Weight)}
+			p.projects[v.Project] = pr
+		}
+		pr.refs++
+		j := &Job{Spec: v.Spec, ID: v.ID, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
+			next: v.Next, service: v.Service, project: pr, warm: v.Warm}
+		for _, a := range v.Retry {
+			j.retry = append(j.retry, attempt(a))
+		}
+		jobs[v.ID] = j
+		p.Jobs = append(p.Jobs, j)
+		p.includeLimit(j)
+		if v.Turn {
+			if p.turn == nil {
+				p.turn = make(map[*Job]bool)
+			}
+			p.turn[j] = true
+		}
+	}
+	if s.Solo != 0 {
+		if p.solo = jobs[s.Solo]; p.solo == nil {
+			return nil, nil, fmt.Errorf("solo job %d missing", s.Solo)
+		}
+	}
+	tasks := make([]*Task, 0, len(s.Tasks))
+	for _, v := range s.Tasks {
+		j := jobs[v.Job]
+		if j == nil || v.Index < 1 || v.Index > j.Count || v.Try < 1 {
+			return nil, nil, fmt.Errorf("invalid saved task of job %d", v.Job)
+		}
+		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
+			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
+			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true}
+		p.Live[t] = struct{}{}
+		j.Running++
+		if t.Pending {
+			j.pending++
+		}
+		if t.wide {
+			j.wide++
+		}
+		tasks = append(tasks, t)
+	}
+	for _, v := range s.Jobs {
+		if j := jobs[v.ID]; j.Running != v.Running {
+			return nil, nil, fmt.Errorf("job %d has %d saved tasks, expected %d", v.ID, j.Running, v.Running)
+		}
+	}
+	return jobs, tasks, nil
+}

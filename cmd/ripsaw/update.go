@@ -248,6 +248,9 @@ func verifyPool(path, tag, rev string) error {
 	if err = json.NewDecoder(conn).Decode(&probe); err != nil {
 		return err
 	}
+	if v := probe.Status; v != nil && v.UpdateError != "" && v.PoolRelease != tag {
+		return fmt.Errorf("the pool kept %s with all its work: %s", v.PoolRelease, v.UpdateError)
+	}
 	if probe.Status == nil || probe.Status.PoolVersion != rev || probe.Status.PoolRelease != tag {
 		return errors.New("could not verify the new pool, check ripsaw version")
 	}

@@ -46,6 +46,9 @@ type Manager struct {
 	reason   string
 	memory   bool
 	projects map[string]*project
+	// Attempt groups that still held a process after cgroup.kill, typically
+	// one in uninterruptible I/O. Sweep removes each once it empties.
+	lingering []string
 }
 type project struct {
 	name, dir string
@@ -196,6 +199,13 @@ func (m *Manager) Start(cmd *exec.Cmd, name string, weight int, memoryMax int64)
 		return nil, cmd.Start()
 	}
 	p := m.projects[name]
+	if p != nil && p.live == 0 {
+		// Kept only for a lingering group. Apply the new batch's weight
+		// as a fresh project would.
+		if err := write(p.dir, "cpu.weight", strconv.Itoa(weight)); err != nil {
+			return nil, err
+		}
+	}
 	if p == nil {
 		dir, err := os.MkdirTemp(m.dir, "project-")
 		if err != nil {
@@ -256,18 +266,66 @@ func (a *Attempt) Drain() error {
 	return a.waitEmpty()
 }
 
+// Release frees the attempt's place in its project. An attempt group that
+// cannot be removed yet is kept for Sweep and reported, but it is the
+// attempt's failure only. A busy project directory is never an error.
 func (m *Manager) Release(a *Attempt) error {
 	var err error
 	if a.dir != "" {
-		err = removeAttempt(a.dir)
+		if err = removeAttempt(a.dir); err != nil {
+			m.lingering = append(m.lingering, a.dir)
+		}
 	}
 	p := a.project
 	p.live--
-	if p.live == 0 {
-		delete(m.projects, p.name)
-		err = errors.Join(err, os.Remove(p.dir))
-	}
+	m.tidy(p)
 	return err
+}
+
+// A project directory goes once it has no live attempt and nothing lingers.
+func (m *Manager) tidy(p *project) {
+	if p.live > 0 || m.projects[p.name] != p {
+		return
+	}
+	for _, dir := range m.lingering {
+		if filepath.Dir(dir) == p.dir {
+			return
+		}
+	}
+	if os.Remove(p.dir) == nil || missing(p.dir) {
+		delete(m.projects, p.name)
+	}
+}
+
+func missing(dir string) bool {
+	_, err := os.Stat(dir)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// Sweep retries lingering groups and returns how many remain.
+func (m *Manager) Sweep() int {
+	if m == nil || len(m.lingering) == 0 {
+		return 0
+	}
+	kept := m.lingering[:0]
+	for _, dir := range m.lingering {
+		if removeAttempt(dir) != nil && !missing(dir) {
+			kept = append(kept, dir)
+		}
+	}
+	m.lingering = kept
+	for _, p := range m.projects {
+		m.tidy(p)
+	}
+	return len(m.lingering)
+}
+
+// Lingering counts attempt groups that outlived their attempt.
+func (m *Manager) Lingering() int {
+	if m == nil {
+		return 0
+	}
+	return len(m.lingering)
 }
 
 // cgroup.kill empties a subtree but leaves any directories created by
@@ -297,4 +355,96 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	return os.Remove(m.dir)
+}
+
+// Saved names the work tree for an update handover. The kernel keeps the
+// groups and their processes across exec. The next image needs only their
+// paths, and adopts them instead of creating a second tree.
+type Saved struct {
+	Work      string         `json:"work"`
+	Memory    bool           `json:"memory,omitempty"`
+	Projects  []SavedProject `json:"projects,omitempty"`
+	Lingering []string       `json:"lingering,omitempty"`
+}
+
+type SavedProject struct {
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
+	Live int    `json:"live"`
+}
+
+// Save returns nil for session accounting.
+func (m *Manager) Save() *Saved {
+	if !m.Enabled() {
+		return nil
+	}
+	s := &Saved{Work: m.dir, Memory: m.memory, Lingering: slices.Clone(m.lingering)}
+	for _, p := range m.projects {
+		s.Projects = append(s.Projects, SavedProject{p.name, p.dir, p.live})
+	}
+	return s
+}
+
+// Dir identifies a running attempt in a handover.
+func (a *Attempt) Dir() string {
+	if a == nil {
+		return ""
+	}
+	return a.dir
+}
+
+func within(dir, parent, prefix string) bool {
+	return filepath.IsAbs(dir) && filepath.Clean(dir) == dir && filepath.Dir(dir) == parent &&
+		strings.HasPrefix(filepath.Base(dir), prefix)
+}
+
+// Adopt takes over the work tree a previous image of this process created.
+// It applies the same manager checks as Open and accepts only paths of the
+// shape Open creates. Limits written to the tree stay as they are.
+func (t Tree) Adopt(o Options, s *Saved) (*Manager, error) {
+	if err := o.Validate(); err != nil {
+		return nil, err
+	}
+	switch {
+	case o.Mode == "off":
+		return nil, errors.New("cannot adopt a cgroup tree with cgroups off")
+	case runtime.GOOS != "linux":
+		return nil, errors.New("cgroup v2 requires Linux")
+	case filepath.Base(t.dir) != "ripsaw-manager" || t.dir == t.root || filepath.Dir(t.dir) == t.root:
+		return nil, errors.New("no dedicated ripsaw-manager subgroup")
+	}
+	pids, err := read(t.dir, "cgroup.procs")
+	if err != nil || !slices.Contains(strings.Fields(pids), strconv.Itoa(os.Getpid())) {
+		return nil, errors.New("cannot verify manager membership")
+	}
+	if !within(s.Work, filepath.Dir(t.dir), "ripsaw-work-") {
+		return nil, fmt.Errorf("unexpected work tree %q", s.Work)
+	}
+	if st, err := os.Stat(s.Work); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("work tree %q: %w", s.Work, err)
+	}
+	m := &Manager{Tree: t, memory: s.Memory, projects: make(map[string]*project)}
+	m.dir = s.Work
+	for _, v := range s.Projects {
+		if !within(v.Dir, s.Work, "project-") || v.Live < 0 || m.projects[v.Name] != nil {
+			return nil, fmt.Errorf("unexpected project group %q", v.Dir)
+		}
+		m.projects[v.Name] = &project{name: v.Name, dir: v.Dir, live: v.Live}
+	}
+	for _, dir := range s.Lingering {
+		if !within(dir, filepath.Dir(dir), "attempt-") || !within(filepath.Dir(dir), s.Work, "project-") {
+			return nil, fmt.Errorf("unexpected attempt group %q", dir)
+		}
+		m.lingering = append(m.lingering, dir)
+	}
+	return m, nil
+}
+
+// Resume returns the handle of a running attempt in an adopted tree.
+func (m *Manager) Resume(dir, name string) (*Attempt, error) {
+	p := m.projects[name]
+	if !m.Enabled() || p == nil || !within(dir, p.dir, "attempt-") {
+		return nil, fmt.Errorf("unexpected attempt group %q", dir)
+	}
+	return &Attempt{dir: dir, project: p}, nil
 }

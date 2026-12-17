@@ -58,6 +58,7 @@ type Task struct {
 	quietSamples    int
 	wide            bool
 	lastRead        time.Time
+	rebase          bool // restored by a handover: the next reading is a baseline
 }
 
 // SampledAt lets diagnostics follow the same intervals as the CPU meter.
@@ -163,6 +164,9 @@ func (j *Job) Waiting() int {
 }
 
 func (j *Job) Complete() bool { return j.Waiting() == 0 && j.Running == 0 }
+
+// Unstarted counts inputs that never had a first attempt.
+func (j *Job) Unstarted() int { return j.Count - j.next }
 
 // Apply the noise cutoff only to measured use. Adding an unmeasured
 // launch must debit one token even if earlier readings fell below the cutoff.
@@ -468,6 +472,13 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 	p.lastSample = now
 	for x := range p.Live {
 		total, ok := totals[x]
+		if ok && x.rebase {
+			// A new meter's cumulative count can differ from the old one's.
+			// Keep the saved rates and measure from here.
+			x.rebase = false
+			x.CPU, x.lastRead, x.Misses = total, now, 0
+			continue
+		}
 		if !ok || total < x.CPU {
 			x.Misses++
 			x.quietSamples = 0

@@ -131,7 +131,7 @@ func TestSoloLegacyClient(t *testing.T) {
 	if len(legacy.out) != 0 {
 		t.Fatal("old client would exit before its command ran")
 	}
-	s.cancel(s.pool.Solo())
+	s.cancel(s.pool.Solo(), "test")
 	if len(legacy.out) != 0 {
 		t.Fatal("old client would treat solo release as job completion")
 	}

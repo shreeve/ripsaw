@@ -149,29 +149,83 @@ The same event loop serializes submissions, completions, readings and settings. 
 
 ## Updating a busy pool
 
-An idle handoff needs zero outstanding jobs. A run of overlapping submissions
-can keep a pending upgrade waiting even if no single job runs very long.
-CPU balance and an empty task queue alone are insufficient. The old process
-still owns child exit statuses, open pipes, retries and detached results.
+`ripsaw update` installs the new executable, then asks the pool to hand
+over. The pool hands over at once, busy or idle. Nothing waits for idle.
+The process keeps its PID, socket, lock, cgroup tree and children. Only the
+program image changes, through `exec`, as the idle switch did before.
 
-The optional `ripsaw update --drain 2m` uses a cooperative wait in the
-submitting CLI. After the installed binary is verified and the pool accepts a
-pending upgrade, the updater observes the old pool and takes an exclusive
-advisory lock in its private directory. New top-level runs from participating
-clients wait before connecting. They print the reason to stderr and have no
-job ID yet. This includes detached submissions. Work already inside the pool
-continues normally, including unstarted tasks in an accepted batch. Status,
-cancellation and inline nested commands remain available. A submission that
-already passed the check can still enter the old pool.
+On burst a pending switch waited behind 24,000 queued tasks. A busy host
+never empties, so a switch that needs zero jobs can wait for days.
 
-The updater waits in the foreground. The lock releases on stream closure,
-timeout or updater exit. The command verifies the serving revision separately
-after releasing callers. A timeout leaves the normal idle handoff pending.
-Check `ripsaw version` or `status --json` for `pending_release` and
-`update_draining`. Older clients can bypass the wait. Avoid draining when an
-active job depends on a separate new submission. Interrupting the updater
-lets those submissions through. A job that never exits still prevents a
-safe switch. The normal `update` keeps accepting work without a pause.
+### What happens
+
+1. **Stop between events.** The loop returns after the event it is
+   handling. No start, exit or reply is half done. The listener stops
+   accepting. New connections queue in its backlog for the next image.
+2. **Save.** The pool records its settings, job sequence and counters,
+   every job (spec, next index, retry list, counts, fairness service, solo
+   turn, finished sums, partial result) and every live task (PID, attempt
+   group, start time, timeout deadline, stop code, last two CPU rates).
+   Each job's client goes too: its request, its connection or its detached
+   output files, and its stdio. Each writer first sends the messages
+   already queued for it, then lets go of the connection.
+3. **Check.** The new executable reads that state in a separate process,
+   `ripsaw _handover-check`, with the same code a restore uses. It rebuilds
+   the queue, validates every request and, on Linux, checks it can adopt
+   the cgroup tree. It must accept within ten seconds.
+4. **Exec.** The pool execs the new image with every descriptor and the
+   state. The new image restores and resumes the loop.
+5. **Verify.** The updater asks the socket for the pool's version.
+
+A pause lasts as long as the save and the check, typically well under a
+second. Tasks keep running throughout. Exits wait as unreaped children.
+A client still sending its request or not reading its replies can extend
+the pause by up to a few seconds.
+
+### Why one process
+
+Two processes side by side would break the service managers. The systemd
+unit is `Type=exec` with `KillMode=mixed`. If the main process exits while
+another serves, systemd stops the unit and kills every task. A second
+process also could not wait for the first one's children, so every exit
+would need relaying, and each would need the other's tasks in its CPU
+charge. With `exec` one owner keeps everything.
+
+### What moves, and how
+
+| Concern | Handling |
+| --- | --- |
+| Queued work | Every unstarted index and retry, with job IDs, holds, solo state, weights and fairness service. The restored pool makes the same next decisions. |
+| Running tasks | They stay children of the same PID. The new image waits for them, times them out at the saved deadline and retries them under the job's rule. |
+| Exit statuses | Only the loop reaps. A waiter blocks until a child is waitable without reaping it: `waitid(WNOWAIT)` on Linux, `kqueue` `NOTE_EXIT` on macOS. An exit during the switch stays a zombie for the next image. A goroutine that reaped could lose a status at `exec`. |
+| Attached clients | The same connection. Messages queued before the switch arrive first. Progress, notices, the final result and the exit code come from the new image. Older clients need no change. A client that did not read for two seconds loses its connection, and its job is cancelled as for any disconnect. |
+| Detached jobs | The output directory and files move. The new image writes `result.json`. |
+| CPU accounting | One process, one charge. Restored tasks keep their last two rates. Their next reading is a new baseline, because a fresh session meter cannot see corrections the old one carried. Host idle readings carry over. The pause starts nothing, so it cannot oversubscribe. |
+| cgroups | The new image adopts the work tree, project groups and attempt groups by path, after the same manager checks as a fresh start. Lingering groups carry over. |
+| Counters | `starts`, `done_total` and `failed_total` continue. |
+| Watchers | Disconnected. They reconnect. |
+| A stop signal during the switch | Carried over. The next image stops as the old one would have. |
+
+### Rollback
+
+If the check fails, or `exec` returns, the old image restores the saved
+state in place and keeps serving every job. Status reports `update_error`
+and the updater prints it. After a successful `exec` there is no way back.
+A crash of the new image loses the queue, as any crash does. The check
+narrows that risk to the environment.
+
+### Limits
+
+The old image performs the handover. A pool before v0.2.2 can only switch
+when idle. The first update to v0.2.2 still waits for idle, or needs
+`update --drain` or a manual restart. Later updates hand over at once.
+Both images must read the same state format. The version is in the state,
+and the check refuses a format it does not know. A cgroup change in a
+release must still work with groups an older release created.
+
+The optional `ripsaw update --drain 2m` remains for older pools. New
+top-level runs wait at the client while the updater holds a lock beside the
+socket. Accepted work continues. A timeout leaves the idle switch pending.
 
 ## Several agents on one machine
 
@@ -191,7 +245,7 @@ The host line in status shows activity across the whole machine. Admission uses 
 
 ### Per-job numbers and the ETA
 
-Status jobs and watch groups add `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep` (live tasks with two quiet readings), `oldest_start_ms`, and sums over exited attempts: `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` (exit 0 in under a second). Attempt CPU is the cgroup total on delegated Linux and the session total elsewhere, so the sums work on both platforms. Fast exits stay in the sums because an ETA needs the true mean. The pool adds `done_total` and `failed_total` since the server process started. An update handoff resets them.
+Status jobs and watch groups add `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep` (live tasks with two quiet readings), `oldest_start_ms`, and sums over exited attempts: `finished_n`, `finished_wall_ms`, `finished_cpu_ms` and `fast_exits` (exit 0 in under a second). Attempt CPU is the cgroup total on delegated Linux and the session total elsewhere, so the sums work on both platforms. Fast exits stay in the sums because an ETA needs the true mean. The pool adds `done_total` and `failed_total` since it started. An update handover keeps them.
 
 The server computes the ETA because only it knows the weights and the other jobs. With D the mean attempt duration and k the CPU per attempt (CPU over wall time of finished attempts):
 
@@ -249,6 +303,7 @@ go test -race ./...
 go test -v -run 'TestFanOut|TestSessionOrphan|TestSleepersAndCancellation|TestAgentBehindSleepers|TestSolo' ./cmd/ripsaw
 go test -v -run 'TestFanoutDebtAndRecovery|TestAggregateWindows|TestRepeatedSubmissions' ./internal/pool
 go test -v -run 'Pressure|Memory|DarwinLevels' ./internal/... ./cmd/ripsaw
+go test -v -run 'TestHandover|TestSaveRestore|TestCleanupFailure|TestEarlyEnd' ./cmd/ripsaw ./internal/pool
 ```
 
 The live fan-out test takes one shell through two bursts of busy children. During each burst it confirms that a second job is held for CPU. It then releases the children and waits for that job to finish while the shell is still alive. It sends no status requests during recovery because those requests could wake the event loop and hide a missed dispatch. The deterministic test forces a negative balance regardless of how much CPU the host can deliver. The fairness test alternates a long backlog with repeated one-task submissions.

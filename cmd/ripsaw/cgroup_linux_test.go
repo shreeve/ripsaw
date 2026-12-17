@@ -124,13 +124,40 @@ func TestDelegatedPool(t *testing.T) {
 	}
 	check(t, 124, "run", "-t", "100ms", "--", "sh", "-c", "trap '' TERM; exec sleep 30")
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && v.Balance == 1 })
+
+	// A busy delegated pool hands over at once. The running attempt stays
+	// in its group, the new image adopts the same work tree, and the
+	// queued inputs start there. The leftover child of a timed-out attempt
+	// must be killed by the new image.
+	busy := command("run", "-l", "hand:over", "-n", "3", "--max", "1", "-t", "1500ms", "--", "sh", "-c", `
+		cat /proc/self/cgroup >> handed
+		if [ "$RIPSAW_INDEX" = 1 ]; then setsid sleep 30 & echo $! > orphan; exec sleep 30; fi
+		sleep .2`)
+	if err := busy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	before := until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Waiting == 2 })
 	if !requestUpgrade(t).Reload {
-		t.Fatal("delegated idle handoff refused")
+		t.Fatal("delegated handover refused")
 	}
 	upgraded := until(t, func(v snapshot) bool { return v.PoolRelease == "v0.0.1" })
 	if upgraded.PID != initial.PID || upgraded.Accounting != "cgroup-v2" || upgraded.Capacity.Quota != .5 || upgraded.Resources == nil || upgraded.Resources.MemoryHigh == nil || *upgraded.Resources.MemoryHigh != 67108864 {
 		t.Fatalf("lost delegated settings after update: %+v", upgraded)
 	}
+	if len(upgraded.Tasks) != 1 || upgraded.Tasks[0].PID != before.Tasks[0].PID || upgraded.Tasks[0].Resources == nil {
+		t.Fatalf("running attempt not adopted: %+v", upgraded.Tasks)
+	}
+	if err := busy.Wait(); err == nil || busy.ProcessState.ExitCode() != 1 {
+		t.Fatal("want the timed-out input to fail the batch", err)
+	}
+	rows := strings.Split(read("handed"), "\n")
+	if len(rows) != 3 || filepath.Dir(filepath.Dir(strings.TrimPrefix(rows[2], "0::"))) != strings.TrimPrefix(filepath.Dir(filepath.Dir(path)), "/sys/fs/cgroup") {
+		t.Fatal("queued inputs left the adopted work tree", rows, path)
+	}
+	if b, err := os.ReadFile("/proc/" + read("orphan") + "/stat"); err == nil && strings.Fields(string(b))[2] != "Z" {
+		t.Fatal("adopted attempt's child survived its timeout")
+	}
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && len(v.Jobs) == 0 && v.Balance == 1 })
 	check(t, 0, "run", "--memory-max", "32M", "--", "true")
 	check(t, 0, "stop")
 	if err := srv.Wait(); err != nil {

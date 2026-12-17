@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,21 +35,27 @@ type request struct {
 	Detach     bool   `json:",omitempty"`
 	Progress   bool
 	Notices    bool // understands intermediate notices without progress updates
+	Receipt    bool `json:",omitempty"` // wants its job ID before the result
 }
 
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
 
 type reply struct {
-	Retry    bool      `json:"retry,omitempty"`
-	Reload   bool      `json:"reload,omitempty"`
-	Pending  bool      `json:"pending,omitempty"`
-	Detached *receipt  `json:"detached,omitempty"`
-	Notice   string    `json:"notice,omitempty"`
-	More     bool      `json:"more,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Code     int       `json:"code,omitempty"`
-	Status   *snapshot `json:"status,omitempty"`
-	Update   *jobView  `json:"progress,omitempty"`
+	Retry    bool     `json:"retry,omitempty"`
+	Reload   bool     `json:"reload,omitempty"`
+	Pending  bool     `json:"pending,omitempty"`
+	Detached *receipt `json:"detached,omitempty"`
+	Notice   string   `json:"notice,omitempty"`
+	More     bool     `json:"more,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Code     int      `json:"code,omitempty"`
+	// An attached job that ends before every task started names itself
+	// and the count. Older clients ignore both.
+	Job       int       `json:"job,omitempty"`
+	Unstarted int       `json:"unstarted,omitempty"`
+	Accepted  int       `json:"accepted,omitempty"` // job ID, sent first to a client that asked for it
+	Status    *snapshot `json:"status,omitempty"`
+	Update    *jobView  `json:"progress,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }
@@ -140,7 +147,7 @@ func send(c *net.UnixConn, r request) error {
 		r.Op = "detach"
 	} else if r.Op == "run" {
 		rights = syscall.UnixRights(0, 1, 2)
-		r.Notices = true
+		r.Notices, r.Receipt = true, true
 		// Older pools must reject this request, never silently run a
 		// timing-sensitive command with other jobs.
 		if r.Why != "" {
@@ -165,7 +172,26 @@ type client struct {
 	files              []*os.File
 	outputDir          string
 	out                chan reply
-	accepted, received time.Time // server-local trace only
+	broken             atomic.Bool // a write failed, so the stream may hold a partial message
+	accepted, received time.Time   // server-local trace only
+}
+
+// peer names the process that sent a request, for the pool's log and the
+// cancelled job's client. Empty if the kernel cannot say.
+func (c *client) peer() string {
+	if c.conn == nil {
+		return ""
+	}
+	raw, err := c.conn.SyscallConn()
+	if err != nil {
+		return ""
+	}
+	pid := 0
+	raw.Control(func(fd uintptr) { pid, err = peerPID(int(fd)) })
+	if err != nil || pid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" from pid %d", pid)
 }
 
 func (c *client) closeFiles() {
