@@ -202,7 +202,6 @@ private struct WorkloadRow: View {
     private var subtitle: String {
         if finished { return "Finished" }
         if group.progress == nil { return taskCount(group.jobs,"job") }
-        if group.live > 0 && group.queued > 0 { return "\(group.live.formatted()) running · \(group.queued.formatted()) waiting" }
         return group.live > 0 ? "\(group.live.formatted()) running" : "\(group.queued.formatted()) waiting"
     }
 
@@ -386,7 +385,8 @@ struct Machine: View {
                 // The three parts always add up to the host's CPUs. A task too new
                 // to measure keeps Ripsaw's last full reading, marked with "~".
                 let recent = m.session.history.values.last { $0.used != nil && r.date.timeIntervalSince($0.date) < 15 }
-                let pool = r.used ?? recent?.used
+                let measured = r.groups.compactMap(\.cpus)
+                let pool = r.used ?? recent?.used ?? (measured.isEmpty ? nil : measured.reduce(0,+))
                 let exact = r.used != nil && r.system.alignedCPU == true
                 let cpus = Double(h.cpus)
                 let idle = (min(cpus,max(0,h.idle)) * 10).rounded() / 10
@@ -414,13 +414,13 @@ struct Machine: View {
                 let capacity = decimal(Double(h.cpus))
                 HStack(spacing:0) {
                     key(0,"Ripsaw",ripsaw.map { (exact ? "" : "~") + decimal($0) } ?? "—",
-                        labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                        valueTemplate:capacity)
                         .help(exact ? "CPU used by Ripsaw's tasks" : ripsaw == nil ? "Ripsaw's tasks are not measured yet" : "CPU used by Ripsaw's tasks, from the last full reading: a new task is not measured yet")
                     Spacer()
-                    key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                    key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),valueTemplate:capacity)
                         .help(ripsaw == nil ? "CPU in use on this host" : "CPU used by programs outside Ripsaw")
                     Spacer()
-                    key(nil,"Idle",decimal(idle),labelTemplate:"Ripsaw",valueTemplate:"~" + capacity)
+                    key(nil,"Idle",decimal(idle),valueTemplate:capacity)
                         .help("Unused CPU. Ripsaw + Other + Idle = \(h.cpus) CPUs")
                 }.frame(height:18).padding(.top,10)
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
@@ -434,7 +434,7 @@ struct Machine: View {
             Dot(i.map { Color("RSP\($0)") } ?? Color("RSEdge"))
             ZStack(alignment:.leading) {
                 if let labelTemplate { Text(labelTemplate).hidden() }
-                Text(label)
+                Text(label).fixedSize()
             }.foregroundStyle(Ink.muted)
             if let valueTemplate {
                 Text(valueTemplate).hidden()

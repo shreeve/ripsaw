@@ -131,15 +131,15 @@ struct Group: Codable, Identifiable {
     var id: String { other == true ? "remainder" : "label:" + label }
     var taskSummary: String {
         if let p = progress {
-            let total = p.total.formatted()
-            // A finish takes precedence even when every task has launched.
-            if p.completed > 0 { return "\(p.completed.formatted())/\(total) finished" }
-            if let started = p.startedCount(live:live), started > 0 {
-                return "\(started.formatted())/\(total) started"
+            // Every count, in the order work moves: done, failed, running, waiting.
+            if p.total == 1 {
+                return p.done == 1 ? "Done" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting"
             }
-            // A retry can be queued. Report only the count we can verify.
-            if live > 0 { return "\(live.formatted())/\(total) running" }
-            return "0/\(total) " + (p.total == 1 ? "task" : "tasks")
+            var parts = ["\(p.done.formatted()) of \(p.total.formatted()) done"]
+            if p.failed > 0 { parts.append("\(p.failed.formatted()) failed") }
+            if live > 0 { parts.append("\(live.formatted()) running") }
+            if queued > 0 { parts.append("\(queued.formatted()) waiting") }
+            return parts.joined(separator:" · ")
         }
         // Running + waiting excludes previously completed tasks on older feeds.
         let count = live > 0 ? live : queued
