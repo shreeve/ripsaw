@@ -223,3 +223,49 @@ func TestHostIdleSurvivesHandoff(t *testing.T) {
 		}
 	}
 }
+
+// emdb has used more CPU than rig at equal weight, so rig starts next:
+// emdb waits its fair-share turn, and only rig waits plainly for CPU.
+func TestFairShareHold(t *testing.T) {
+	s := observationPool(10)
+	now := time.Now()
+	emdb := s.pool.Add(pool.Spec{Project: "emdb", Label: "emdb:inject", Count: 100})
+	s.jobs[emdb] = &batch{client: &client{}}
+	live := map[*pool.Task]time.Duration{}
+	for i := 0; i < 3; i++ {
+		live[s.pool.Next(now)] = 3 * time.Second
+	}
+	s.pool.Sample(now.Add(time.Second), live)
+	rig := s.pool.Add(pool.Spec{Project: "rig", Label: "rig:build", Count: 10})
+	s.jobs[rig] = &batch{client: &client{}}
+	s.pool.SetHostIdle(0.25, true)
+	v := s.status()
+	e, r := v.Jobs[0], v.Jobs[1]
+	if e.Held != "fair share" || e.Share == nil || e.Share.ShareProject != "rig" || e.Share.Project != "emdb" ||
+		e.Share.Weight != 1 || e.Share.ShareWeight != 1 || e.Share.CPUs <= e.Share.ShareCPUs {
+		t.Fatal("emdb", e.Held, e.Share)
+	}
+	if r.Held != "cpu" || r.Share != nil {
+		t.Fatal("rig", r.Held, r.Share)
+	}
+	var out bytes.Buffer
+	v.write(&out)
+	if !strings.Contains(out.String(), "fair share (rig's turn)") {
+		t.Fatal(out.String())
+	}
+	w := s.overview(now)
+	for _, g := range w.Groups {
+		if g.Label == "emdb:inject" && (g.Holds["fair share"] != e.Waiting || g.Progress.Share == nil || g.Progress.Share.ShareProject != "rig") {
+			t.Fatal("watch", g.Holds, g.Progress.Share)
+		}
+		if g.Label == "rig:build" && g.Holds["cpu"] != 10 {
+			t.Fatal("watch rig", g.Holds)
+		}
+	}
+	// With CPU free, nobody waits a turn.
+	s.pool.SetHostIdle(8, true) // idle is the lower of the last two readings
+	s.pool.SetHostIdle(8, true)
+	if v = s.status(); v.Jobs[0].Held == "fair share" {
+		t.Fatal("free CPU", v.Jobs[0].Held)
+	}
+}

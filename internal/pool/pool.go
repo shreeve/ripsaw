@@ -392,6 +392,13 @@ func (p *Pool) pick() *Job {
 	return best
 }
 
+// NextUp is the job that gets the next start once CPU frees: the project
+// with least recent service per weight, then its least-served job.
+func (p *Pool) NextUp() *Job { return p.pick() }
+
+// ProjectWeight is the weight the job's project holds now.
+func (j *Job) ProjectWeight() int { return j.project.weight }
+
 func (j *Job) less(k *Job) bool {
 	if j.project != k.project {
 		a, b := j.project, k.project

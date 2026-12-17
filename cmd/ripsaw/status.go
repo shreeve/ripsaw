@@ -42,10 +42,11 @@ type jobView struct {
 // tasks that failed for good, oldest first, with how many more failed.
 // The watch feed sends the command once per connection.
 type jobDetail struct {
-	Command     []string  `json:"command,omitempty"`
-	CommandMore int       `json:"command_more,omitempty"` // arguments left out to bound the reply
-	Failures    []failure `json:"failures,omitempty"`
-	FailedMore  int       `json:"failed_more,omitempty"`
+	Command     []string   `json:"command,omitempty"`
+	CommandMore int        `json:"command_more,omitempty"` // arguments left out to bound the reply
+	Failures    []failure  `json:"failures,omitempty"`
+	FailedMore  int        `json:"failed_more,omitempty"`
+	Share       *shareView `json:"share,omitempty"` // set when held is "fair share"
 }
 
 func (s *server) jobDetail(j *pool.Job, bytes int) jobDetail {
@@ -205,12 +206,15 @@ func (s *server) status() *snapshot {
 	if !s.memorySince.IsZero() {
 		v.MemoryAge = now.Sub(s.memorySince).Milliseconds()
 	}
-	book := s.storyBook(now)
+	book, turns := s.storyBook(now), s.turns()
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
+		var share *shareView
+		row.Held, share = turns.hold(j, row.Held)
 		row.MaxLabel = p.LabelLimit(j.Label)
 		row.jobStory = s.story(j, row.Held, book)
 		row.jobDetail = s.jobDetail(j, commandBytes)
+		row.Share = share
 		if b := s.jobs[j]; b != nil {
 			row.SubmittedMS, row.FirstStartMS = b.submittedMS, b.firstStartMS
 			row.MemoryMax = b.client.MemoryMax
@@ -344,6 +348,9 @@ func (v *snapshot) write(w io.Writer) {
 		}
 		if j.Held == "cpu" && v.CPULimit != "" {
 			j.Held += " (" + v.CPULimit + ")"
+		}
+		if j.Share != nil {
+			j.Held += " (" + j.Share.ShareProject + "'s turn)"
 		}
 		if j.DiskWaitMS != nil {
 			j.Held += fmt.Sprintf(" for %s", time.Duration(*j.DiskWaitMS)*time.Millisecond)

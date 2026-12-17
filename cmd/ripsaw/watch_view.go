@@ -170,7 +170,8 @@ func (s *server) overview(now time.Time) *watchOverview {
 			add(j.Label)
 		}
 	}
-	blocked := p.Blocked()
+	blocked, turns := p.Blocked(), s.turns()
+	shares := make(map[*pool.Job]*shareView)
 	diskHolds := make(map[string]int)
 	members := make(map[*watchGroup][]*pool.Job, len(v.Groups))
 	held := make(map[*pool.Job]string)
@@ -196,6 +197,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 		if reason == "" {
 			reason = blocked
 		}
+		reason, shares[j] = turns.hold(j, reason)
 		held[j] = reason
 		if g != nil && reason != "" {
 			g.Holds[reason] += j.Waiting()
@@ -225,7 +227,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 			}
 		}
 	}
-	s.addStories(now, members, held)
+	s.addStories(now, members, held, shares)
 	v.Omitted.Groups = len(s.watch.labels) - len(v.Groups)
 	if d := s.diskSummary(now, diskHolds); d != nil {
 		v.Disk = &watchDisk{diskView: d}
@@ -240,7 +242,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 // A single job's group carries its story directly. A label with several jobs
 // carries their sums plus one entry per job, those with running tasks first,
 // so a reader can tell which job a solo is draining behind.
-func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, held map[*pool.Job]string) {
+func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, held map[*pool.Job]string, shares map[*pool.Job]*shareView) {
 	book := s.storyBook(now)
 	for g, jobs := range members {
 		p := g.Progress
@@ -250,6 +252,7 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 		if len(jobs) == 1 {
 			p.jobStory = s.story(jobs[0], held[jobs[0]], book)
 			p.jobDetail = s.jobDetail(jobs[0], watchCommandBytes)
+			p.Share = shares[jobs[0]]
 			continue
 		}
 		slices.SortStableFunc(jobs, func(a, b *pool.Job) int { return cmp.Compare(min(b.Running, 1), min(a.Running, 1)) })
@@ -263,6 +266,7 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 			p.Jobs = append(p.Jobs, &watchMember{watchTimes: s.jobs[j].watchTimes(), JobID: j.ID, Total: j.Count,
 				Done: j.Done, Failed: j.Failed, Withdrawn: withdrawn(j), Running: j.Running, Waiting: j.Waiting(), Held: held[j], jobStory: story,
 				jobDetail: s.jobDetail(j, watchCommandBytes)})
+			p.Jobs[len(p.Jobs)-1].Share = shares[j]
 		}
 	}
 }

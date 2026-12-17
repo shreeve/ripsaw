@@ -95,12 +95,24 @@ struct Job: Decodable, Identifiable, Story {
     var command: [String]?
     var command_more, retries, failed_more: Int?
     var failures: [Failure]?
+    var share: Share?
     var resolved: Int { done + failed }
     var commandLine: String? { commandText(command,command_more) }
 
     func matches(_ other: Job) -> Bool {
         id == other.id && label == other.label && submitted_ms != nil && submitted_ms == other.submitted_ms
     }
+}
+
+/// A job waiting its fair-share turn: what its project and the preferred
+/// project use now, at what weights.
+struct Share: Codable, Equatable {
+    let project: String
+    let cpus: Double
+    let weight: Int
+    let share_project: String
+    let share_cpus: Double
+    let share_weight: Int
 }
 
 struct Failure: Codable, Equatable {
@@ -165,6 +177,7 @@ struct InputProgress: Codable, Story {
     var command: [String]?
     var command_more, failed_more: Int?
     var failures: [Failure]?
+    var share: Share?
     var commandLine: String? { commandText(command,command_more) }
     var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
@@ -262,6 +275,7 @@ struct Group: Codable, Identifiable {
             case "label limit": return max_label.map { "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max-label \($0))" } ?? "label limit"
             case "job limit": return progress?.max.flatMap { $0 > 0 ? "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max \($0))" : nil } ?? "job limit"
             case "cpu": return "waiting for CPU"
+            case "fair share": return share.map { "waiting its turn (\($0.share_project) next)" } ?? "waiting its turn"
             case "", "unreported": return "waiting"
             default: return waitWords(k)
             }
@@ -287,8 +301,12 @@ struct Group: Codable, Identifiable {
         return holds.keys.first ?? ""
     }
     /// Why the waiting tasks wait, in the glossary's words.
+    /// The fair-share terms for this row: its own, or a waiting job's.
+    var share: Share? { progress?.share ?? progress?.jobs?.first(where:{ $0.share != nil })?.share }
+
     var waitText: String {
         if holds.count > 1 { return "waiting (\(holds.count) reasons)" }
+        if reason == "fair share", let s = share { return "waiting its turn: \(s.share_project) starts next" }
         // With the limit known, say it: "waiting: runs 1 at a time (--max-label 1)".
         if reason == "label limit" || reason == "job limit", let line = holdLine(), line.contains("--") { return "waiting: runs " + line }
         return waitWords(reason)
@@ -385,11 +403,12 @@ struct Snapshot {
     func members(of group: Group) -> [Group] {
         guard group.other != true, group.jobs > 1, let jobs = detail?.jobs else { return [] }
         return jobs.filter { $0.label == group.label }.map { j in
-            Group(label:j.label,jobs:1,live:j.running,queued:j.waiting,cpus:nil,
-                  holds:j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:],
-                  progress:InputProgress(total:j.total,done:j.done,failed:j.failed,
-                                         withdrawn:Swift.max(0,j.total-j.done-j.failed-j.running-j.waiting),job_id:j.id),
-                  band:group.band,member:true,max_label:group.max_label ?? j.max_label)
+            var p = InputProgress(total:j.total,done:j.done,failed:j.failed,
+                                  withdrawn:Swift.max(0,j.total-j.done-j.failed-j.running-j.waiting),job_id:j.id)
+            p.share = j.share
+            return Group(label:j.label,jobs:1,live:j.running,queued:j.waiting,cpus:nil,
+                         holds:j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:],
+                         progress:p,band:group.band,member:true,max_label:group.max_label ?? j.max_label)
         }
     }
 
@@ -526,6 +545,7 @@ func waitWords(_ reason: String) -> String {
     switch reason {
     case "", "unreported": return "waiting"
     case "cpu": return "waiting for CPU"
+    case "fair share": return "waiting its turn"
     case "job limit": return "waiting: at its at-a-time limit"
     case "label limit": return "waiting: label limit reached"
     case "live limit": return "waiting: host's running-task limit reached"
@@ -641,6 +661,14 @@ struct HoldWords: Equatable {
             }
             return HoldWords(why:"Waiting for a free CPU: running tasks use the budget, so \(free) of \(p.budget) is free and a task starts at 1.0.",
                              setting:"Budget \(taskCount(p.budget,"CPU")) (ripsaw set --cpus).")
+        case "fair share":
+            guard let s = g.share else { return HoldWords(why:"Waiting its turn: another project has used less CPU, so it starts next.") }
+            let of = pool.map { " of \($0.budget)" } ?? ""
+            let shares = s.weight == s.share_weight ? "Equal shares"
+                : "Shares \(s.project) \(s.weight) : \(s.share_project) \(s.share_weight) (--weight)"
+            return HoldWords(why:"Waiting its turn: \(s.project) is using " + String(format:"%.1f",s.cpus) + "\(of) CPUs, \(s.share_project) " +
+                                 String(format:"%.1f",s.share_cpus) + ".",
+                             setting:shares + ", so \(s.share_project) starts next.")
         case "live limit":
             let n = pool?.max_live
             return HoldWords(why:"Waiting for a slot: this host runs at most " + (n.map { taskCount($0,"task") } ?? "a set number of tasks") + " at once, across all jobs.",

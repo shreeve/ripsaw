@@ -1138,3 +1138,19 @@ extension TelemetryTests {
         XCTAssertEqual(jobLine(held,now:0,cpus:nil,hold:"1 at a time (--max-label 1)"),"Job 1878 · 0 finished · 90 waiting · 1 at a time (--max-label 1)")
     }
 }
+
+extension TelemetryTests {
+    func testFairShareSaysWhoseTurnItIs() throws {
+        let json = #"{"total":7000,"done":0,"failed":0,"withdrawn":0,"job_id":3,"share":{"project":"emdb","cpus":70,"weight":1,"share_project":"rig","share_cpus":25,"share_weight":1}}"#
+        let p = try JSONDecoder().decode(InputProgress.self,from:Data(json.utf8))
+        let g = Group(label:"emdb:inject",jobs:1,queued:6867,holds:["fair share":6867],progress:p)
+        let pool = Pool(pid:1,budget:96,balance:0.5,charge:95.5,max_live:200,sample_ms:100,jobs:2,live:128,queued:6888,starts:nil)
+        XCTAssertEqual(g.holdWords(pool:pool).first?.text,"Waiting its turn: emdb is using 70.0 of 96 CPUs, rig 25.0. Equal shares, so rig starts next.")
+        XCTAssertEqual(g.holdWords(pool:pool).first?.setting,"Equal shares, so rig starts next.")
+        XCTAssertEqual(g.waitText,"waiting its turn: rig starts next")
+        XCTAssertEqual(g.holdLine(),"waiting its turn (rig next)")
+        var heavy = g
+        heavy.progress?.share = Share(project:"emdb",cpus:70,weight:3,share_project:"rig",share_cpus:25,share_weight:1)
+        XCTAssertEqual(heavy.holdWords(pool:pool).first?.setting,"Shares emdb 3 : rig 1 (--weight), so rig starts next.")
+    }
+}

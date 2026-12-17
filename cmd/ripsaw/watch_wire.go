@@ -187,7 +187,7 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 			size += len(a) + 4
 		}
 		if size > budget {
-			return jobDetail{}
+			return jobDetail{Share: d.Share}
 		}
 		budget -= size
 		if d.Command != nil {
