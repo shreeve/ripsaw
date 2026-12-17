@@ -20,6 +20,7 @@ struct WatchFrame: Decodable {
         let label: String
         let jobs, running, waiting: Int
         let cpus: Double?
+        let cpus_measured: Double?
         let holds: [String:Int]?
         let held: String?
         let progress: InputProgress?
@@ -36,6 +37,7 @@ struct WatchFrame: Decodable {
             var g = Group(label: label, jobs: jobs, live: running, queued: waiting, cpus: cpus, holds: reasons,
                           progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
             g.max_label = max_label.flatMap { $0 > 0 ? $0 : nil }
+            if cpus == nil { g.cpus_measured = cpus_measured }
             return g
         }
     }
@@ -850,11 +852,28 @@ extension History {
         return n > 0 ? sum / Double(n) : value(latest)
     }
 
-    /// A label's or job's CPUs for text, smoothed like every other figure.
+    /// A label's CPUs for text, smoothed like every other figure. The feed
+    /// sends none while any of the label's tasks is new and unmeasured, which
+    /// is most of the time for short tasks. Then this is the last full
+    /// reading from the past minute, and `cpusEstimated` says so.
     func steadyCPUs(_ group:Group) -> Double? {
-        guard group.cpus != nil else { return nil }
-        return steady { $0.groups.first { $0.id == group.id }?.cpus }
+        func cpus(_ r: Reading) -> Double? { r.groups.first { $0.id == group.id }?.cpus }
+        if let v = steady(cpus) { return v }
+        if let m = group.cpus_measured, m > 0 { return steady { r in r.groups.first { $0.id == group.id }.flatMap { $0.cpus ?? $0.cpus_measured } } ?? m }
+        guard let end = values.last?.stamp else { return nil }
+        for r in values.reversed() {
+            if r.stamp < end - 60_000 { break }
+            if let v = cpus(r) { return v }
+            if breaks.contains(r.id) { break }
+        }
+        return nil
     }
+
+    /// The latest reading has no CPU figure for this label, so the text shows an earlier one.
+    func cpusEstimated(_ group:Group) -> Bool {
+        group.cpus == nil && group.live > 0 && steadyCPUs(group) != nil
+    }
+
 
     // Estimate from a continuous window for one submission. Aggregated labels
     // can gain or lose members, so their apparent slope is not a throughput.

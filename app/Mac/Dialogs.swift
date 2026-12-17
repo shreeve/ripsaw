@@ -263,7 +263,7 @@ struct Tray: View {
                 Pair("Tasks","\(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting").frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,12)
                 ForEach(r.groups.prefix(4)) { g in
-                    Button { show(g) } label: { Pair(g.label,decimal(m.session.history.steadyCPUs(g))+" CPUs").frame(height:32) }
+                    Button { show(g) } label: { Pair(g.label,(m.session.history.cpusEstimated(g) ? "~" : "")+decimal(m.session.history.steadyCPUs(g))+" CPUs").frame(height:32) }
                 }
             }
             Ink.line.frame(height:1).padding(.top,20).padding(.bottom,14)

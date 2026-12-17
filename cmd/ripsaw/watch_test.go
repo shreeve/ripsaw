@@ -319,3 +319,20 @@ func TestWatchLabelLimit(t *testing.T) {
 		t.Fatal(g.MaxLabel, g.Running, g.Holds)
 	}
 }
+
+// A new task nulls the label's CPUs; the measured ones still give a lower bound.
+func TestWatchMeasuredCPUs(t *testing.T) {
+	s := observationPool(4)
+	now := time.Now()
+	s.pool.Add(pool.Spec{Label: "emdb:inject", Count: 9})
+	a := s.pool.Next(now)
+	s.pool.Sample(now.Add(time.Second), map[*pool.Task]time.Duration{a: 800 * time.Millisecond})
+	if g := s.overview(now).Groups[0]; g.CPUs == nil || g.Measured != nil {
+		t.Fatal("all measured", g.CPUs, g.Measured)
+	}
+	s.pool.Next(now.Add(time.Second))
+	g := s.overview(now).Groups[0]
+	if g.CPUs != nil || g.Measured == nil || *g.Measured <= 0 {
+		t.Fatal("one pending", g.CPUs, g.Measured)
+	}
+}

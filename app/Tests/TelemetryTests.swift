@@ -1189,3 +1189,31 @@ extension TelemetryTests {
         XCTAssertEqual(s.tasksFailed,3)
     }
 }
+
+extension TelemetryTests {
+    func testRunningLabelKeepsItsLastMeasuredCPUs() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        func at(_ seq: Int,_ stamp: Int,_ cpus: Double?) -> Group {
+            let g = Group(label:"emdb:inject",jobs:1,live:14,queued:6000,cpus:cpus)
+            _ = h.add(Reading(stream:"p",seq:seq,stamp:stamp,pool:r.pool,groups:[g],system:r.system),uptime:Double(stamp)/1000)
+            return g
+        }
+        _ = at(2,1_000,9.6)
+        _ = at(3,1_250,9.8)
+        // New tasks keep the feed's figure null from here on.
+        var g = at(4,4_000,nil)
+        for i in 0..<20 { g = at(5+i,4_250+250*i,nil) }
+        XCTAssertEqual(h.steadyCPUs(g),9.8)
+        XCTAssertTrue(h.cpusEstimated(g))
+        // A newer pool sends what the measured tasks use; that wins over an old reading.
+        var partial = Group(label:"emdb:inject",jobs:1,live:14,queued:6000,cpus:nil)
+        partial.cpus_measured = 12.5
+        _ = h.add(Reading(stream:"p",seq:26,stamp:9_250,pool:r.pool,groups:[partial],system:r.system),uptime:9.25)
+        XCTAssertEqual(h.steadyCPUs(partial),12.5)
+        XCTAssertTrue(h.cpusEstimated(partial))
+        let fresh = at(30,9_500,10.0)
+        XCTAssertEqual(h.steadyCPUs(fresh),10.0)
+        XCTAssertFalse(h.cpusEstimated(fresh))
+    }
+}

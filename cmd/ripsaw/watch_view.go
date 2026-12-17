@@ -30,6 +30,9 @@ type watchGroup struct {
 	Progress *watchProgress `json:"progress,omitempty"`
 	MaxLabel int            `json:"max_label,omitempty"` // live limit shared by the label's jobs
 	CPUs     *float64       `json:"cpus"`
+	// While CPUs is null because a task is not measured yet: what the
+	// measured tasks use. A lower bound, so a viewer can still show a figure.
+	Measured *float64       `json:"cpus_measured,omitempty"`
 	Held     string         `json:"held,omitempty"`
 	Holds    map[string]int `json:"holds"`
 }
@@ -208,20 +211,24 @@ func (s *server) overview(now time.Time) *watchOverview {
 			diskHolds[j.Label] += j.Waiting()
 		}
 	}
+	measured := make(map[*watchGroup]float64)
 	for t := range p.Live {
 		g := byLabel[t.Job.Label]
-		if g == nil || g.CPUs == nil {
+		if g == nil {
 			continue
 		}
 		if t.Pending || t.Misses > 0 {
 			g.CPUs = nil
 		} else {
-			*g.CPUs += t.Rate
+			measured[g] += t.Rate
 		}
 	}
 	for _, g := range v.Groups {
 		if g.CPUs != nil {
-			*g.CPUs = roundAt(*g.CPUs, 100)
+			*g.CPUs = roundAt(measured[g], 100)
+		} else if m, ok := measured[g]; ok {
+			m = roundAt(m, 100)
+			g.Measured = &m
 		}
 		for why, n := range g.Holds {
 			if n == g.Waiting {

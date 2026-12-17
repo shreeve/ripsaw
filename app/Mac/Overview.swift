@@ -315,7 +315,11 @@ private struct WorkloadRow: View {
                 VStack(alignment:.trailing,spacing:5) {
                     // The feed has no per-job CPU; the label row above carries it.
                     let cpus = history.steadyCPUs(group)
-                    if !member { Text(decimal(cpus) + " CPUs").fontWeight(.semibold) }
+                    if !member {
+                        let estimated = history.cpusEstimated(group)
+                        Text((estimated ? "~" : "") + decimal(cpus) + " CPUs").fontWeight(.semibold)
+                            .help(estimated ? "The last full reading. A task that just started isn't measured yet." : "")
+                    }
                     if let each = group.each(cpus) { Text(each).foregroundStyle(Ink.muted) }
                 }.frame(width:110,alignment:.trailing)
             } else {

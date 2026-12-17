@@ -216,6 +216,8 @@ struct Group: Codable, Identifiable {
     let label: String
     var jobs = 0, live = 0, queued = 0
     var cpus: Double? = 0
+    /// While `cpus` is null: what the measured tasks use, a lower bound.
+    var cpus_measured: Double? = nil
     var holds: [String:Int] = [:]
     var other: Bool?
     var progress: InputProgress?
