@@ -46,6 +46,9 @@ type Manager struct {
 	reason   string
 	memory   bool
 	projects map[string]*project
+	// Attempt groups that still held a process after cgroup.kill, typically
+	// one in uninterruptible I/O. Sweep removes each once it empties.
+	lingering []string
 }
 type project struct {
 	name, dir string
@@ -196,6 +199,13 @@ func (m *Manager) Start(cmd *exec.Cmd, name string, weight int, memoryMax int64)
 		return nil, cmd.Start()
 	}
 	p := m.projects[name]
+	if p != nil && p.live == 0 {
+		// Kept only for a lingering group. Apply the new batch's weight
+		// as a fresh project would.
+		if err := write(p.dir, "cpu.weight", strconv.Itoa(weight)); err != nil {
+			return nil, err
+		}
+	}
 	if p == nil {
 		dir, err := os.MkdirTemp(m.dir, "project-")
 		if err != nil {
@@ -256,18 +266,66 @@ func (a *Attempt) Drain() error {
 	return a.waitEmpty()
 }
 
+// Release frees the attempt's place in its project. An attempt group that
+// cannot be removed yet is kept for Sweep and reported, but it is the
+// attempt's failure only. A busy project directory is never an error.
 func (m *Manager) Release(a *Attempt) error {
 	var err error
 	if a.dir != "" {
-		err = removeAttempt(a.dir)
+		if err = removeAttempt(a.dir); err != nil {
+			m.lingering = append(m.lingering, a.dir)
+		}
 	}
 	p := a.project
 	p.live--
-	if p.live == 0 {
-		delete(m.projects, p.name)
-		err = errors.Join(err, os.Remove(p.dir))
-	}
+	m.tidy(p)
 	return err
+}
+
+// A project directory goes once it has no live attempt and nothing lingers.
+func (m *Manager) tidy(p *project) {
+	if p.live > 0 || m.projects[p.name] != p {
+		return
+	}
+	for _, dir := range m.lingering {
+		if filepath.Dir(dir) == p.dir {
+			return
+		}
+	}
+	if os.Remove(p.dir) == nil || missing(p.dir) {
+		delete(m.projects, p.name)
+	}
+}
+
+func missing(dir string) bool {
+	_, err := os.Stat(dir)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// Sweep retries lingering groups and returns how many remain.
+func (m *Manager) Sweep() int {
+	if m == nil || len(m.lingering) == 0 {
+		return 0
+	}
+	kept := m.lingering[:0]
+	for _, dir := range m.lingering {
+		if removeAttempt(dir) != nil && !missing(dir) {
+			kept = append(kept, dir)
+		}
+	}
+	m.lingering = kept
+	for _, p := range m.projects {
+		m.tidy(p)
+	}
+	return len(m.lingering)
+}
+
+// Lingering counts attempt groups that outlived their attempt.
+func (m *Manager) Lingering() int {
+	if m == nil {
+		return 0
+	}
+	return len(m.lingering)
 }
 
 // cgroup.kill empties a subtree but leaves any directories created by

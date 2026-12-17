@@ -66,6 +66,7 @@ type batch struct {
 	solo         *soloView
 	client       *client
 	result       reply
+	cleanup      string // the latest attempt cleanup failure, if any
 }
 type process struct {
 	pid     int
@@ -172,7 +173,13 @@ func (s *server) handle(conn *net.UnixConn, trace bool) {
 		if msg.Status != nil {
 			msg.Status.diagnostics(s.groups)
 		}
-		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		// A run client that stops reading for a while, suspended or with
+		// a full stderr pipe, keeps its job. The loop never blocks on it:
+		// progress waits for an empty queue and notices leave the last
+		// slot for the result. Only a closed connection cancels.
+		if c.Op != "run" {
+			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		}
 		if err := enc.Encode(msg); err != nil {
 			conn.Close()
 			// The loop still owns the file descriptors until it sends a final reply.
@@ -306,6 +313,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		case <-ticker.C:
 			if time.Since(s.lastLimits) >= time.Second {
 				s.refreshLimits()
+				s.groups.Sweep()
 			}
 			s.observeMemory(readPressure())
 			next := meter.ReadHost()
@@ -357,7 +365,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			case gone:
 				for j, b := range s.jobs {
 					if b.client == v.c {
-						s.cancel(j)
+						s.cancel(j, "its client disconnected")
 						break
 					}
 				}
@@ -375,7 +383,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		}
 		if stopping {
 			for j := range s.jobs {
-				s.cancel(j)
+				s.cancel(j, "the pool is shutting down")
 			}
 			if len(s.jobs) == 0 {
 				return failure
@@ -421,6 +429,8 @@ func (s *server) request(c *client) (stop bool) {
 		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli()}
 		if c.Detach {
 			c.out <- reply{Detached: &receipt{ID: j.ID, Dir: c.outputDir}}
+		} else if c.Receipt {
+			c.out <- reply{Accepted: j.ID, More: true}
 		}
 		if s.pool.Solo() != nil {
 			s.notifySolo()
@@ -449,7 +459,7 @@ func (s *server) request(c *client) (stop bool) {
 	case "cancel":
 		for j := range s.jobs {
 			if j.ID == c.ID {
-				s.cancel(j)
+				s.cancel(j, "ripsaw cancel"+c.peer())
 				c.finish(reply{})
 				return false
 			}
@@ -468,12 +478,14 @@ func (s *server) request(c *client) (stop bool) {
 	return false
 }
 
-func (s *server) cancel(j *pool.Job) {
+// Every early end names its cause, here and in the pool's log, so a caller
+// whose stderr was lost can still be explained from the journal.
+func (s *server) cancel(j *pool.Job, why string) {
 	if j.Cancelled {
 		return
 	}
 	b := s.jobs[j]
-	b.result = reply{Code: 130, Error: "cancelled"}
+	b.result = reply{Code: 130, Error: "cancelled: " + why}
 	s.pool.Cancel(j)
 	for t := range s.procs {
 		if t.Job == j {
@@ -525,7 +537,7 @@ func (s *server) start(t *pool.Task) {
 	}
 	group, err := s.groups.Start(cmd, t.Job.Project, t.Job.Weight, c.MemoryMax)
 	if err != nil {
-		b.result = reply{Error: err.Error(), Code: 126}
+		b.result = reply{Error: fmt.Sprintf("cannot launch task %d: %v", t.Index, err), Code: 126}
 		s.pool.Cancel(t.Job)
 		s.finish(t, 126, 0)
 		s.complete(t.Job)
@@ -588,18 +600,23 @@ func (s *server) finished(e exit) {
 	}
 	j := t.Job
 	b := s.jobs[j]
+	cleanup := e.cleanup
 	if r.group != nil {
 		if total, ok := r.group.CPU(); ok {
 			// The group already includes CPU time reported by Wait.
 			e.cpu = max(e.cpu, total)
 		}
-		if err := errors.Join(e.cleanup, s.groups.Release(r.group)); err != nil {
-			s.pool.Cancel(j)
-			e.code = 125
-			b.result = reply{Error: "cgroup cleanup failed: " + err.Error(), Code: e.code}
-		}
+		cleanup = errors.Join(cleanup, s.groups.Release(r.group))
 	} else {
 		e.cpu = r.session.Final(e.cpu)
+	}
+	if cleanup != nil {
+		// A process stuck in uninterruptible I/O can outlive cgroup.kill.
+		// Fail this attempt only. Its group lingers until Sweep removes it.
+		// Cancelling here once ended 24962 with 19,654 tasks never started.
+		e.code = 125
+		b.cleanup = "cgroup cleanup failed: " + cleanup.Error()
+		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: %s\n", j.ID, j.Label, t.Index, t.Try, b.cleanup)
 	}
 	delete(s.procs, t)
 	measured := max(t.CPU, e.cpu)
@@ -621,7 +638,9 @@ func (s *server) finished(e exit) {
 			b.result.Code = e.code
 			// A program can itself exit 124. Only the pool's final
 			// deadline should produce a timeout diagnostic.
-			if r.stopped == 124 {
+			if cleanup != nil {
+				b.result.Error = b.cleanup
+			} else if r.stopped == 124 {
 				b.result.Error = "timeout"
 			}
 		}
@@ -650,6 +669,13 @@ func (s *server) complete(j *pool.Job) {
 	}
 	b := s.jobs[j]
 	delete(s.jobs, j)
+	if b.cleanup != "" && b.result.Code != 0 && b.result.Error == "" {
+		b.result.Error = "failed tasks include " + b.cleanup
+	}
+	if n := j.Unstarted(); n > 0 && j.Cancelled {
+		b.result.Job, b.result.Unstarted = j.ID, n
+		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) ended early, %s. %d of %d tasks never started.\n", j.ID, j.Label, b.result.Error, n, j.Count)
+	}
 	if b.solo != nil && b.solo.ID == j.ID {
 		b.result.Notice = b.solo.title() + " ended."
 	}

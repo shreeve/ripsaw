@@ -110,6 +110,12 @@ On pop on 2026-12-16, status showed +4.8 available on a host at 100% busy. Progr
 
 Available is now `min(balance, host idle)`, and admission spends that same number. Host idle follows the charge's rule: the lower of two readings, less unmeasured launches. An unread host falls back to the balance. An empty pool may always start one task, so outside load can slow the pool but never starve it. The tests are `TestHostIdleCapsAvailable`, `TestHostIdleValveFromEmptyPool` and `TestStatusAvailable`. The suite runs its live pools with `--host-idle=false` so the test host's load cannot change admission.
 
+## One stuck attempt cancelled a batch
+
+On burst on 2026-12-17, emdb's attached `run -n 20292` (job 24962, `-t 20m`) returned at 05:51:51 with about 600 tasks done and 19,654 never started. Nobody cancelled it and the pool never restarted. The burst ZFS pool was saturated, and about 100 inject drivers sat in uninterruptible I/O. After an attempt's root exited, the pool wrote `cgroup.kill` and waited five seconds for the group to empty. A process in D state cannot die until its I/O returns. The wait timed out, and the cleanup error cancelled the **whole job**. The client printed `cgroup cleanup failed` and exited 125, but its stderr went to `/dev/null`, and the pool logged nothing. The evidence left behind was 375 empty attempt groups under the emdb project that the pool never removed. Thanks to emdb and the critic for the timeline.
+
+A cleanup failure now fails only that attempt, with 125, under the job's usual retry rule. Its group lingers and the pool removes it once it empties. A busy project directory is no longer anyone's failure. `status --json` reports `lingering_groups`. Every early end now names its cause in the pool's log and to the client, with the job ID, the canceller's PID and the count never started. A client that leaves on a signal or a lost connection says so first. An attached client that stops reading no longer loses its job to a two-second write deadline. The tests are `TestCleanupFailureFailsOnlyTheAttempt`, `TestLingeringAttemptGroup` and `TestEarlyEndReasons`.
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous

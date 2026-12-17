@@ -84,8 +84,10 @@ type snapshot struct {
 	Disk        *diskView         `json:"disk,omitempty"`
 	MemoryAge   int64             `json:"memory_state_ms"`
 	Warning     string            `json:"warning,omitempty"`
-	Jobs        []jobView         `json:"jobs"`
-	Tasks       []taskView        `json:"tasks"`
+	Lingering   int               `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
+
+	Jobs  []jobView  `json:"jobs"`
+	Tasks []taskView `json:"tasks"`
 
 	cpuView
 }
@@ -204,6 +206,12 @@ func (s *server) status() *snapshot {
 		if fallback > 0 {
 			v.Warning += fmt.Sprintf(", one-token fallback active for %d", fallback)
 		}
+	}
+	if v.Lingering = s.groups.Lingering(); v.Lingering > 0 {
+		if v.Warning != "" {
+			v.Warning += ". "
+		}
+		v.Warning += fmt.Sprintf("%d attempt group(s) still hold processes after their tasks ended, likely in uninterruptible I/O", v.Lingering)
 	}
 	sort.Slice(v.Tasks, func(i, j int) bool { return v.Tasks[i].PID < v.Tasks[j].PID })
 	return v

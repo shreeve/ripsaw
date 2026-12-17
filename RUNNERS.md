@@ -328,6 +328,12 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 - Common diagnostics include `2` for invalid usage, `125` for a supervision
   or cgroup cleanup error, `126` for a launch failure
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
+  A cleanup failure fails only that attempt, which `-r` can retry. A launch
+  failure stops the job's remaining inputs.
+- A client that returns before its job finished prints why on stderr: who
+  cancelled it, the launch error, a lost pool connection or the signal it got,
+  with the job ID and how many tasks never started. The pool logs the same
+  line. Keep stderr, or at least its last lines.
 - To cancel **your own** job, verify the current pool PID, job ID and label
   in a fresh snapshot. Then use `"$RS" cancel ID` with the numeric job ID.
   Never substitute a task PID.

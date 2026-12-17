@@ -164,6 +164,9 @@ func (j *Job) Waiting() int {
 
 func (j *Job) Complete() bool { return j.Waiting() == 0 && j.Running == 0 }
 
+// Unstarted counts inputs that never had a first attempt.
+func (j *Job) Unstarted() int { return j.Count - j.next }
+
 // Apply the noise cutoff only to measured use. Adding an unmeasured
 // launch must debit one token even if earlier readings fell below the cutoff.
 type window struct {
