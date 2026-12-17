@@ -191,7 +191,7 @@ struct Numbers: View {
             Divider()
             Text("A job, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
-                Text("1,000 tasks · 0.33 CPU each · × 30 at a time = 10.0 CPUs of the budget")
+                Text("1,000 tasks · 0.3 CPU each · × 30 at a time = 9.0 CPUs of the budget")
                 Text("300 finished · 30 running · 670 waiting")
                 Text("4m 23s elapsed · 26s average · finishing 1.1 tasks/s")
                 Text("~10m 14s ETA")
