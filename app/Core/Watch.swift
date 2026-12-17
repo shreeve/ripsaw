@@ -675,8 +675,9 @@ struct History {
     // Even steps from 0 that anyone can explain: the smallest of 1, 2, 5,
     // 10, 20, 25, 50, 100, … giving at most five steps, then the scale itself
     // on top. A step within 0.4 of a step below the top is dropped so the
-    // two labels don't collide. Gridlines sit on the same ticks.
-    var cpuTicks: [Int] {
+    // two labels don't collide. Gridlines sit on the same ticks; the zero
+    // baseline is a line with no label.
+    var cpuGridTicks: [Int] {
         let top = Swift.max(1,cpuScale)
         var step = 1, m = 1
         while true {
@@ -687,7 +688,7 @@ struct History {
         let below = stride(from:0,to:top,by:step).filter { $0 == 0 || Double(top-$0) > 0.4*Double(step) }
         return below + [top]
     }
-    var cpuGridTicks: [Int] { cpuTicks }
+    var cpuTicks: [Int] { Array(cpuGridTicks.dropFirst()) }
     private(set) var values: [Reading] = []
     private(set) var breaks = Set<String>()
     private var starts: [(count: UInt64, time: TimeInterval)] = []

@@ -321,7 +321,7 @@ extension TelemetryTests {
         XCTAssertEqual(r.used,2.5)
     }
 
-    func testCPUAxisUsesEvenStepsFromZeroPlusTheTop() throws {
+    func testCPUAxisUsesEvenStepsWithAnUnlabeledBaseline() throws {
         var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
         for (cpus,expected) in [(1,[0,1]),(2,[0,1,2]),(4,[0,1,2,3,4]),(6,[0,2,4,6]),
                                 (10,[0,2,4,6,8,10]),(22,[0,5,10,15,22]),
@@ -329,8 +329,8 @@ extension TelemetryTests {
             frame.system.host = Host(cpus:cpus,busy:0,idle:Double(cpus))
             var history = History()
             _ = history.add(frame,uptime:1)
-            XCTAssertEqual(history.cpuTicks,expected,"\(cpus) CPUs")
-            XCTAssertEqual(history.cpuGridTicks,expected)
+            XCTAssertEqual(history.cpuGridTicks,expected,"\(cpus) CPUs")
+            XCTAssertEqual(history.cpuTicks,Array(expected.dropFirst())) // no label at 0
         }
     }
 
