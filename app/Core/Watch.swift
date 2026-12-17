@@ -826,6 +826,15 @@ struct History {
 }
 
 extension History {
+    /// Spans with no readings: the feed dropped, or readings stopped for
+    /// more than 3.5 s. Each runs from the last reading before to the first after.
+    var dataGaps: [(start: Int, end: Int)] {
+        guard !breaks.isEmpty else { return [] }
+        return values.indices.dropFirst().compactMap { i in
+            breaks.contains(values[i].id) ? (values[i-1].stamp, values[i].stamp) : nil
+        }
+    }
+
     /// A figure for text: the mean of about the last 2 s of readings, as of
     /// the latest half-second boundary. It changes at most twice a second and
     /// doesn't jump with each 250 ms reading. The chart keeps every sample.
@@ -982,4 +991,11 @@ extension History {
         }
         return lines.isEmpty ? nil : lines.joined(separator:"\n")
     }
+}
+
+/// "no data from pup 9:12 PM–9:15 PM": a dropped feed, named, not a blank hole.
+func gapLabel(host: String, start: Int, end: Int) -> String {
+    func clock(_ ms: Int) -> String { Date(timeIntervalSince1970:Double(ms)/1000).formatted(date:.omitted,time:.shortened) }
+    let from = clock(start), to = clock(end)
+    return "no data from " + (host.isEmpty ? "this host" : host) + " " + (from == to ? from : from + "–" + to)
 }

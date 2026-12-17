@@ -64,7 +64,7 @@ struct Overview: View {
                     .help("Stacked shows workloads. Heatmap shades each logical CPU by activity. The line shows total host usage.")
             }
             .lineLimit(1).frame(height:26).padding(.bottom,8)
-            Plot(history:m.session.history,mode:.cpu,timeScale:m.timeScale,style:cpuStyle,
+            Plot(history:m.session.history,mode:.cpu,host:m.endpoint.name,timeScale:m.timeScale,style:cpuStyle,
                  processors:heat ? m.processorHistory : [],unavailable:heat && m.processorFailure)
                 .frame(minHeight:102,maxHeight:192).layoutPriority(1)
             status
@@ -589,7 +589,7 @@ struct Machine: View {
             if network && !m.network {
                 Text("Network activity is hidden. It has no effect on scheduling.").foregroundStyle(Ink.muted).padding(.top,19)
             } else if a != nil || b != nil || m.session.supportsRates || !m.endpoint.remote {
-                Plot(history:m.session.history,mode:network ? .network : .disk,timeScale:m.timeScale).frame(height:57)
+                Plot(history:m.session.history,mode:network ? .network : .disk,host:m.endpoint.name,timeScale:m.timeScale).frame(height:57)
                     .overlay {
                         if a == nil && b == nil {
                             Text(m.session.stale ? "Last known activity" : "Waiting for measurements…")

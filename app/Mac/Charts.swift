@@ -58,6 +58,8 @@ struct Plot: View {
 
     let history: History
     let mode: Trace
+    /// Names the host in a gap's label.
+    var host = ""
     let timeScale: TimeScaleSetting
     var style = CPUStyle.stacked
     var processors: [CPUInterval] = []
@@ -107,6 +109,18 @@ struct Plot: View {
                                     // Keep the zero line inside the clipped plot.
                                     let py = min(baseline * fraction, baseline - hairline)
                                     ctx.fill(Path(CGRect(x:0,y:py,width:size.width,height:hairline)),with:.color(Ink.line))
+                                }
+                                // A dropped feed shows as a shaded span with its times, not a blank hole.
+                                for gap in history.dataGaps {
+                                    let a = size.width * scale.x(age:(cursor-Double(gap.start))/1000)
+                                    let b = size.width * scale.x(age:(cursor-Double(gap.end))/1000)
+                                    let left = min(a,b), width = abs(b-a)
+                                    guard width >= 1, left < size.width, left + width > 0 else { continue }
+                                    ctx.fill(Path(CGRect(x:left,y:0,width:width,height:baseline)),with:.color(Ink.muted.opacity(0.14)))
+                                    let words = gapLabel(host:host,start:gap.start,end:gap.end)
+                                    let text = ctx.resolve(Text(width >= 190 || !cpu ? words : "no data").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted))
+                                    let fits = text.measure(in:CGSize(width:CGFloat.infinity,height:20)).width <= width - 6
+                                    if fits { ctx.draw(text,at:CGPoint(x:left+width/2,y:cpu ? 12 : baseline/2),anchor:.center) }
                                 }
                                 if cpu {
                                     for (prev,next) in bands {

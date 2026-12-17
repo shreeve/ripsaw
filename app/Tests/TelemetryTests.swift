@@ -1154,3 +1154,25 @@ extension TelemetryTests {
         XCTAssertEqual(heavy.holdWords(pool:pool).first?.setting,"Shares emdb 3 : rig 1 (--weight), so rig starts next.")
     }
 }
+
+extension TelemetryTests {
+    func testFeedGapsAreSpansWithNamedTimes() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        var h = History()
+        func at(_ seq: Int,_ stamp: Int) -> Reading {
+            Reading(stream:"p",seq:seq,stamp:stamp,pool:r.pool,groups:r.groups,system:r.system)
+        }
+        _ = h.add(at(2,1_000),uptime:0)
+        _ = h.add(at(3,1_250),uptime:0.25)
+        h.gap()                                  // the feed dropped
+        _ = h.add(at(4,61_250),uptime:60.25)
+        _ = h.add(at(5,61_500),uptime:60.5)
+        _ = h.add(at(6,70_000),uptime:69)        // readings stopped for 8.5 s
+        XCTAssertEqual(h.dataGaps.map(\.start),[1_250,61_500])
+        XCTAssertEqual(h.dataGaps.map(\.end),[61_250,70_000])
+        let label = gapLabel(host:"pup",start:1_250,end:61_250)
+        XCTAssertTrue(label.hasPrefix("no data from pup "))
+        XCTAssertTrue(label.contains("–"))
+        XCTAssertTrue(gapLabel(host:"",start:0,end:1).hasPrefix("no data from this host "))
+    }
+}
