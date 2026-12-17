@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct Overview: View {
     @Bindable var m: Monitor
@@ -26,13 +27,13 @@ struct Overview: View {
     private var tally: (text: String, failed: Int, help: String) {
         if let done = r.pool.done_total {
             let failed = r.pool.failed_total ?? 0
-            return ("Since Ripsaw started: \(done.formatted()) tasks finished", failed,
+            return ("Since Ripsaw started: " + taskCount(done,"task") + " finished", failed,
                     "Tasks that ended on this host since Ripsaw started")
         }
         let s = m.session
         let since = s.since.map { "Since " + $0.formatted(date:.omitted,time:.shortened) } ?? "So far"
         let done = s.finished - s.failed - s.cancelled
-        return (since + ": \(done.formatted()) jobs finished", s.failed,
+        return (since + ": " + taskCount(done,"job") + " finished", s.failed,
                 "Jobs this app saw end since it connected: \(done.formatted()) finished, \(s.failed.formatted()) failed, \(s.cancelled.formatted()) cancelled")
     }
 
@@ -44,7 +45,7 @@ struct Overview: View {
         return VStack(spacing:0) {
             HStack {
                 Text("CPU").font(.system(size:21,weight:.bold))
-                    .help("The line shows total host use." + (r.pool.budget < r.system.host?.cpus ?? r.pool.budget ? " The dashed line marks Ripsaw's budget of \(r.pool.budget) CPUs." : ""))
+                    .help("The line shows total host use." + (r.pool.budget < r.system.host?.cpus ?? r.pool.budget ? " The dashed line marks Ripsaw's budget of " + taskCount(r.pool.budget,"CPU") + "." : ""))
                 if !heat, !grayLabels.isEmpty {
                     let names = grayLabels.map(\.label)
                     HStack(spacing:5) {
@@ -120,6 +121,19 @@ struct Overview: View {
         .font(.system(size:12)).lineLimit(1)
     }
 
+    // The label column fits the widest label on screen: at least the old
+    // fixed width, at most about 24 characters. Longer labels end in "…".
+    private func labelColumn(_ rows: [Group], narrow: Bool) -> CGFloat {
+        let font = NSFont.systemFont(ofSize:m.viewSize < 2 ? 13 : 15,weight:.semibold)
+        func width(_ s: String) -> CGFloat { ceil((s as NSString).size(withAttributes:[.font:font]).width) }
+        let widest = rows.map { width($0.label) }.max() ?? 0
+        return max(narrow ? 156 : 185, min(widest,width(String(repeating:"n",count:24))) + 44)
+    }
+
+    // One job per row opens in place; a label with several opens per job.
+    private func opens(_ g: Group) -> Bool { g.other != true && g.jobs == 1 }
+    private func toggle(_ g: Group) { m.expanded = m.expanded == g.id ? nil : g.id }
+
     private var workloadRows: [Group] {
         var groups = r.groups
         for item in m.session.finishing where !groups.contains(where:{ $0.id == item.group.id }) {
@@ -133,6 +147,7 @@ struct Overview: View {
         let rows = visible.filter { m.filter.isEmpty || $0.label.localizedCaseInsensitiveContains(m.filter) }
 
         return GeometryReader { area in
+            let labelWidth = labelColumn(rows,narrow:area.size.width < 865)
             VStack(spacing:0) {
                 HStack(spacing:16) {
                     Text(taskCount(r.pool.jobs,"job") + " · \(r.pool.live.formatted()) running · \(r.pool.queued.formatted()) waiting")
@@ -154,7 +169,6 @@ struct Overview: View {
                             Image(systemName:"magnifyingglass").frame(width:24,height:28).contentShape(Rectangle())
                         }.foregroundStyle(Ink.muted).help("Filter labels  ⌘F").accessibilityLabel("Filter labels")
                     }
-                    Button("All jobs") { m.browse() }.foregroundStyle(Ink.link).font(.system(size:12,weight:.semibold))
                 }.lineLimit(1).padding(.horizontal,13).frame(height:61)
                 .onReceive(NotificationCenter.default.publisher(for:.findJob)) { _ in
                     if m.sheet == nil { showSearch = true; searching = true }
@@ -170,22 +184,34 @@ struct Overview: View {
                         VStack(spacing:0) {
                             ForEach(rows) { g in
                                 let ended = m.session.finishing.first { $0.group.id == g.id && $0.group.progress?.job_id == g.progress?.job_id }
-                                Button { m.browse(g.other == true ? nil : g.label, recent:ended != nil) } label: {
+                                let open = ended == nil && opens(g)
+                                Button { if open { toggle(g) } } label: {
                                     WorkloadRow(group:ended?.group ?? g, history:m.session.history,
-                                                finished:ended != nil, compact:m.viewSize < 2, narrow:area.size.width < 865)
+                                                finished:ended != nil, compact:m.viewSize < 2, narrow:area.size.width < 865,
+                                                labelWidth:labelWidth, open:open ? m.expanded == g.id : nil)
                                         .padding(.horizontal,13).frame(height:m.row+41)
                                         .contentShape(Rectangle())
                                 }
+                                .disabled(!open)
+                                .accessibilityHint(open ? (m.expanded == g.id ? "Hides the job's details" : "Shows the job's details") : "")
                                 .modifier(FinishedFade(time:ended?.time))
                                 .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
+                                if open && m.expanded == g.id {
+                                    JobDetails(m:m,group:g).padding(.leading,55).padding(.trailing,26).padding(.bottom,14)
+                                }
                                 Ink.line.frame(height:1).padding(.horizontal,13)
                                 // A label with several jobs heads one row per job.
                                 ForEach(g.members) { job in
-                                    Button { m.browse(g.label, job:job.progress?.job_id) } label: {
+                                    Button { toggle(job) } label: {
                                         WorkloadRow(group:job, history:m.session.history, finished:false,
-                                                    compact:m.viewSize < 2, narrow:area.size.width < 865)
+                                                    compact:m.viewSize < 2, narrow:area.size.width < 865,
+                                                    labelWidth:labelWidth, open:m.expanded == job.id)
                                             .padding(.leading,42).padding(.trailing,13).frame(height:m.row+33)
                                             .contentShape(Rectangle())
+                                    }
+                                    .accessibilityHint(m.expanded == job.id ? "Hides the job's details" : "Shows the job's details")
+                                    if m.expanded == job.id {
+                                        JobDetails(m:m,group:job).padding(.leading,84).padding(.trailing,26).padding(.bottom,12)
                                     }
                                     Ink.line.opacity(0.5).frame(height:1).padding(.leading,55).padding(.trailing,13)
                                 }
@@ -223,6 +249,10 @@ private struct WorkloadRow: View {
     let finished: Bool
     let compact: Bool
     let narrow: Bool
+    /// The label column, icon included. Member rows sit 29 points further in.
+    let labelWidth: CGFloat
+    /// nil when the row doesn't open; otherwise whether it is open.
+    let open: Bool?
     private var color: Color { workloadColor(group.band) }
 
     private var member: Bool { group.member == true }
@@ -243,15 +273,16 @@ private struct WorkloadRow: View {
                 }
                 VStack(alignment:.leading,spacing:5) {
                     Text(member ? "Job #" + String(group.progress?.job_id ?? 0) : group.label)
-                        .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.middle)
+                        .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.tail)
+                        .help(member ? "" : group.label)
                     Text(subtitle)
                         .foregroundStyle(finished ? Ink.good : Ink.muted)
                 }
-            }.frame(width:(narrow ? 156 : 185) - (member ? 29 : 0),alignment:.leading)
+            }.frame(width:labelWidth - (member ? 29 : 0),alignment:.leading).clipped()
             VStack(alignment:.leading,spacing:compact ? 4 : 6) {
                 HStack(spacing:5) {
                     if let c = group.counts {
-                        Text(c.finished).fontWeight(.semibold)
+                        Text(c.finished).fontWeight(.semibold).fixedSize().layoutPriority(2)
                         if let p = group.progress, p.failed > 0, p.total > 1 {
                             Text("· \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
                         }
@@ -283,7 +314,8 @@ private struct WorkloadRow: View {
             } else {
                 Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:110,alignment:.trailing)
             }
-            Image(systemName:"chevron.right").foregroundStyle(Ink.muted).font(.caption)
+            Image(systemName:open == true ? "chevron.up" : "chevron.down").foregroundStyle(Ink.muted).font(.caption)
+                .opacity(open == nil ? 0 : 1)
         }.lineLimit(1)
     }
 
@@ -453,15 +485,15 @@ struct Machine: View {
                 let capacity = decimal(Double(h.cpus))
                 HStack(spacing:0) {
                     // The plain number: with Other and Idle it sums to the CPUs.
-                    key(0,"Ripsaw",ripsaw.map { decimal($0) } ?? "—",
+                    key(0,"Jobs",ripsaw.map { decimal($0) } ?? "—",
                         valueTemplate:capacity)
-                        .help(exact ? "CPU used by Ripsaw's tasks" : ripsaw == nil ? "Ripsaw's tasks are not measured yet" : "An estimate: CPU used by Ripsaw's tasks at the last full reading. A new task is not measured yet.")
+                        .help(exact ? "CPU used by the tasks of jobs Ripsaw runs" : ripsaw == nil ? "Jobs' tasks are not measured yet" : "An estimate: CPU used by jobs' tasks at the last full reading. A new task is not measured yet.")
                     Spacer()
                     key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),valueTemplate:capacity)
                         .help(ripsaw == nil ? "CPU in use on this host" : "CPU used by programs outside Ripsaw")
                     Spacer()
                     key(nil,"Idle",decimal(idle),valueTemplate:capacity)
-                        .help("Unused CPU. Ripsaw + Other + Idle = \(h.cpus) CPUs")
+                        .help("Unused CPU. Jobs + Other + Idle = \(h.cpus) CPUs")
                 }.frame(height:18).padding(.top,10)
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
         }.frame(height:136).offset(y:-5)

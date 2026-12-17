@@ -26,7 +26,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
-  ripsaw cancel ID
+  ripsaw cancel ID [LABEL]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
@@ -195,8 +195,13 @@ func cli(args []string) int {
 			return fail(2, "usage: ripsaw stop")
 		}
 	case "cancel":
-		if len(args) != 2 {
-			return fail(2, "usage: ripsaw cancel ID")
+		if len(args) != 2 && len(args) != 3 {
+			return fail(2, "usage: ripsaw cancel ID [LABEL]")
+		}
+		// With a label, cancel only if the ID still names that job. IDs
+		// restart with the pool, so a viewer's ID can outlive its job.
+		if len(args) == 3 {
+			r.Spec.Label = args[2]
 		}
 		r.ID, _ = strconv.Atoi(args[1])
 		if r.ID <= 0 {

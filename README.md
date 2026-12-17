@@ -229,7 +229,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. Switch the pool once idle. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
-| `cancel ID` | Cancel a job using the numeric ID in status. |
+| `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. With a label, only if the ID still names that job. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 

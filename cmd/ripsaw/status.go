@@ -35,7 +35,26 @@ type jobView struct {
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
+	// Local status only, never the watch feed: the argv as submitted and
+	// the latest tasks that failed for good, oldest first.
+	Command     []string  `json:"command,omitempty"`
+	CommandMore int       `json:"command_more,omitempty"` // arguments left out to bound the reply
+	Failures    []failure `json:"failures,omitempty"`
 }
+
+const commandBytes = 4 << 10
+
+// The leading arguments that fit in a few KiB, and how many were left out.
+func shownCommand(args []string) ([]string, int) {
+	n := 0
+	for i, a := range args {
+		if n += len(a) + 1; n > commandBytes {
+			return args[:i:i], len(args) - i
+		}
+	}
+	return args, 0
+}
+
 type taskView struct {
 	StartedMS int64         `json:"started_ms,omitempty"`
 	Job       int           `json:"job"`
@@ -177,6 +196,8 @@ func (s *server) status() *snapshot {
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
+			row.Command, row.CommandMore = shownCommand(b.client.Args)
+			row.Failures = b.failures
 		}
 		v.Jobs = append(v.Jobs, row)
 	}

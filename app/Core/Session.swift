@@ -1,7 +1,7 @@
 import Foundation
 
 enum Sheet: String, Identifiable {
-    case submit, pool, help, output, inspector, settings, jobs
+    case submit, pool, help, output, inspector, settings
     var id: String { rawValue }
 }
 

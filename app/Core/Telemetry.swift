@@ -90,11 +90,20 @@ struct Job: Decodable, Identifiable, Story {
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
     var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
+    // Local status only: the argv as submitted (arguments past a few KiB
+    // counted in command_more), retries per task, and the latest failures.
+    var command: [String]?
+    var command_more, retries: Int?
+    var failures: [Failure]?
     var resolved: Int { done + failed }
 
     func matches(_ other: Job) -> Bool {
         id == other.id && label == other.label && submitted_ms != nil && submitted_ms == other.submitted_ms
     }
+}
+
+struct Failure: Decodable, Equatable {
+    let index, code: Int
 }
 
 struct Attempt: Decodable, Identifiable {
@@ -150,7 +159,7 @@ struct InputProgress: Codable, Story {
     var first_start_ms: Int?
     var submitted_ms: Int?
     var started: Int?
-    var max, finished_n, finished_wall_ms, finished_cpu_ms, fast_exits, retried, asleep: Int?
+    var max, finished_n, finished_wall_ms, finished_cpu_ms, fast_exits, retried, asleep, retries: Int?
     var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
     // A label with several jobs: one entry per job (running ones first, at
@@ -322,10 +331,12 @@ struct Snapshot {
     var allGroups: [Group] = []
     var pending: Bool { detail == nil }
 
-    func cpu(_ job: Job) -> Double? {
-        let items = byJob[job.id] ?? []
-        guard items.count == job.running, items.allSatisfy({ $0.measured != nil }) else { return nil }
-        return items.reduce(0) { $0 + $1.cpus }
+    /// The status entry for a job row: by ID and label, or a label's only job.
+    func job(for group: Group) -> Job? {
+        guard group.other != true, let jobs = detail?.jobs else { return nil }
+        if let id = group.progress?.job_id { return jobs.first { $0.id == id && $0.label == group.label } }
+        let same = jobs.filter { $0.label == group.label }
+        return group.jobs == 1 && same.count == 1 ? same[0] : nil
     }
 
     static func local(_ data: Data, seq: Int) throws -> Snapshot {
@@ -467,4 +478,64 @@ func waitWords(_ reason: String) -> String {
         if reason.hasPrefix("solo job ") { return "blocked by " + reason }
         return "waiting: " + reason
     }
+}
+
+/// What an expanded job row shows. Local status adds the command, running
+/// tasks and failures; the watch feed alone gives the limits. A part the
+/// server didn't send stays empty rather than guessed.
+struct JobDetail {
+    struct Running: Identifiable {
+        let id: String
+        let task, attempt: Int
+        let seconds: Double
+        let cpus: Double?
+    }
+    static let shownRunning = 8, shownFailures = 5
+
+    var id: Int?
+    var command: String?
+    var limits: String?
+    var running: [Running] = []
+    var moreRunning = 0
+    var failures: [String] = []
+    var moreFailures = 0
+
+    init(group: Group, job: Job?, tasks: [Attempt]) {
+        let p = group.progress
+        id = job?.id ?? p?.job_id
+        if let args = job?.command, !args.isEmpty {
+            let more = job?.command_more ?? 0
+            command = shellLine(args) + (more > 0 ? " … " + taskCount(more,"more argument") : "")
+        }
+        // Newer servers always send finished_n, so a missing limit means none.
+        let story: Story? = job.map { $0 as Story } ?? p.map { $0 as Story }
+        if let story, story.finished_n != nil {
+            var parts = [story.timeout_ms.map { "Time limit " + taskTime(Double($0)/1000) + " per task" } ?? "No time limit"]
+            if let max = story.max, max > 0 { parts.append("at most \(max.formatted()) at a time") }
+            if let n = job?.retries ?? p?.retries, n > 0 { parts.append((n == 1 ? "1 retry" : "\(n.formatted()) retries") + " per task") }
+            limits = parts.joined(separator:" · ")
+        }
+        // Longest-running first, so stragglers stand out.
+        if (job?.total ?? p?.total ?? 0) > 1 {
+            let sorted = tasks.sorted { $0.seconds > $1.seconds }
+            running = sorted.prefix(JobDetail.shownRunning).map {
+                Running(id:$0.id,task:$0.index,attempt:$0.try,seconds:$0.seconds,cpus:$0.measured)
+            }
+            moreRunning = sorted.count - running.count
+        }
+        if let list = job?.failures, !list.isEmpty {
+            let latest = list.suffix(JobDetail.shownFailures).reversed()
+            failures = latest.map { "Task #\($0.index.formatted()) · exit \($0.code)" }
+            moreFailures = Swift.max(0,(p?.failed ?? job?.failed ?? 0) - failures.count)
+        }
+    }
+}
+
+/// An argv as one shell line, quoting only what needs it.
+func shellLine(_ args: [String]) -> String {
+    let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:,+@%")
+    return args.map { a in
+        if !a.isEmpty && a.allSatisfy({ plain.contains($0) }) { return a }
+        return "'" + a.replacingOccurrences(of:"'",with:"'\\''") + "'"
+    }.joined(separator:" ")
 }

@@ -12,20 +12,6 @@ struct SheetContent: View {
             case .settings: Preferences(m:m,embedded:true)
             case .help: Numbers(m:m)
             case .output: OutputPanel(m:m)
-            case .jobs:
-                if let r = m.current {
-                    let width = min(m.windowWidth - 36, 1170)
-                    HStack(spacing:0) {
-                        JobsPanel(m:m,r:r,narrow:width < 1150)
-                    }.frame(width:width,height:500).buttonStyle(.plain)
-                    Divider()
-                    HStack {
-                        Text(m.endpoint.name).bold()
-                        if m.session.stale { Text("Last known state").foregroundStyle(Ink.warn) }
-                        Spacer()
-                        Button("Done") { m.sheet = nil }.keyboardShortcut(.cancelAction)
-                    }.padding(.horizontal,22).frame(height:52)
-                }
             case .inspector:
                 VStack {
                     if let r = m.current { Machine(m:m,r:r,showOwner:true) }
@@ -102,7 +88,7 @@ struct PoolSettings: View {
             if let r = m.current {
                 Text("\(m.endpoint.name) · Ripsaw process \(String(r.pool.pid))").foregroundStyle(Ink.muted)
                 Divider()
-                Pair("Budget","\(r.pool.budget.formatted()) CPUs")
+                Pair("Budget",taskCount(r.pool.budget,"CPU"))
                 Pair("Most tasks running at once",r.pool.max_live.formatted())
                 Pair("Sample period","\(r.pool.sample_ms) ms")
                 Pair("Disk pacing",r.system.disk_mode == "observe" ? "Watching only" : r.system.disk_mode?.capitalized ?? "Unavailable")
@@ -201,7 +187,7 @@ struct Numbers: View {
         VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
             Text("A job is one submission of a number of tasks under a label. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the job's tasks. A retried task stays the same task.")
-            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what Ripsaw's tasks use, and never more than the host has idle when the host reports it. A task starts at 1.0 available. Running tasks are never slowed.")
+            Text("The budget is the CPUs Ripsaw may hand out on this host. Available is the budget minus what jobs' tasks use, and never more than the host has idle when the host reports it. A task starts at 1.0 available. Running tasks are never slowed.")
             Divider()
             Text("A job, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
@@ -215,7 +201,7 @@ struct Numbers: View {
             Text("Available · example").bold()
             Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Running tasks keep running; waiting tasks wait." :
                     "The compiler children finish. Their parent keeps running at no CPU, so available rises.")
-            Pair("Budget","8"); Pair("Ripsaw uses",step == 0 ? "10 CPUs" : "4 CPUs")
+            Pair("Budget","8"); Pair("Jobs use",step == 0 ? "10 CPUs" : "4 CPUs")
             Pair("Available",step == 0 ? "−2.0" : "+4.0")
             HStack {
                 Button(step == 0 ? "Children finish" : "Children start") { step = 1-step }.buttonStyle(Pill())
@@ -267,7 +253,7 @@ struct Tray: View {
                 }
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Pair("Running",r.pool.live.formatted()).frame(height:30)
-                Pair("Ripsaw","\(decimal(r.used == nil ? nil : m.session.history.steady { $0.used })) of \(r.pool.budget) CPUs").frame(height:30)
+                Pair("Jobs","\(decimal(r.used == nil ? nil : m.session.history.steady { $0.used })) of " + taskCount(r.pool.budget,"CPU")).frame(height:30)
                 Pair("Waiting",r.pool.queued.formatted()).frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other jobs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
@@ -302,6 +288,6 @@ struct Tray: View {
             openWindow(id:"main")
             NSApp.activate(ignoringOtherApps:true)
         }
-        if let g { m.browse(g.other == true ? nil : g.label) }
+        if let g, g.other != true, g.jobs == 1 { m.expanded = g.id }
     }
 }

@@ -165,7 +165,11 @@ func TestSleepersAndCancellation(t *testing.T) {
 	check(t, 1, "stop")
 	check(t, 0, "run", "--", "true")
 	v = until(t, func(v snapshot) bool { return len(v.Tasks) == 2 && v.Jobs[0].Label == "test:wait" })
-	check(t, 0, "cancel", fmt.Sprint(v.Jobs[0].ID))
+	if len(v.Jobs[0].Command) != 2 || v.Jobs[0].Command[1] != "10" {
+		t.Fatal("command", v.Jobs[0].Command)
+	}
+	check(t, 1, "cancel", fmt.Sprint(v.Jobs[0].ID), "test:other")
+	check(t, 0, "cancel", fmt.Sprint(v.Jobs[0].ID), "test:wait")
 	if err := j.Wait(); err == nil || j.ProcessState.ExitCode() != 130 {
 		t.Fatal(err)
 	}

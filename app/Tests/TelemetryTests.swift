@@ -907,7 +907,6 @@ extension TelemetryTests {
         _ = h.add(Reading(stream:"p",seq:2,stamp:1000+5_220_000,pool:pool,groups:[busy,held],system:r.system),uptime:0)
         XCTAssertEqual(h.blocker(for:held,host:"pup"),
             "Blocked: rig:timing (job 583) is waiting for emdb:test (job 525, running 1h 27m) to finish, then runs alone on pup.")
-        XCTAssertEqual(h.nextMove(for:held),"after rig:timing's solo run")
         XCTAssertNil(h.blocker(for:busy,host:"pup"))
     }
 }
@@ -970,5 +969,60 @@ extension TelemetryTests {
         g.live = 30
         XCTAssertEqual(g.each(10),"0.3 each")
         XCTAssertNil(g.each(nil))
+    }
+}
+
+extension TelemetryTests {
+    func testOpenJobRowShowsCommandLimitsSlowestTasksAndFailures() throws {
+        let json = """
+        {"id":7,"label":"emdb:crashlab-inv","total":40,"running":10,"waiting":20,"done":3,"failed":7,
+         "max":10,"timeout_ms":300000,"retries":1,"finished_n":12,
+         "command":["/usr/bin/env","sh","-c","echo it's $RIPSAW_INDEX"],"command_more":2,
+         "failures":[{"index":1,"code":2},{"index":2,"code":3},{"index":4,"code":1},{"index":5,"code":124},{"index":9,"code":137}]}
+        """
+        let job = try JSONDecoder().decode(Job.self,from:Data(json.utf8))
+        let tasks = (0..<10).map { Attempt(job:7,index:20+$0,pid:100+$0,try:1+$0%2,seconds:Double($0*30),cpus:0.5,pending:false) }
+        let g = Group(label:"emdb:crashlab-inv",jobs:1,live:10,queued:20,
+                      progress:InputProgress(total:40,done:3,failed:7,withdrawn:0,job_id:7))
+        let d = JobDetail(group:g,job:job,tasks:tasks)
+        XCTAssertEqual(d.id,7)
+        XCTAssertEqual(d.command,"/usr/bin/env sh -c 'echo it'\\''s $RIPSAW_INDEX' … 2 more arguments")
+        XCTAssertEqual(d.limits,"Time limit 5m 00s per task · at most 10 at a time · 1 retry per task")
+        XCTAssertEqual(d.running.map(\.task),[29,28,27,26,25,24,23,22])
+        XCTAssertEqual(d.moreRunning,2)
+        XCTAssertEqual(d.failures.first,"Task #9 · exit 137")
+        XCTAssertEqual(d.failures.count,5)
+        XCTAssertEqual(d.moreFailures,2)
+    }
+
+    func testOpenJobRowOmitsWhatTheServerDidNotSend() {
+        // Watch feed only (a remote host): limits from the story, nothing else.
+        var p = InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:3)
+        p.finished_n = 0
+        let one = Group(label:"a:b",jobs:1,live:1,progress:p)
+        var d = JobDetail(group:one,job:nil,tasks:[])
+        XCTAssertNil(d.command)
+        XCTAssertEqual(d.limits,"No time limit")
+        XCTAssertTrue(d.running.isEmpty && d.failures.isEmpty)
+        // An older server sends no story: no limits line rather than a guess.
+        d = JobDetail(group:Group(label:"a:b",jobs:1,live:1,progress:InputProgress(total:1,done:0,failed:0,withdrawn:0,job_id:3)),job:nil,tasks:[])
+        XCTAssertNil(d.limits)
+        // A one-task job lists no running-task table.
+        let t = [Attempt(job:3,index:0,pid:9,try:1,seconds:5,cpus:1,pending:false)]
+        XCTAssertTrue(JobDetail(group:one,job:nil,tasks:t).running.isEmpty)
+    }
+
+    func testStatusJobForARowMatchesIDAndLabel() {
+        let r = Reading(stream:"p",seq:1,stamp:0,pool:Pool(pid:1,budget:4,balance:4,charge:0,max_live:4,sample_ms:100,jobs:2,live:0,queued:0,starts:nil),
+                        groups:[],system:Metrics(memory_state:"normal"))
+        let jobs = [Job(id:5,label:"x:one",total:2,running:1,waiting:1,done:0,failed:0),
+                    Job(id:6,label:"x:two",total:2,running:1,waiting:1,done:0,failed:0)]
+        let s = Snapshot(reading:r,detail:Status(pid:1,budget:4,max_live:4,sample_ms:100,balance:4,starts:nil,now_ms:0,host:nil,solo:nil,
+                         disk:nil,memory:nil,memory_pressure:nil,automatic:true,budget_automatic:nil,idle:nil,warning:nil,
+                         pool_version:nil,accounting:nil,jobs:jobs,tasks:[]))
+        XCTAssertEqual(s.job(for:Group(label:"x:two",jobs:1))?.id,6)
+        XCTAssertEqual(s.job(for:Group(label:"x:one",jobs:1,progress:InputProgress(total:2,done:0,failed:0,withdrawn:0,job_id:5)))?.id,5)
+        XCTAssertNil(s.job(for:Group(label:"x:two",jobs:1,progress:InputProgress(total:2,done:0,failed:0,withdrawn:0,job_id:5))))
+        XCTAssertNil(s.job(for:Group(label:"x:one",jobs:2)))
     }
 }

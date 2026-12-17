@@ -18,14 +18,13 @@ final class Monitor {
         didSet { if sheet != nil, pending != nil { cancelPending() } }
     }
     var windowWidth: CGFloat = 1240
-    var query = ""
     var filter = ""
-    var selected: Int?
-    var label: String?
-    var showRecent = false
+    /// The job row shown open, by Group.id. While one is open on this Mac's
+    /// host, local status refreshes every second for its tasks and command.
+    var expanded: String? { didSet { if expanded != oldValue { follow() } } }
     var busyDetail = false
     private var request = 0
-    var job: Job? { session.detail?.detail?.jobs.first { $0.id == selected } }
+    @ObservationIgnored private var follower: Task<Void,Never>?
     var problem: String?
     var busy = false
     private var config: TargetFile
@@ -194,9 +193,7 @@ final class Monitor {
         problem = nil
         request += 1
         busyDetail = false
-        selected = nil
-        label = nil
-        query = ""
+        expanded = nil
         filter = ""
         output = ""
     }
@@ -228,14 +225,34 @@ final class Monitor {
         displayed.start()
     }
 
-    func browse(_ group: String? = nil, job: Int? = nil, recent: Bool = false) {
-        guard pending == nil, current != nil else { return }
-        showRecent = recent
-        label = group
-        selected = job ?? session.detail?.detail?.jobs.first(where:{ group == nil || $0.label == group })?.id
-        query = ""
-        sheet = .jobs
-        if !recent { refreshDetails() }
+    private func follow() {
+        follower?.cancel()
+        follower = nil
+        guard expanded != nil, !previewing, !endpoint.remote else { return }
+        follower = Task { [weak self] in
+            while let self, self.expanded != nil, !Task.isCancelled {
+                self.refreshDetails()
+                try? await Task.sleep(for:.seconds(1))
+            }
+        }
+    }
+
+    /// Cancels through the CLI's cancel path. The label guards against an ID
+    /// that a restarted Ripsaw gave to another job; an older CLI takes the ID alone.
+    func cancel(job id: Int, label: String) {
+        guard !previewing, !endpoint.remote, !busy, session.connected else { return }
+        let source = endpoint
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                do { _ = try await source.run(["cancel",String(id),label]) }
+                catch MonitorError.failure(let message) where message.contains("usage: ripsaw cancel ID") && !message.contains("LABEL") {
+                    _ = try await source.run(["cancel",String(id)])
+                }
+                refreshDetails()
+            } catch { problem = error.localizedDescription }
+        }
     }
 
     func refreshDetails() {
@@ -251,11 +268,8 @@ final class Monitor {
                 guard request == token, session.generation == generation, session.detailEpoch == state,
                       session.connected, detail.reading.pool.pid == current?.pool.pid else { return }
                 if session.oneShot { session.passive(detail) } else { session.detail = detail }
-                if selected == nil {
-                    selected = detail.detail?.jobs.first(where: { self.label == nil || $0.label == self.label })?.id
-                }
             } catch {
-                if token == request { problem = error.localizedDescription }
+                // A refresh repeats every second; the feed reports a lost host.
             }
         }
     }

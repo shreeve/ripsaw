@@ -50,13 +50,11 @@ struct RipsawApp: App {
                     Button("Larger") { model.viewSize = min(2,model.viewSize+1) }.keyboardShortcut("=")
                     Button("Smaller") { model.viewSize = max(0,model.viewSize-1) }.keyboardShortcut("-")
                 }
-                Button("Refresh") { if model.sheet == .jobs { model.refreshDetails() } else { model.start() } }
+                Button("Refresh") { model.start() }
                     .keyboardShortcut("r")
                 Button("Find…") {
                     NotificationCenter.default.post(name:.findJob,object:nil)
                 }.keyboardShortcut("f")
-                Button("Job Details…") { model.browse() }
-                    .disabled(model.current == nil || model.sheet != nil)
             }
             CommandGroup(replacing:.help) { Button("Reading the numbers") { model.sheet = .help } }
         }
@@ -106,7 +104,6 @@ func balance(_ n: Double) -> String {
 /// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
 /// CPU per task, to one decimal like every other figure.
-func cpuEach(_ n: Double) -> String { decimal(n) }
 /// A byte rate in at most three digits: "41 KB/s", "139 MB/s", "1.2 GB/s".
 /// A value that would round to 1000 moves to the next unit instead.
 func bytes(_ v: Double?) -> String {

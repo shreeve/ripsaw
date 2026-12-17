@@ -114,7 +114,7 @@ extension Monitor {
             }
         }
         if scene == 32, let r = current {
-            sheet = .jobs; label = base.first?.label
+            expanded = base.first?.id
             var jobs: [Job] = []
             for group in base {
                 for n in 0..<group.jobs {
@@ -131,7 +131,7 @@ extension Monitor {
                              now_ms:r.stamp,host:nil,solo:nil,disk:nil,memory:nil,memory_pressure:nil,automatic:true,
                              budget_automatic:nil,idle:nil,warning:nil,pool_version:nil,accounting:nil,jobs:jobs,tasks:attempts)
         session.detail = Snapshot(reading:r,detail:details,byJob:Dictionary(grouping:attempts,by:\.job))
-        selected = jobs.first?.id
+        expanded = jobs.first.map { "label:" + $0.label }
     }
 
     private func activity(_ dir:URL, scene:Int, end:Date) throws {
@@ -168,8 +168,7 @@ extension Monitor {
             session.accept(.reading(r),uptime:Double(i))
         }
         if let r = current { attachJobs(jobs,attempts:attempts,reading:r) }
-        if scene == 2 { selected = 399 }
-        sheet = .jobs
+        if scene == 2, let j = jobs.first(where:{ $0.id == 399 }) { expanded = "label:" + j.label }
         if scene == 17 { session.disconnect("Connection lost") }
     }
 }

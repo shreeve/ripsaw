@@ -13,6 +13,40 @@ import (
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
+// Local status names the command and the latest failures; the watch feed never does.
+func TestStatusCommandAndFailures(t *testing.T) {
+	s, j := storyPool(4)
+	b := s.jobs[j]
+	b.client.Args = []string{"/bin/sh", "-c", "exit 3"}
+	for i := 1; i <= 7; i++ {
+		b.fail(i, 100+i)
+	}
+	kept := b.failures
+	b.fail(8, 108)
+	v := s.status().Jobs[0]
+	if strings.Join(v.Command, " ") != "/bin/sh -c exit 3" || v.CommandMore != 0 || v.Retries != 0 {
+		t.Fatal(v.Command, v.CommandMore)
+	}
+	if len(v.Failures) != keptFailures || v.Failures[0] != (failure{4, 104}) || v.Failures[4] != (failure{8, 108}) ||
+		kept[0] != (failure{3, 103}) || kept[4] != (failure{7, 107}) {
+		t.Fatal("latest failures, oldest first, without changing a published list", v.Failures, kept)
+	}
+	data, _ := json.Marshal(s.overview(time.Now()))
+	if bytes.Contains(data, []byte("exit 3")) || bytes.Contains(data, []byte(`"failures"`)) || bytes.Contains(data, []byte(`"command"`)) {
+		t.Fatal("watch feed carries private detail", string(data))
+	}
+	long := append([]string{"tool"}, strings.Split(strings.Repeat("argument ", 2000), " ")...)
+	shown, more := shownCommand(long)
+	if len(strings.Join(shown, " ")) > commandBytes || len(shown)+more != len(long) || more == 0 {
+		t.Fatal(len(shown), more)
+	}
+	j2 := s.pool.Add(pool.Spec{Label: "x:retry", Count: 2, Retries: 2})
+	s.jobs[j2] = &batch{client: &client{}}
+	if r := s.status().Jobs[1]; r.Retries != 2 {
+		t.Fatal("retries", r.Retries)
+	}
+}
+
 func storyPool(n int) (*server, *pool.Job) {
 	s := observationPool(n)
 	j := s.pool.Add(pool.Spec{Project: "emdb", Label: "emdb:model", Count: 1000, Max: 30})

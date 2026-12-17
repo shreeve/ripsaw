@@ -63,6 +63,7 @@ type batch struct {
 	firstStartMS int64
 	diskNotified bool
 	sums         finishedSums
+	failures     []failure // latest tasks that failed for good
 	solo         *soloView
 	client       *client
 	result       reply
@@ -449,6 +450,10 @@ func (s *server) request(c *client) (stop bool) {
 	case "cancel":
 		for j := range s.jobs {
 			if j.ID == c.ID {
+				if c.Spec.Label != "" && c.Spec.Label != j.Label {
+					c.finish(reply{Error: fmt.Sprintf("job %d is now %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
+					return false
+				}
 				s.cancel(j)
 				c.finish(reply{})
 				return false
@@ -616,6 +621,7 @@ func (s *server) finished(e exit) {
 			measured.Microseconds(), t.CPU.Microseconds(), e.posted.Sub(e.waited).Microseconds(), postDelay.Microseconds()))
 	}
 	if !j.Cancelled && e.code != 0 && t.Try > j.Retries {
+		b.fail(t.Index, e.code)
 		b.result.Code = 1
 		if j.Count == 1 {
 			b.result.Code = e.code

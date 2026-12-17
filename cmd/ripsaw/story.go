@@ -13,6 +13,7 @@ import (
 type jobStory struct {
 	Max            int    `json:"max,omitempty"`
 	TimeoutMS      int64  `json:"timeout_ms,omitempty"`
+	Retries        int    `json:"retries,omitempty"` // tries after the first, as submitted
 	Retried        int    `json:"retried"`
 	FinishedN      int    `json:"finished_n"`       // exited attempts, retried failures included
 	FinishedWallMS int64  `json:"finished_wall_ms"` // their summed wall time
@@ -23,6 +24,20 @@ type jobStory struct {
 	ETALoMS        *int64 `json:"eta_lo_ms,omitempty"`
 	ETAHiMS        *int64 `json:"eta_hi_ms,omitempty"`
 	ETAReason      string `json:"eta_reason,omitempty"`
+}
+
+// A task that failed for good: its input index and last exit code.
+type failure struct {
+	Index int `json:"index"`
+	Code  int `json:"code"`
+}
+
+const keptFailures = 5
+
+// Keep only the latest few, in a fresh array so a published story never changes.
+func (b *batch) fail(index, code int) {
+	n := min(len(b.failures), keptFailures-1)
+	b.failures = append(append(make([]failure, 0, keptFailures), b.failures[len(b.failures)-n:]...), failure{index, code})
 }
 
 const (
@@ -139,7 +154,7 @@ func (s *server) trackShares(now time.Time) {
 // faster gives eta_lo, the slower eta_hi. The tail is what the running
 // tasks still need on average: mean duration less their mean age.
 func (s *server) story(j *pool.Job, held string, book *storyBook) jobStory {
-	v := jobStory{Max: j.Max, Retried: j.Retried}
+	v := jobStory{Max: j.Max, Retries: j.Retries, Retried: j.Retried}
 	b := s.jobs[j]
 	if b == nil {
 		return v

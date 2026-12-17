@@ -927,7 +927,7 @@ extension History {
                 let since = p.first_start_ms.map { ", running " + duration(Swift.max(0,r.stamp-$0)/1000) } ?? ""
                 return "\(g.label) (job \(id)\(since))"
             }
-            return "\(g.label) (\(g.jobs.formatted()) jobs, \(g.live.formatted()) running)"
+            return "\(g.label) (" + taskCount(g.jobs,"job") + ", \(g.live.formatted()) running)"
         }
         func solo(_ s:Solo, own:Bool) -> String {
             let who = own ? "It" : "Blocked: \(s.label) (job \(s.id))"
@@ -974,19 +974,5 @@ extension History {
             }
         }
         return lines.isEmpty ? nil : lines.joined(separator:"\n")
-    }
-
-    /// When a label's work will move: its estimate, or what must happen first.
-    func nextMove(for group:Group) -> String {
-        guard let r = values.last else { return "unknown" }
-        if group.live > 0, let text = outlook(for:group), text.hasSuffix(" ETA") { return text }
-        if let s = r.pool.solo, s.label != group.label,
-           group.holds.keys.contains(where:{ $0.hasPrefix("solo job ") }) {
-            let owner = r.groups.first { $0.progress?.job_id == s.id } ?? r.groups.first { $0.label == s.label && $0.jobs == 1 }
-            let eta = owner.flatMap { outlook(for:$0) }.map { " (" + $0 + ")" } ?? ""
-            return s.exclusive ? "when \(s.label) finishes" + eta : "after \(s.label)'s solo run" + eta
-        }
-        if group.holds["cpu"] != nil { return "when running tasks free 1.0 CPU" }
-        return group.live > 0 ? "moving now; no ETA yet" : "when its hold clears"
     }
 }
