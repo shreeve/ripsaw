@@ -344,7 +344,7 @@ struct Machine: View {
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:30)
             } else { Pair("Exclusive time","Unknown").frame(height:30) }
-            Pair("CPU balance",balance(r.pool.balance)+" tokens").frame(height:30)
+            Pair("CPUs available",available(r.pool.balance)).frame(height:30)
             rule.padding(.top,15).padding(.bottom,23)
             Text("What happens next?").font(.system(size:14,weight:.semibold)).padding(.bottom,12)
             Text("Shared work resumes automatically. Eligible jobs get a turn before the next solo run. Other limits still apply.")
@@ -354,8 +354,17 @@ struct Machine: View {
     }
 
     @ViewBuilder var host: some View {
-        title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
-            .frame(height:24).padding(.top,24)
+        HStack(spacing:8) {
+            title(m.endpoint.name,m.endpoint.remote ? "server.rack" : "desktopcomputer")
+            Spacer(minLength:8)
+            let spare = r.pool.balance
+            Text(available(spare))
+                .font(.system(size:15,weight:.semibold)).monospacedDigit().lineLimit(1)
+                .foregroundStyle(spare >= 1 ? Ink.good : spare >= 0 ? Ink.warn : Ink.bad)
+                .accessibilityLabel("\(balance(spare)) CPUs available")
+                .help("Spare CPU: the \(r.pool.budget) CPU budget minus what running tasks use now. A new task starts when at least 1 is available. Below zero, queued work waits; running work is never slowed.")
+        }
+        .frame(height:24).padding(.top,24)
         VStack(alignment:.leading,spacing:0) {
             if let h = r.system.host, h.cpus > 0 {
                 let usage = h.busy/Double(h.cpus)

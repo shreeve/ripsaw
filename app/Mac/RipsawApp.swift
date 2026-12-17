@@ -98,10 +98,13 @@ func decimal(_ n: Double?, places: Int = 1) -> String {
     n.map { String(format:"%.*f",places,$0) } ?? "—"
 }
 func balance(_ n: Double) -> String {
-    // Rounding must never imply that a whole token is available.
+    // Rounding must never imply that a whole CPU is available.
     if n < 1 && n >= 0.95 { return "<1" }
-    return String(format:"%+.1f",abs(n) < 0.05 ? 0 : n)
+    return String(format:"%+.1f",abs(n) < 0.05 ? 0 : n).replacingOccurrences(of:"-",with:"−")
 }
+/// Spare CPU against the budget: the budget minus the measured charge.
+/// A new task can start when at least one CPU is available.
+func available(_ n: Double) -> String { balance(n) + " available" }
 func elapsed(_ seconds: Int) -> String {
     let n = max(0,seconds)
     return String(format:"%02d:%02d",n/60,n%60)
@@ -317,7 +320,7 @@ struct Dashboard: View {
             else if let p = m.current?.pool {
                 Divider().frame(height:16)
                 if locked { Text("\(p.live) live · \(p.queued) queued") }
-                else { Button("\(p.budget) CPU budget  ·  \(balance(p.balance)) tokens") { m.sheet = .help } }
+                else { Button("\(p.budget) CPU budget") { m.sheet = .help } }
             }
             Spacer()
             if m.session.oneShot && !m.paused { Button("Snapshot · Refresh") { m.start() } }

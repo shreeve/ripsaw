@@ -211,7 +211,7 @@ struct Inspector: View {
                                 Pair("Try",String(a.try))
                                 Pair("Missed samples",String(a.missed_samples ?? 0))
                                 if a.pending { Text("First measurement pending") }
-                                if (a.missed_samples ?? 0) >= 3 { Text("One-token fallback estimate") }
+                                if (a.missed_samples ?? 0) >= 3 { Text("One-CPU fallback estimate") }
                                 if let d = a.demand {
                                     Pair("Runnable threads",decimal(d.runnable_threads,places:2))
                                     Pair("Waiting threads",decimal(d.waiting_threads,places:2))
@@ -232,7 +232,7 @@ struct Inspector: View {
 
     func explanation(_ hold: String,_ j: Job,_ s: Snapshot) -> String {
         switch hold.lowercased() {
-        case "cpu": return "A start needs one token. This snapshot has \(balance(s.reading.pool.balance)). Running attempts continue."
+        case "cpu": return "A start needs at least 1 CPU available. This snapshot has \(available(s.reading.pool.balance)). Running attempts continue."
         case "live limit","job limit","label limit": return "A running attempt must free a slot under this limit."
         case "draining other tasks": return "All other attempts must exit, including any measured at zero CPU."
         case "memory pressure": return "The guard blocks starts until pressure eases or running work finishes."

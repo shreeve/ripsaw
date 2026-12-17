@@ -203,13 +203,13 @@ struct Numbers: View {
         VStack(alignment:.leading,spacing:18) {
             Text("Reading the numbers").font(.title2.bold())
             Text("A job is a submission. Each input can take several attempts. Starts include retries. A live attempt can use zero CPUs or several.")
-            Text("A new attempt needs one whole token. Balance is the CPU budget minus the scheduler’s charge. Current CPU readings and the two-window charge can differ.")
+            Text("A new attempt starts when at least one CPU is available. Available is the CPU budget minus the scheduler’s charge. Current CPU readings and the two-window charge can differ.")
             Divider()
-            Text("Token walkthrough · example").bold()
+            Text("Availability walkthrough · example").bold()
             Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Existing attempts keep running." :
                     "The compiler children finish. The waiting parent remains live at zero CPU. It earns no second refund when it exits.")
             Pair("Budget","8"); Pair("Use",step == 0 ? "10 CPUs" : "4 CPUs")
-            Pair("Balance after settling",step == 0 ? "−2 tokens" : "+4 tokens")
+            Pair("Available after settling",step == 0 ? "−2 CPUs" : "+4 CPUs")
             HStack {
                 Button(step == 0 ? "Give back" : "Fan out") { step = 1-step }.buttonStyle(Pill())
                 Spacer()
