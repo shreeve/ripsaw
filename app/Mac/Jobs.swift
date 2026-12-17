@@ -22,7 +22,7 @@ struct JobDetails: View {
             VStack(alignment:.leading,spacing:10) {
                 HoldLines(words:holdWords(group,nil,running:jobs.filter { $0.live > 0 }.compactMap { $0.progress?.job_id }))
                 if jobs.isEmpty {
-                    Text("Per-job detail shown after the pool updates").foregroundStyle(Ink.muted)
+                    if !m.session.supportsDetail { Text(oldPool).foregroundStyle(Ink.muted) }
                 } else {
                     let stamp = m.session.current?.stamp ?? 0
                     VStack(alignment:.leading,spacing:6) {
@@ -38,7 +38,7 @@ struct JobDetails: View {
                         }
                         if let n = group.progress?.omitted_jobs, n > 0 { Text("and \(taskCount(n,"more job"))").foregroundStyle(Ink.muted) }
                         if jobs.allSatisfy({ command($0) == nil }) && !m.session.supportsDetail {
-                            Text("Command shown after the pool updates").foregroundStyle(Ink.muted)
+                            Text(oldPool).foregroundStyle(Ink.muted)
                         }
                     }
                     let shown = jobs.first { $0.live > 0 } ?? jobs[0]
@@ -103,10 +103,11 @@ private struct Single: View {
             } else if let command = d.command {
                 Text(command).font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(command)
-            } else if d.id != nil {
-                Text("Command shown after the pool updates").foregroundStyle(Ink.muted)
+            } else if d.id != nil && !m.session.supportsDetail && job?.command == nil {
+                // An older pool never sends it: say so once, not as if it were on its way.
+                Text(oldPool).foregroundStyle(Ink.muted)
             }
-            Text(d.limits ?? "Time limit shown after the pool updates").foregroundStyle(Ink.muted)
+            if let limits = d.limits { Text(limits).foregroundStyle(Ink.muted) }
             if !d.running.isEmpty {
                 Grid(alignment:.trailing,horizontalSpacing:22,verticalSpacing:4) {
                     GridRow {
@@ -131,7 +132,7 @@ private struct Single: View {
                     if d.moreFailures > 0 { Text("+\(d.moreFailures.formatted()) more").foregroundStyle(Ink.muted) }
                 }
             } else if let failed = group.progress?.failed, failed > 0 {
-                Text("\(failed.formatted()) failed · exit codes shown after the pool updates").foregroundStyle(Ink.bad)
+                Text(taskCount(failed,"task") + " failed").foregroundStyle(Ink.bad)
             }
             if let id = d.id, !m.endpoint.remote {
                 Button("Cancel job…") { confirming = true }.buttonStyle(Pill()).disabled(m.busy || !m.session.connected)
@@ -143,3 +144,7 @@ private struct Single: View {
         }.font(.system(size:12)).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
     }
 }
+
+/// The pool's Ripsaw predates job detail. Updating it is the only way the
+/// row fills in, so the line says that instead of sounding like a wait.
+private let oldPool = "Commands and exit codes need a newer Ripsaw on this host"
