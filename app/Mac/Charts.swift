@@ -73,7 +73,7 @@ struct Plot: View {
         let selected = selectedID.flatMap { id in points.last(where:{ $0.id == id }) }
         let ceiling = ceilingFor(points)
         let ticks = cpu ? history.cpuTicks : []
-        let grid = cpu ? history.cpuGridTicks.map { 1 - Double($0) / ceiling } + [1] : [0.5,1.0]
+        let grid = cpu ? history.cpuGridTicks.map { 1 - Double($0) / ceiling } : [0.5,1.0]
         let end = points.last?.stamp ?? 0
         HStack(spacing:12) {
             if cpu {

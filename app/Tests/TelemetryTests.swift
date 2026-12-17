@@ -321,16 +321,16 @@ extension TelemetryTests {
         XCTAssertEqual(r.used,2.5)
     }
 
-    func testCPUAxisUsesDistinctPositiveWholeCounts() throws {
+    func testCPUAxisUsesEvenStepsFromZeroPlusTheTop() throws {
         var frame = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
-        for (cpus,expected) in [(1,[1]),(2,[1,2]),(3,[1,2,3]),(4,[1,2,3,4]),
-                                (5,[1,3,4,5]),(6,[1,2,3,5,6]),(10,[1,3,5,8,10]),
-                                (22,[1,6,11,17,22]),(96,[1,24,48,72,96])] {
+        for (cpus,expected) in [(1,[0,1]),(2,[0,1,2]),(4,[0,1,2,3,4]),(6,[0,2,4,6]),
+                                (10,[0,2,4,6,8,10]),(22,[0,5,10,15,22]),
+                                (96,[0,20,40,60,80,96]),(192,[0,50,100,150,192])] {
             frame.system.host = Host(cpus:cpus,busy:0,idle:Double(cpus))
             var history = History()
             _ = history.add(frame,uptime:1)
-            XCTAssertEqual(history.cpuTicks,expected)
-            if cpus > 5 { XCTAssertEqual(history.cpuGridTicks,Array(expected.dropFirst())) }
+            XCTAssertEqual(history.cpuTicks,expected,"\(cpus) CPUs")
+            XCTAssertEqual(history.cpuGridTicks,expected)
         }
     }
 

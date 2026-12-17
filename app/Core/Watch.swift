@@ -672,18 +672,22 @@ struct History {
     // readable: the chart clamps it at the top without changing the reading.
     private(set) var cpuScale = 1
 
-    // Label positive CPU counts only. Small hosts get one tick per CPU.
+    // Even steps from 0 that anyone can explain: the smallest of 1, 2, 5,
+    // 10, 20, 25, 50, 100, … giving at most five steps, then the scale itself
+    // on top. A step within 0.4 of a step below the top is dropped so the
+    // two labels don't collide. Gridlines sit on the same ticks.
     var cpuTicks: [Int] {
-        let grid = cpuGridTicks
-        return grid.first == 1 ? grid : [1] + grid
+        let top = Swift.max(1,cpuScale)
+        var step = 1, m = 1
+        while true {
+            let options = m == 1 ? [1,2,5] : [m,2*m,5*m/2,5*m]
+            if let s = options.first(where:{ (top+$0-1)/$0 <= 5 }) { step = s; break }
+            m *= 10
+        }
+        let below = stride(from:0,to:top,by:step).filter { $0 == 0 || Double(top-$0) > 0.4*Double(step) }
+        return below + [top]
     }
-
-    // Keep the existing grid spacing. On large hosts a second hairline
-    // at one CPU would sit almost on top of the zero baseline.
-    var cpuGridTicks: [Int] {
-        if cpuScale <= 4 { return Array(1...cpuScale) }
-        return (1...3).map { Int((Double(cpuScale) * Double($0) / 4).rounded()) } + [cpuScale]
-    }
+    var cpuGridTicks: [Int] { cpuTicks }
     private(set) var values: [Reading] = []
     private(set) var breaks = Set<String>()
     private var starts: [(count: UInt64, time: TimeInterval)] = []
