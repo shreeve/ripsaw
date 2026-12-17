@@ -572,15 +572,7 @@ struct Machine: View {
         }
     }
 
-    private var diskMode: String {
-        switch r.system.disk_mode {
-        case "observe": return "Watching only"
-        case "auto": return "Pacing on"
-        case "off": return "Off"
-        case let mode?: return mode.capitalized
-        case nil: return "Unavailable"
-        }
-    }
+    private var diskMode: String { diskModeName(r.system.disk_mode) }
 
     @ViewBuilder func io(_ network: Bool) -> some View {
         let a = network ? r.system.rx_bytes_per_sec : r.system.read_bytes_per_sec

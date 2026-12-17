@@ -103,6 +103,14 @@ func balance(_ n: Double) -> String {
 /// Spare CPU: the budget minus Ripsaw's charge, capped by host idle when
 /// the server reports it. A new task can start at 1.0 or more.
 func available(_ n: Double) -> String { balance(n) + " available" }
+/// One name for each disk pacing mode, everywhere it shows: Auto, Watching only, Off.
+func diskModeName(_ mode: String?) -> String {
+    switch mode {
+    case "observe": return "Watching only"
+    case let mode?: return mode.capitalized
+    case nil: return "Unavailable"
+    }
+}
 /// The headline figure: never more than the host's idle CPUs.
 func shownAvailable(spare: Double, idle: Double?) -> Double { idle.map { min(spare,$0) } ?? spare }
 func shownAvailable(_ h: History, _ r: Reading) -> Double {

@@ -91,7 +91,7 @@ struct PoolSettings: View {
                 Pair("Budget",taskCount(r.pool.budget,"CPU"))
                 Pair("Most tasks running at once",r.pool.max_live.formatted())
                 Pair("Sample period","\(r.pool.sample_ms) ms")
-                Pair("Disk pacing",r.system.disk_mode == "observe" ? "Watching only" : r.system.disk_mode?.capitalized ?? "Unavailable")
+                Pair("Disk pacing",diskModeName(r.system.disk_mode))
                 Text(m.endpoint.remote ? "Remote hosts are read-only." : "Read-only until Ripsaw can apply changes safely.")
                     .foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
             } else { Text("Connect to Ripsaw to see its settings.") }
