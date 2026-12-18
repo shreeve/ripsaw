@@ -132,6 +132,8 @@ Linux memory PSI also counts stalls in direct compaction, which free nothing and
 
 Under critical or high pressure, existing tasks continue. A lower valid reading lets ordinary starts resume on the same tick. A missing reading alone cannot reopen the queue after a high reading. If the sensor is unavailable from startup, ordinary starts remain possible under the usual CPU and live limits. The extra slots always need confirmed normal pressure.
 
+On macOS `run --memory-max` is enforced by the pool itself, because there are no cgroups: each sample it sums the physical footprint of an attempt's session and kills the whole session over the limit (exit 137, error `memory limit`). Without `--memory-max` the limit is the Mac's physical memory. See [the macOS watchdog](PLATFORMS.md#macos-memory-watchdog).
+
 `status --json` reports the latest state, source, measured value when available and guard threshold in `memory`. `memory_state_ms` measures how long that state has persisted. The existing `memory_pressure` boolean reports whether the guard against increasing concurrency is active. It can stay true through a missing reading. A waiting job reports `memory pressure`, `memory warning` or `memory reading unavailable` when the corresponding check prevents a start. `serve --trace` reports changes of state.
 
 ## Solo admission

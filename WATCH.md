@@ -38,10 +38,10 @@ carries these fields.
 
 | Record | Contents |
 | --- | --- |
-| `hello` | Server `version` (build revision), optional `release` (tag), `hostname`, `os`, `capabilities` and `interval_ms`. Always first. |
+| `hello` | Server `version` (build revision), optional `release` (tag), optional `pool_started_ms` (when the pool started; an in-place update keeps it), `hostname`, `os`, `capabilities` and `interval_ms`. Always first. |
 | `overview` | Complete current overview immediately after hello and at the requested interval, 250 ms by default or 1 s. Also serves as a heartbeat. |
 | `solo` | The updated `solo` object or explicit `null` on release. A new owner can replace a previous one directly. |
-| `job_finished` | One terminal `job` with `id`, `label`, `total`, `done`, `failed`, `result` (`success`, `failure` or `cancelled`) and `code`. A retry is part of its job. |
+| `job_finished` | One terminal `job` with `id`, `label`, `total`, `done`, `failed`, `result` (`success`, `failure` or `cancelled`) and `code`. A nonzero `cancelled` counts inputs that never started. The elapsed-time timestamps below can also appear. A retry is part of its job. |
 | `gap` | `reason: "overflow"` means transitions were lost. The very next record is an authoritative overview. History across the gap is incomplete. |
 
 See [an example stream](cmd/ripsaw/testdata/watch-v1.jsonl) with synthetic
@@ -65,7 +65,9 @@ a solo release from a gap or disconnect.
   and the same three counts. Visible totals plus omitted totals equal `counts`.
 - Each group includes `label`, `jobs`, `running`, `waiting`, `cpus` and `holds`.
   `cpus` sums the latest rates and is null while a live reading is incomplete
-  or pending. Zero can describe a live sleeper. The admission charge uses
+  or pending. While it is null, `cpus_measured` can give what the measured
+  tasks use, a lower bound. Zero can describe a live sleeper. `max_label`
+  is the live `--max-label` limit shared by the label's jobs, when set. The admission charge uses
   two aggregate windows. `holds` maps reasons to waiting input counts.
   `held` is present when one reason accounts for the entire waiting group.
 - `solo` is null for shared use. Otherwise it gives `id`, `label`, optional
@@ -138,7 +140,7 @@ local wall clock may differ from the pool's.
 
 With the `job_story` capability, a single job's `progress` also carries
 `max`, `timeout_ms`, `retried`, `asleep`, `oldest_start_ms`, `finished_n`,
-`finished_wall_ms`, `finished_cpu_ms`, `fast_exits`, `eta_lo_ms`, `eta_hi_ms`
+`finished_wall_ms`, `finished_cpu_ms`, `fast_exits`, optional `retries`, `eta_lo_ms`, `eta_hi_ms`
 and `eta_reason`, as in status. [DESIGN](DESIGN.md#per-job-numbers-and-the-eta)
 gives the formulas.
 
@@ -150,16 +152,30 @@ array has one entry per job, those with running tasks first, at most 16.
 and `first_start_ms`, plus the story fields above. The group's own `jobs`
 field stays the count of submissions.
 
+### Job detail
+
+With the `job_detail` capability, `progress` and each `progress.jobs` entry can
+also carry `command` (the leading arguments as submitted, with `command_more`
+counting those left out), `failures` (the latest few tasks that failed for good,
+each with `index` and `code`, with `failed_more` counting the rest) and, when
+`held` is `fair share`, a `share` object. Each connection receives a job's
+`command` once, in the first frame with room for it. Keep it from the earlier
+frame. A frame near the size limit drops detail and keeps the counts. Commands
+can hold private details, so show them only where the job's owner may see them.
+
 ### Optional Linux host rates
 
 When `hello.capabilities` includes `rates`, an overview may contain a
-`rates` object. These are host totals in integer bytes per second, including
-work outside Ripsaw. They have no effect on admission.
+`rates` object. These are host totals, including work outside Ripsaw. The
+byte rates are integers per second. They have no effect on admission.
 
 | Fields | Source |
 | --- | --- |
 | `disk_read_bps`, `disk_write_bps` | [Whole disk counters](https://docs.kernel.org/block/stat.html) from device-backed entries in `/sys/block`. |
 | `net_rx_bps`, `net_tx_bps` | [Network byte counters](https://docs.kernel.org/networking/statistics.html) from device-backed interfaces in `/sys/class/net`. |
+| `disk_write_iops`, `disk_flush_iops` | Completed writes and flushes per second from the same disk counters. Flushes need Linux 5.5 or later. |
+| `disk_load` | Three averages (10 s, 1 min, 5 min) of requests in flight, like the CPU load average. |
+| `disk_stall_pct` | Three averages (10 s, 1 min, 5 min) of the percent of time every non-idle task waited on storage, from the kernel's io pressure. |
 
 The first observer starts a shared sampler. Allow two readings about a
 second apart. Faster streams can repeat the latest rates. Missing fields

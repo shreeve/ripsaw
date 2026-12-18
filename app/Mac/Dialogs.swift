@@ -198,11 +198,11 @@ struct Numbers: View {
             }.foregroundStyle(Ink.muted).font(.system(size:12))
             Text("Average task is how long one task takes. With 30 at a time it is 30 times the gap between finishes, so the two are never the same number.")
             Divider()
-            Text("Available · example").bold()
+            Text("Free · example").bold()
             Text(step == 0 ? "Six compiler children and four tests use ten CPUs against a budget of eight. Running tasks keep running; waiting tasks wait." :
                     "The compiler children finish. Their parent keeps running at no CPU, so free rises.")
             Pair("Budget","8"); Pair("Jobs use",step == 0 ? "10 CPUs" : "4 CPUs")
-            Pair("Available",step == 0 ? "−2.0" : "+4.0")
+            Pair("Free",step == 0 ? "−2.0" : "+4.0")
             HStack {
                 Button(step == 0 ? "Children finish" : "Children start") { step = 1-step }.buttonStyle(Pill())
                 Spacer()

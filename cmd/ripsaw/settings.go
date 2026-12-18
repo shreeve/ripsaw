@@ -122,7 +122,11 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		values.budget = int(n)
 		return nil
 	})
-	f.StringVar(&values.disk, "disk", "observe", "disk policy (auto, observe, off)")
+	diskHelp := "disk policy (auto, observe, off)"
+	if r.Op == "serve" {
+		diskHelp += "; default auto, or observe for an isolated pool (RIPSAW_HOME) or a bad config file"
+	}
+	f.StringVar(&values.disk, "disk", "", diskHelp)
 	none := false
 	limit := func(dst *int) func(string) error {
 		return func(raw string) error {
@@ -138,7 +142,11 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			return nil
 		}
 	}
-	f.Func("max", "live command ceiling (0 for automatic); with --job, that job's --max (0 or none removes it)", limit(&values.limit))
+	maxHelp := "live command ceiling (0 for automatic)"
+	if r.Op == "set" {
+		maxHelp += "; with --job, that job's --max (0 or none removes it)"
+	}
+	f.Func("max", maxHelp, limit(&values.limit))
 	var job, labelLimit int
 	var label string
 	if r.Op == "set" {
@@ -207,7 +215,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		return cfg, fail(2, "none and --max-label need --job or --label")
 	}
 	if r.Op == "set" && r.Changes == (changes{}) {
-		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk or --idle")
+		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --idle, --job or --label")
 	}
 	if r.Op == "serve" && r.Changes.Disk == nil {
 		cfg.disk = startupDiskMode()

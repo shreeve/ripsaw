@@ -3,7 +3,8 @@
 The native viewer targets macOS 14 and later. It needs the Ripsaw CLI, normally at
 `~/.local/bin/ripsaw`. Use the [Mac quick start](../README.md#mac-quick-start)
 to install the CLI, launch the pool and dashboard, and run a demo in one paste.
-Future `ripsaw update` commands update both components. Reopen the app to load a new build.
+Future `ripsaw update` commands update both components. The app can also update
+itself in place with Sparkle. Reopen the app to load a new build.
 
 ## Build from source
 
@@ -22,7 +23,7 @@ It has no Developer ID signature or notarization.
 
 ## Switching machines
 
-The centered target switcher and the Target menu use the ordered list in
+The header's target switcher and the Target menu use the ordered list in
 `~/.config/ripsaw/config.json`. The first slot always represents this Mac. Without
 a config file the list contains only This Mac. A minimal example follows.
 
@@ -35,15 +36,25 @@ a config file the list contains only This Mac. A minimal example follows.
 }
 ```
 
-Open the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
+The Overview icon beside the switcher (⌘O) opens a card for every host. Open
+the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
 returns to the local Mac. The Telemetry switch beside each host pauses or
 resumes its observers without changing any jobs. New hosts collect by default.
 A paused host stays in the list and shows a pause icon. The setting is saved
 as `"paused": true` on that target. The app also recognizes `"active": false`
 and `"inactive": true`. Use Target → Reload Targets after external edits.
 ⌘1 through ⌘9 follow file order. ⌘F filters visible labels or job details.
-Select a workload to see details. The status strip shows the current state and offers Reconnect if the connection drops. ⌘R refreshes the current local snapshot or reconnects the observer.
+Select a workload to see details. In a narrow window the side panel moves
+behind an Inspector button in the status bar. The status bar reads
+"Connected · Ripsaw 0.3.2 · running 3d 4h" (the pool's release and uptime, each
+left out when an older pool omits it) and says how long the feed has been quiet
+when it is stale. A host that has dropped offers Reconnect. ⌘R refreshes the current local snapshot or reconnects the observer.
 ⌘N creates a detached local job. Use ⌘, for appearance, size and CLI settings.
+
+The theme menu in the header picks a color theme: Apple, Vibrant, Forest,
+Winter or Pastel, each in light and dark. ⌘T cycles to the next one. View → View
+Size offers Small, Medium and Large, which scale the whole window. ⌘= and ⌘-
+step the size and ⌘0 returns to Medium, the default. The choices are remembered.
 
 Each SSH alias must already work with public-key or agent authentication and a
 verified host key. The main observer uses the remote `~/.local/bin/ripsaw`. SSH
@@ -106,7 +117,7 @@ Hover, the live counters and overshoot flags still use the original readings. Si
 workloads. Additional groups share a neutral color. CPU, disk and network share a
 15-minute axis. The live edge moves at one chart width per minute and slows
 continuously toward the left. **Time scale** sets the share of the width
-given to the latest minute (20–80%, default 46.4%). Reset restores the default.
+given to the latest minute (20–80% in 5% steps, default 50%). Reset restores the default.
 Changing the curve preserves recorded samples and the observer cadence.
 Disk I/O and Network lines show a time-weighted trend, with faint shading
 up to the measured peaks. The smoothing window extends 1.5 seconds on each
@@ -140,9 +151,12 @@ uses that same rate while a queue remains. Gaps, identity changes and overlap
 reset the estimate. Rows with only a label or multiple submissions omit timing.
 Elapsed time starts at the first launch reported by the host.
 Only an explicit successful completion of a matched job can fill and fade a row.
-Details → Recent shows up to 100 observed results for this pool in memory.
-Starts count attempts including retries over a rolling three-second window.
-Finished counts observed terminal jobs, including failures and cancellations.
+The strip above the list totals tasks finished, with failures in red. A pool
+that reports totals gives counts since it started. For an older pool the app
+counts the jobs it saw end since it connected. The chart tooltip shows tasks
+started per second, counting attempts including retries over a rolling
+three-second window. The host panel's free figure is the spare CPU: the budget
+balance, never more than the host's idle CPU.
 
 Older observers show running tasks and nonzero waits without a progress bar. Remote disk and network rates
 require the rates extension. Disk pressure and disk waits remain available where
@@ -228,7 +242,7 @@ xcodebuild -project Ripsaw.xcodeproj -scheme Ripsaw -configuration Debug \
   -destination 'platform=macOS' -derivedDataPath "$PWD/DerivedData" build &&
 open -n DerivedData/Build/Products/Debug/Ripsaw.app --args \
   -ApplePersistenceIgnoreState YES -fixture "$PWD" -cpuChartStyle stacked \
-  -scene 37 -appearance Light -size 2
+  -scene 37 -appearance Light -uiSize 1
 ```
 
 Use `-scene 36` for a still example or `-appearance Dark` for dark mode. Both

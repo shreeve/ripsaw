@@ -89,7 +89,8 @@ applies the mask and reads it back before executing the program. Its children
 inherit the mask. The program sees the list in `RIPSAW_CPUS`. Status reports
 the request in `jobs[].affinity`. CPU IDs from 0 through 8191 are supported.
 
-A bad name, malformed list or macOS request fails at submission. If the
+A bad name, malformed list or macOS request fails at submission. The one
+exception is `--solo --on` on macOS, which is accepted and runs host-wide. If the
 requested CPUs are unavailable at launch, the attempt fails with 126 without
 running the program. Both Linux accounting modes support placement. On its
 own, `--on` reserves no CPUs, and a program can change its own affinity later.
@@ -188,17 +189,17 @@ The manager stays outside the worker subtree. The server controls apply to all w
 
 For a known memory safety boundary, `ripsaw run --memory-max 8G -- command` sets `memory.max` on each fresh attempt **before launch**. A plain count means bytes. K, M, G and T are binary multiples. The limit covers the command and its descendants together. Each parallel attempt has its own limit. Use `--max` or `--max-label` if simultaneous workers also need a ceiling. The kernel can reclaim memory or kill the attempt as a group under memory exhaustion. Ripsaw never uses the ceiling as a forecast or deducts it from available memory.
 
+On Linux the pool rejects `--memory-max` if delegated memory control is unavailable; on macOS the watchdog below enforces it. Older servers reject the new limit options too. Check `ripsaw version` if a recently installed client is talking to a previous server. In JSON, `jobs[].memory_max_bytes` reports the request and `tasks[].resources.memory_max_bytes` reports the kernel's finite limit when available.
+
+Each project gets a sibling cgroup with the project's `--weight` as `cpu.weight`. Each attempt gets a fresh child group. A build with weight three can use spare CPU while a project of weight one sleeps. Under sustained competition the kernel favors the heavier project. A project with no live work still needs a launch token. No weight guarantees a maximum wait.
+
+The command starts directly inside its group. On exit Ripsaw checks `cgroup.events`, kills remaining descendants, reads final CPU time and removes empty groups before releasing the attempt. Cancel and timeout first allow the original process group 500 ms to handle termination. A retry gets a new group. An attempt that cannot be placed fails visibly. A command is never silently retried outside a configured limit. Keep workers in the foreground. Cgroups here manage cooperating workloads under the same user account, without sandboxing them.
+
 ### macOS memory watchdog
 
 macOS has no cgroups, so a Mac pool enforces memory itself. Every sample, about ten times a second, it adds up the physical footprint of each attempt's session: the command and every descendant that stays in its session. An attempt over its `--memory-max` is stopped at once with SIGKILL to every member, and fails with exit code 137 and the `memory limit` diagnostic. The pool log names the job, the footprint and the limit.
 
 An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that leaves the session with `setsid` escapes both the watchdog and the CPU accounting.
-
-The pool rejects that request if delegated memory control is unavailable. Older servers reject the new limit options too. Check `ripsaw version` if a recently installed client is talking to a previous server. In JSON, `jobs[].memory_max_bytes` reports the request and `tasks[].resources.memory_max_bytes` reports the kernel's finite limit when available.
-
-Each project gets a sibling cgroup with the project's `--weight` as `cpu.weight`. Each attempt gets a fresh child group. A build with weight three can use spare CPU while a project of weight one sleeps. Under sustained competition the kernel favors the heavier project. A project with no live work still needs a launch token. No weight guarantees a maximum wait.
-
-The command starts directly inside its group. On exit Ripsaw checks `cgroup.events`, kills remaining descendants, reads final CPU time and removes empty groups before releasing the attempt. Cancel and timeout first allow the original process group 500 ms to handle termination. A retry gets a new group. An attempt that cannot be placed fails visibly. A command is never silently retried outside a configured limit. Keep workers in the foreground. Cgroups here manage cooperating workloads under the same user account, without sandboxing them.
 
 ## Inspect contention and failures
 

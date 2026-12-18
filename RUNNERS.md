@@ -380,6 +380,8 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
 - Common diagnostics include `2` for invalid usage, `125` for a supervision
   or cgroup cleanup error, `126` for a launch failure
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
+  On macOS an attempt over `--memory-max` (or the Mac's physical memory) is
+  killed and returns `137` with `memory limit` as its error.
   A cleanup failure fails only that attempt, which `-r` can retry. A launch
   failure stops the job's remaining inputs.
 - A client that returns before its job finished prints why on stderr: who

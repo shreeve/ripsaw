@@ -32,7 +32,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw set --job ID --max n|none   or   ripsaw set --label project:job --max-label n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
-               [--cgroup auto|required|off] [--cpu-max CPUs] [--memory-high bytes]
+               [--host-idle=false] [--cgroup auto|required|off] [--cpu-max CPUs]
+               [--memory-high bytes]
   ripsaw stop
 
 Bare ripsaw, run and set start a private pool if necessary. The command gets

@@ -263,6 +263,14 @@ struct Dashboard: View {
                 Tool("slider.horizontal.3","Host settings") { m.sheet = .pool }
                 Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:ui(82)) }
                     .buttonStyle(Pill(primary:true,system:true)).disabled(!m.canSubmit)
+                    // A disabled button shows no tooltip, so explain from a layer above it.
+                    .overlay {
+                        if !m.canSubmit {
+                            Color.clear.contentShape(Capsule()).help(m.endpoint.remote
+                                ? "New jobs start on this Mac. \(m.endpoint.name) is watched read-only: run ripsaw there."
+                                : "Ripsaw can’t take a job right now")
+                        }
+                    }
         }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? ui(10) : ui(22))
         .frame(height:ui(68)).background {
             if #available(macOS 15, *) { Rectangle().fill(Ink.bar).gesture(WindowDragGesture()) }
