@@ -158,6 +158,8 @@ struct Status: Decodable {
     let memory: Memory?
     let memory_pressure, automatic, budget_automatic: Bool?
     let idle, warning, pool_version, accounting: String?
+    var pool_release: String?
+    var pool_started_ms: Int?
     let jobs: [Job]
     let tasks: [Attempt]
     // Newer servers: available = min(budget − charge, host idle), and totals since start.
@@ -335,7 +337,28 @@ struct Pool: Codable {
     var done_total, failed_total: Int?
     /// Distinct labels, including those folded into "More labels".
     var labels: Int?
+    /// The pool's release tag and when it started (newer pools only).
+    var release: String?
+    var started_ms: Int?
     var spare: Double { available ?? balance }
+}
+
+/// The status bar's connection line: "Connected · Ripsaw 0.2.11 · running 3d 4h".
+/// Parts an older pool doesn't report are left out. A quiet feed says how long it has been quiet.
+func connectionText(stale: Bool, quiet: Int?, release: String?, started: Int?, now: Int?) -> String {
+    if stale { return quiet.map { "No data for " + uptimeText($0) } ?? "Waiting for data" }
+    var parts = ["Connected"]
+    if let r = release, !r.isEmpty { parts.append("Ripsaw " + (r.hasPrefix("v") ? String(r.dropFirst()) : r)) }
+    if let started, let now, now >= started { parts.append("running " + uptimeText((now - started) / 1000)) }
+    return parts.joined(separator: " · ")
+}
+
+/// "45s", "12m", "2h 15m", "3d 4h": the two largest units, zeros dropped.
+func uptimeText(_ seconds: Int) -> String {
+    let d = seconds / 86_400, h = seconds % 86_400 / 3600, m = seconds % 3600 / 60
+    if d > 0 { return h > 0 ? "\(d)d \(h)h" : "\(d)d" }
+    if h > 0 { return m > 0 ? "\(h)h \(m)m" : "\(h)h" }
+    return m > 0 ? "\(m)m" : "\(max(0, seconds))s"
 }
 
 /// The list header: "4 labels · 9 jobs · 7 running · 91 waiting", zero terms dropped.
@@ -481,11 +504,13 @@ struct Snapshot {
             for item in top.dropFirst(16) { other.combine(item) }
             groups = Array(top.prefix(16)) + [other]
         }
-        let pool = Pool(pid: s.pid, budget: s.budget, balance: s.balance, charge: Double(s.budget) - s.balance,
+        var pool = Pool(pid: s.pid, budget: s.budget, balance: s.balance, charge: Double(s.budget) - s.balance,
                         max_live: s.max_live, sample_ms: s.sample_ms, jobs: s.jobs.count, live: s.tasks.count,
                         queued: queued, starts: s.starts.map(String.init), solo: s.solo,
                         available: s.available, host_idle: s.host_idle, cpu_limit: s.cpu_limit, done_total: s.done_total, failed_total: s.failed_total,
                         labels: labels.count)
+        pool.release = s.pool_release
+        pool.started_ms = s.pool_started_ms
         let metrics = Metrics(host: s.host, memory_state: s.memory?.state ?? "unavailable", memory_guard: s.memory_pressure,
                               memory_cause: s.memory?.cause,
                               disk_mode: s.disk?.mode, disk_state: s.disk?.state, disk_waiting: s.disk?.waiting)

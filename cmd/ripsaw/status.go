@@ -98,6 +98,7 @@ type snapshot struct {
 	NowMS          int64   `json:"now_ms,omitempty"`
 	Starts         *uint64 `json:"starts,omitempty"` // absent from older pools, zero in a fresh pool
 	PoolVersion    string  `json:"pool_version,omitempty"`
+	PoolStartedMS  int64   `json:"pool_started_ms,omitempty"` // when the pool started; in-place updates keep it
 	ClientVersion  string  `json:"client_version,omitempty"`
 	PoolRelease    string  `json:"pool_release,omitempty"`
 	PendingRelease string  `json:"pending_release,omitempty"`
@@ -198,7 +199,7 @@ func (s *server) status() *snapshot {
 	starts := s.starts
 	v := &snapshot{
 		NowMS: now.UnixMilli(), Starts: &starts,
-		PoolVersion: buildVersion(), PoolRelease: releaseTag,
+		PoolVersion: buildVersion(), PoolRelease: releaseTag, PoolStartedMS: s.began.UnixMilli(),
 		PendingRelease: s.upgrade.Release, UpdateError: s.updateError,
 		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
 		Host: s.host, Budget: p.Budget, Balance: p.Free(), cpuView: s.cpuView(), Limit: p.MaxLive,

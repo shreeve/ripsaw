@@ -19,6 +19,7 @@ const (
 type watchHello struct {
 	Version      string   `json:"version"`
 	Release      string   `json:"release,omitempty"`
+	Started      int64    `json:"pool_started_ms,omitempty"` // when the pool started; in-place updates keep it
 	Hostname     string   `json:"hostname"`
 	OS           string   `json:"os"`
 	Interval     int64    `json:"interval_ms"`

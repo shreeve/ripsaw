@@ -91,6 +91,7 @@ type handoverState struct {
 	Starts      uint64        `json:"starts"`
 	Done        uint64        `json:"done"`
 	Failed      uint64        `json:"failed"`
+	Began       int64         `json:"began_ms,omitempty"` // when the first pool of this line started
 	Pool        pool.Saved    `json:"pool"`
 	Jobs        []savedJob    `json:"jobs"`
 	Tasks       []savedTask   `json:"tasks"` // in the order of Pool.Tasks
@@ -156,7 +157,7 @@ type savedExit struct {
 // Exits that arrive now stay unreaped for the next image.
 func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 	st := &handoverState{Version: handoverVersion, Release: releaseTag, Revision: buildVersion(), Settings: s.cfg.resumeArgs(),
-		Listener: int(s.socket.Fd()), Lock: int(lock.Fd()), Starts: s.starts, Done: s.done, Failed: s.failed,
+		Listener: int(s.socket.Fd()), Lock: int(lock.Fd()), Starts: s.starts, Done: s.done, Failed: s.failed, Began: s.began.UnixMilli(),
 		Groups: s.groups.Save(), UpdateError: s.updateError, clients: map[int]*client{},
 		Reserved: s.part.cpus, BaseCPUs: s.part.base, History: s.history}
 	files := []*os.File{s.socket, lock}
@@ -395,6 +396,9 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		return errors.New("saved tasks do not match the queue")
 	}
 	s.starts, s.done, s.failed, s.updateError = st.Starts, st.Done, st.Failed, st.UpdateError
+	if st.Began > 0 {
+		s.began = time.UnixMilli(st.Began)
+	}
 	s.stopRequested = st.Stop
 	s.history = st.History
 	// The reservation is already in force on the running tasks. Without

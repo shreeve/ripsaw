@@ -8,6 +8,9 @@ enum Sheet: String, Identifiable {
 struct Session {
     var generation = ""
     var hostname = ""
+    /// The pool's release tag and start time, from the watch hello.
+    var release: String?
+    var started: Int?
     var supportsRates = false
     /// The pool sends each job's command and failures in the feed.
     var supportsDetail = false
@@ -57,13 +60,15 @@ struct Session {
 
     mutating func accept(_ update: Update, uptime: Double) {
         switch update {
-        case let .hello(id,name,_,rates,detail):
+        case let .hello(id,name,_,rates,detail,release,started):
             if generation != id { self = Session() }
             generation = id
             hostname = name
+            self.release = release
+            self.started = started
             supportsRates = rates
             supportsDetail = detail
-        case .reading(let sample):
+        case .reading(var sample):
             finishing.removeAll { item in
                 uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }
             }
@@ -73,6 +78,8 @@ struct Session {
                 }
             }
             if commands.count > 4096 { commands.removeAll() }
+            if sample.pool.release == nil { sample.pool.release = release }
+            if sample.pool.started_ms == nil { sample.pool.started_ms = started }
             current = history.add(sample, uptime: uptime)
             if since == nil { since = Date() }
             stale = false

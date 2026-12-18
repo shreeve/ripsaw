@@ -36,7 +36,8 @@ type config struct {
 }
 
 type server struct {
-	physical      uint64 // macOS: physical memory, the default per-task ceiling
+	physical      uint64    // macOS: physical memory, the default per-task ceiling
+	began         time.Time // when this pool started, kept across in-place updates
 	executable    string
 	upgrade       handoff
 	reloading     bool
@@ -251,7 +252,7 @@ func serveListener(l *net.UnixListener, lock *os.File, cfg config, readPressure 
 func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverState, open func(int) *os.File, readPressure func() pressure.Reading, readDisk diskReader) error {
 	defer lock.Close()
 	var err error
-	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg, physical: meter.PhysicalMemory()}
+	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg, physical: meter.PhysicalMemory(), began: time.Now()}
 	s.executable, _ = executablePath()
 	s.listener = l
 	s.starts = cfg.priorStarts

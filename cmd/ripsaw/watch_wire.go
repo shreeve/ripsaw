@@ -47,7 +47,7 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 	defer s.post(watchGone{w})
 	host, _ := os.Hostname()
 	hello := watchEvent{Type: "hello", Time: initial.Time, watchHello: &watchHello{
-		Version: buildVersion(), Release: releaseTag, Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
+		Version: buildVersion(), Release: releaseTag, Started: s.began.UnixMilli(), Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
 		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus"},
 	}}
 	if hello.OS == "linux" {

@@ -104,6 +104,9 @@ func TestHandoverUnderLoad(t *testing.T) {
 	if v.PID != srv.Process.Pid || waiting < 50 || *v.Starts < *busy.Starts || v.UpdateError != "" {
 		t.Fatalf("switch did not happen under load: waiting=%d %+v", waiting, v)
 	}
+	if busy.PoolStartedMS == 0 || v.PoolStartedMS != busy.PoolStartedMS {
+		t.Fatalf("pool start time not kept across the update: before %d, after %d", busy.PoolStartedMS, v.PoolStartedMS)
+	}
 	if v.Limit != 6 || v.Budget != min(4, runtime.NumCPU(), runtime.GOMAXPROCS(0)) || len(v.Tasks) > 6 {
 		t.Fatalf("settings or live limit lost: %+v", v)
 	}

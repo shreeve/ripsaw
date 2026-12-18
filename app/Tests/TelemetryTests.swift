@@ -1281,6 +1281,28 @@ extension TelemetryTests {
 }
 
 extension TelemetryTests {
+    func testConnectionLineNamesReleaseAndUptime() {
+        let now = 1_000_000_000
+        XCTAssertEqual(connectionText(stale:false,quiet:0,release:"v0.2.12",started:now - (3*86_400 + 4*3600 + 59)*1000,now:now),
+                       "Connected · Ripsaw 0.2.12 · running 3d 4h")
+        XCTAssertEqual(connectionText(stale:false,quiet:0,release:nil,started:nil,now:now),"Connected")
+        XCTAssertEqual(connectionText(stale:false,quiet:0,release:"v0.2.12",started:now - 45_000,now:now),"Connected · Ripsaw 0.2.12 · running 45s")
+        XCTAssertEqual(connectionText(stale:true,quiet:12,release:"v0.2.12",started:0,now:now),"No data for 12s")
+        XCTAssertEqual(connectionText(stale:true,quiet:nil,release:nil,started:nil,now:nil),"Waiting for data")
+        XCTAssertEqual(uptimeText(2*3600 + 15*60),"2h 15m")
+        XCTAssertEqual(uptimeText(3600),"1h")
+        XCTAssertEqual(uptimeText(12*60 + 5),"12m")
+    }
+
+    func testWatchHelloCarriesReleaseAndStartIntoReadings() {
+        var s = Session()
+        s.accept(.hello("p","host",250,release:"v0.2.12",started:42),uptime:0)
+        let p = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:0,live:0,queued:0,starts:nil)
+        s.accept(.reading(Reading(stream:"p",seq:2,stamp:1000,pool:p,groups:[],system:Metrics())),uptime:1)
+        XCTAssertEqual(s.current?.pool.release,"v0.2.12")
+        XCTAssertEqual(s.current?.pool.started_ms,42)
+    }
+
     func testHeaderCountsLabelsAndDropsZeros() {
         var p = Pool(pid:1,budget:10,balance:2,charge:8,max_live:0,sample_ms:100,jobs:9,live:7,queued:91,starts:nil)
         p.labels = 4

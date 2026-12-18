@@ -315,9 +315,18 @@ struct Dashboard: View {
                 Text(m.session.stale ? "Last known" : solo.title).foregroundStyle(Ink.bad).bold()
             } else {
                 // The tab and panel title already name the host; the dot is the connection light.
-                Dot(m.session.stale ? Ink.warn : Ink.good)
-                    .help((m.session.stale ? "Waiting for data from " : "Connected to ") + m.endpoint.name)
-                    .accessibilityLabel((m.session.stale ? "Waiting for data from " : "Connected to ") + m.endpoint.name)
+                TimelineView(.periodic(from:.now,by:1)) { t in
+                    let pool = m.current?.pool
+                    let quiet = m.current.map { max(0,Int(t.date.timeIntervalSince($0.date).rounded())) }
+                    let line = connectionText(stale:m.session.stale,quiet:quiet,release:pool?.release,
+                                              started:pool?.started_ms,now:m.current?.stamp)
+                    HStack(spacing:7) {
+                        Dot(m.session.stale ? Ink.warn : Ink.good)
+                        if m.connecting == nil { Text(line).foregroundStyle(m.session.stale ? Ink.warn : Ink.muted) }
+                    }
+                    .help(line + " (" + m.endpoint.name + ")")
+                    .accessibilityElement(children:.combine)
+                }
             }
             if let name = m.connecting { Text("Connecting to " + name + "…") }
             else if locked, let p = m.current?.pool {
