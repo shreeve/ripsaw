@@ -216,20 +216,23 @@ extension Endpoint {
                 defer { continuation.finish() }
                 var line = Data()
                 let decoder = JSONDecoder()
+                func buffer(_ piece:Data) throws {
+                    guard line.count + piece.count <= 131072 else { throw MonitorError.failure("CPU sample too large") }
+                    line.append(piece)
+                }
                 _ = try? child.drain { data in
-                    for byte in data {
-                        if byte == 10 {
-                            let ticks = try decoder.decode(CPUTicks.self,from:line)
-                            child.renew(5)
-                            if case .terminated = continuation.yield(ticks) {
-                                throw CancellationError()
-                            }
-                            line.removeAll(keepingCapacity:true)
-                        } else {
-                            guard line.count < 131072 else { throw MonitorError.failure("CPU sample too large") }
-                            line.append(byte)
+                    var rest = data[...]
+                    while let newline = rest.firstIndex(of:10) {
+                        try buffer(rest[..<newline])
+                        let ticks = try decoder.decode(CPUTicks.self,from:line)
+                        child.renew(5)
+                        if case .terminated = continuation.yield(ticks) {
+                            throw CancellationError()
                         }
+                        line.removeAll(keepingCapacity:true)
+                        rest = rest[(newline+1)...]
                     }
+                    try buffer(rest)
                 }
             }
         }

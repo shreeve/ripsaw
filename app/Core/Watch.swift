@@ -130,60 +130,70 @@ struct Framer {
     private var previous = 0
     private var needsOverview = true
 
+    // Copy whole lines, not single bytes: per-byte appends cost more than decoding.
     mutating func append(_ chunk: Data, receive: (Update) throws -> Void) throws {
-        for byte in chunk {
-            if byte == 10 {
-                let frame = try JSONDecoder().decode(WatchFrame.self, from: bytes)
-                guard frame.v == 1, frame.seq > 0, frame.ts_ms >= 0, !frame.pool_id.isEmpty else {
-                    throw MonitorError.failure("Unsupported observer protocol")
-                }
-                if frame.type == "overview" || frame.type == "solo" {
-                    let obj = try JSONSerialization.jsonObject(with: bytes) as? [String:Any]
-                    guard obj?["solo"] != nil else { throw MonitorError.failure("Missing solo field") }
-                    if let phase = frame.solo?.state, !["waiting","draining","active","ending"].contains(phase) {
-                        throw MonitorError.failure("Unknown solo phase")
-                    }
-                }
-                bytes.removeAll(keepingCapacity: true)
-                if generation == nil {
-                    guard frame.type == "hello", frame.seq == 1, let interval = frame.interval_ms,
-                          interval > 0, interval <= 60_000 else { throw MonitorError.failure("Expected watch hello") }
-                    previous = 1
-                    generation = frame.pool_id
-                    try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true,
-                                         detail: frame.capabilities?.contains("job_detail") == true,
-                                         release: frame.release, started: frame.pool_started_ms))
-                    continue
-                }
-                guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
-                    throw MonitorError.failure("Ripsaw restarted or the stream skipped a record")
-                }
-                guard !needsOverview || frame.type == "overview" else {
-                    throw MonitorError.failure("Expected an authoritative overview")
-                }
-                previous = frame.seq
-                switch frame.type {
-                case "overview":
-                    let value = try frame.overview()
-                    needsOverview = false
-                    try receive(.reading(value))
-                case "gap":
-                    needsOverview = true
-                    try receive(.gap)
-                case "solo" where !needsOverview:
-                    try receive(.solo(frame.solo, frame.ts_ms))
-                case "job_finished" where !needsOverview:
-                    guard let job = frame.job else { throw MonitorError.failure("Missing job outcome") }
-                    try receive(.finished(job))
-                case "hello": throw MonitorError.failure("Unexpected watch restart")
-                default: throw MonitorError.failure("Unknown observer record")
-                }
-            } else {
-                guard bytes.count < 65_535 else { throw MonitorError.failure("Observer record exceeds 64 KiB") }
-                bytes.append(byte)
+        var rest = chunk[...]
+        while let newline = rest.firstIndex(of: 10) {
+            try buffer(rest[..<newline])
+            try record(receive)
+            rest = rest[(newline+1)...]
+        }
+        try buffer(rest)
+    }
+
+    private mutating func buffer(_ piece: Data) throws {
+        guard bytes.count + piece.count <= 65_535 else { throw MonitorError.failure("Observer record exceeds 64 KiB") }
+        bytes.append(piece)
+    }
+
+    private mutating func record(_ receive: (Update) throws -> Void) throws {
+        let frame = try JSONDecoder().decode(WatchFrame.self, from: bytes)
+        guard frame.v == 1, frame.seq > 0, frame.ts_ms >= 0, !frame.pool_id.isEmpty else {
+            throw MonitorError.failure("Unsupported observer protocol")
+        }
+        if frame.type == "overview" || frame.type == "solo" {
+            let obj = try JSONSerialization.jsonObject(with: bytes) as? [String:Any]
+            guard obj?["solo"] != nil else { throw MonitorError.failure("Missing solo field") }
+            if let phase = frame.solo?.state, !["waiting","draining","active","ending"].contains(phase) {
+                throw MonitorError.failure("Unknown solo phase")
             }
         }
+        bytes.removeAll(keepingCapacity: true)
+        if generation == nil {
+            guard frame.type == "hello", frame.seq == 1, let interval = frame.interval_ms,
+                  interval > 0, interval <= 60_000 else { throw MonitorError.failure("Expected watch hello") }
+            previous = 1
+            generation = frame.pool_id
+            try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true,
+                                 detail: frame.capabilities?.contains("job_detail") == true,
+                                 release: frame.release, started: frame.pool_started_ms))
+            return
+        }
+        guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
+            throw MonitorError.failure("Ripsaw restarted or the stream skipped a record")
+        }
+        guard !needsOverview || frame.type == "overview" else {
+            throw MonitorError.failure("Expected an authoritative overview")
+        }
+        previous = frame.seq
+        switch frame.type {
+        case "overview":
+            let value = try frame.overview()
+            needsOverview = false
+            try receive(.reading(value))
+        case "gap":
+            needsOverview = true
+            try receive(.gap)
+        case "solo" where !needsOverview:
+            try receive(.solo(frame.solo, frame.ts_ms))
+        case "job_finished" where !needsOverview:
+            guard let job = frame.job else { throw MonitorError.failure("Missing job outcome") }
+            try receive(.finished(job))
+        case "hello": throw MonitorError.failure("Unexpected watch restart")
+        default: throw MonitorError.failure("Unknown observer record")
+        }
     }
+
     func finish() throws {
         guard bytes.isEmpty else { throw MonitorError.failure("Truncated observer record") }
     }
