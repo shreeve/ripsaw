@@ -41,7 +41,7 @@ func waitForDrain(path string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintln(os.Stderr, "ripsaw: waiting for a pool update before submitting this job (Ctrl-C to withdraw)")
+	note("waiting for a pool update before submitting this job (Ctrl-C to withdraw)")
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 		if !errors.Is(err, syscall.EINTR) {

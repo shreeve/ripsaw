@@ -149,7 +149,7 @@ func TestSoloSubmitWarning(t *testing.T) {
 	}
 	// Read the client's stderr only after it exits.
 	lines := strings.Split(soloErr.String(), "\n")
-	if !strings.HasPrefix(lines[0], "ripsaw: solo waits for 1 running task; oldest is emdb:test job 1") ||
+	if !strings.HasPrefix(lines[0], "ripsaw: note: solo waits for 1 running task; oldest is emdb:test job 1") ||
 		!strings.Contains(lines[1], "draining") || strings.Count(soloErr.String(), "solo waits for") != 1 {
 		t.Fatal(soloErr.String())
 	}

@@ -309,7 +309,7 @@ ripsaw: SOLO job 7 (perf:timing) ended. Normal scheduling resumed.
 If the solo must wait for running work, the submitter hears so at once, with the worst case taken from each task's `-t`:
 
 ```text
-ripsaw: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m, limit 150m (may wait up to 1h56m)
+ripsaw: note: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m, limit 150m (may wait up to 1h56m)
 ```
 
 A task without `-t` gives no bound (`no time limit`). `status --json` carries the same line in `solo.wait`.
