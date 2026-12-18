@@ -19,14 +19,13 @@ struct Session {
     var current: Reading?
     var detail: Snapshot?
     var history = History()
-    var outcomes: [Completion] = []
     struct FinishedRow {
         var group: Group
         let index: Int
         let time: TimeInterval
     }
     private(set) var finishing: [FinishedRow] = []
-    // Count observed terminal events independently of the 100-row detail list.
+    // Terminal events this session has seen.
     private(set) var finished = 0
     private(set) var failed = 0
     private(set) var cancelled = 0
@@ -113,9 +112,6 @@ struct Session {
                 if ended.count > 100_000 { ended.removeAll() }
             }
             commands[job.id] = nil
-            outcomes.removeAll { $0.id == job.id }
-            outcomes.insert(job, at: 0)
-            if outcomes.count > 100 { outcomes.removeLast() }
             if detail?.detail?.jobs.contains(where: { $0.id == job.id }) == true { detailEpoch += 1 }
         }
     }

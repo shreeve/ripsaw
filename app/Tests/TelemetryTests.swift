@@ -103,8 +103,8 @@ extension TelemetryTests {
         XCTAssertTrue(state.connected)
         XCTAssertTrue(state.history.phases.contains { $0.owner?.state == "ending" })
         XCTAssertNil(state.solo)
-        XCTAssertTrue(state.outcomes.contains { $0.result == "cancelled" })
-        XCTAssertTrue(state.outcomes.contains { $0.result == "failure" })
+        XCTAssertGreaterThan(state.cancelled,0)
+        XCTAssertGreaterThan(state.failed,0)
     }
 
     func testLegacyReplayIsSeparate() throws {
@@ -214,7 +214,6 @@ extension TelemetryTests {
             s.accept(.finished(Completion(id:id,label:"example",total:1,done:1,failed:0,result:"success",code:0)),uptime:2)
         }
         XCTAssertEqual(s.finished,105)
-        XCTAssertEqual(s.outcomes.count,100)
         s.accept(.gap,uptime:3)
         let sample = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
         s.accept(.reading(sample),uptime:4)
@@ -279,7 +278,7 @@ extension TelemetryTests {
         XCTAssertEqual(state.finishing.first?.group.progress?.done,100)
         push(16,2,0)
         XCTAssertTrue(state.finishing.isEmpty)
-        XCTAssertEqual(state.outcomes.first?.id,1)
+        XCTAssertEqual(state.finished,1)
     }
 
     func testProgressWireAndOverlap() throws {

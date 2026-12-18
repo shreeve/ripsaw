@@ -398,7 +398,7 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
   `cancelled` in status, the watch feed and `result.json`. The job ends when
   its running tasks exit; its client prints `ripsaw: cancelled: 6 done,
   0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
-  Passing the label refuses a mistyped ID (exit 2).
+  Passing the label refuses a mistyped ID (exit 1), as it does for `cancel ID LABEL`.
 - Finished jobs disappear from status. The queue lives in memory. If the pool
   crashes, queued work is lost and commands may survive. Check processes and
   outputs before retrying. Only resubmit confirmed missing, safe-to-repeat work.

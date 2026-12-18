@@ -132,7 +132,6 @@ extension ProcessTests {
         }
         XCTAssertEqual(session.finished,2400)
         XCTAssertEqual(session.current?.seq,2403)
-        XCTAssertEqual(session.outcomes.first?.id,2400)
     }
 
     func testObserverOverflowStopsStream() async throws {

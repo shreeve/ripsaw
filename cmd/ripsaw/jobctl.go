@@ -66,7 +66,7 @@ func (s *server) cancelWaiting(c *client) {
 		c.finish(reply{Error: fmt.Sprintf("unknown or finished job %d", c.ID), Code: 1})
 		return
 	case c.Spec.Label != "" && c.Spec.Label != j.Label:
-		c.finish(reply{Error: fmt.Sprintf("job %d is %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 2})
+		c.finish(reply{Error: fmt.Sprintf("job %d is %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
 		return
 	}
 	n := s.pool.Withdraw(j)

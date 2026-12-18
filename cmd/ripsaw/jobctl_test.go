@@ -149,7 +149,7 @@ func TestCancelWaiting(t *testing.T) {
 	var stderr bytes.Buffer
 	c := background(t, new(bytes.Buffer), &stderr, "run", "--progress", "-l", "app:x", "-n", "8", "--max", "2", "--", "sh", "-c", gated)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
-	if out := check(t, 2, "cancel", "--waiting", "1", "app:other"); !strings.Contains(out, "job 1 is app:x, not app:other") {
+	if out := check(t, 1, "cancel", "--waiting", "1", "app:other"); !strings.Contains(out, "job 1 is app:x, not app:other") {
 		t.Fatal(out)
 	}
 	out := check(t, 0, "cancel", "--waiting", "1", "app:x")
