@@ -24,7 +24,8 @@ import (
 const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
-             [-r retries] [-t duration] [--weight n] [--memory-max size] [--memory-need size] [--on cpus]
+             [-r retries] [-t duration] [--weight n] [--memory-max size]
+             [--memory-need size] [--disk-need size] [--on cpus]
              [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
@@ -154,6 +155,11 @@ func cli(args []string) int {
 		f.Func("memory-need", "most memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check)", func(value string) error {
 			n, err := memorySize(value)
 			s.MemoryNeed = uint64(n)
+			return err
+		})
+		f.Func("disk-need", "most one task is expected to write to the working directory's filesystem, e.g. 5G: each start waits until that much is free (default: no check)", func(value string) error {
+			n, err := memorySize(value)
+			s.DiskNeed = uint64(n)
 			return err
 		})
 		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
@@ -316,6 +322,9 @@ func validate(r request) error {
 	if r.MemoryMax > 0 && j.MemoryNeed > uint64(r.MemoryMax) {
 		return errors.New("--memory-need cannot exceed --memory-max")
 	}
+	if j.DiskNeed > pool.MaxDiskNeed {
+		return errors.New("--disk-need is at most 1024T")
+	}
 	if r.Reserve != "" && !j.Solo {
 		return errors.New("only --solo reserves CPUs")
 	}
@@ -425,6 +434,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
+			if r.Spec.DiskNeed != 0 && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
+				return fail(2, "the running pool does not support --disk-need. Check ripsaw version")
+			}
 			if r.Spec.MemoryNeed != 0 && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support --memory-need. Check ripsaw version")
 			}
@@ -487,7 +499,7 @@ func nested(r request) int {
 	if len(r.Spec.After) > 0 {
 		return fail(2, "request --after on the outermost run")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Spec.MemoryNeed != 0 || r.Detach {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Spec.MemoryNeed != 0 || r.Spec.DiskNeed != 0 || r.Detach {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

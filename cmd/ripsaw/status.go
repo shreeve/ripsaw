@@ -34,9 +34,14 @@ type jobView struct {
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
 	MemoryNeed  uint64 `json:"memory_need_bytes,omitempty"` // --memory-need, else --memory-max, raised by the largest use seen
-	OutputDir   string `json:"output_dir,omitempty"`
-	Affinity    string `json:"affinity,omitempty"`
-	After       []int  `json:"after,omitempty"` // prerequisites still outstanding
+	// --disk-need, and the latest free space on the job's filesystem and
+	// what running tasks with a need set aside there.
+	DiskNeed     uint64  `json:"disk_need_bytes,omitempty"`
+	DiskFree     *uint64 `json:"disk_free_bytes,omitempty"`
+	DiskReserved uint64  `json:"disk_reserved_bytes,omitempty"`
+	OutputDir    string  `json:"output_dir,omitempty"`
+	Affinity     string  `json:"affinity,omitempty"`
+	After        []int   `json:"after,omitempty"` // prerequisites still outstanding
 
 	FirstStartMS int64 `json:"first_start_ms,omitempty"`
 	jobStory
@@ -172,7 +177,7 @@ func (s *server) cpuView() cpuView {
 func view(j *pool.Job) jobView {
 	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
 		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked(),
-		MemoryNeed: j.Need()}
+		MemoryNeed: j.Need(), DiskNeed: j.DiskNeed}
 }
 
 func durationText(d time.Duration) string {
@@ -188,6 +193,9 @@ func durationText(d time.Duration) string {
 
 func (s *server) jobView(j *pool.Job, now time.Time) jobView {
 	row := view(j)
+	if free, aside, ok := s.pool.FreeSpace(j); ok && j.DiskNeed > 0 {
+		row.DiskFree, row.DiskReserved = &free, aside
+	}
 	if row.Waiting > 0 {
 		row.Held = s.pool.JobBlocked(j)
 		if row.Held == "" {
@@ -402,6 +410,9 @@ func (v *snapshot) write(w io.Writer) {
 		}
 		if j.DiskWaitMS != nil {
 			j.Held += fmt.Sprintf(" for %s", time.Duration(*j.DiskWaitMS)*time.Millisecond)
+		}
+		if j.Held == pool.DiskSpace && j.DiskFree != nil {
+			j.Held += fmt.Sprintf(" (%s each, %s free, %s set aside)", bytesText(j.DiskNeed), bytesText(*j.DiskFree), bytesText(j.DiskReserved))
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
 	}

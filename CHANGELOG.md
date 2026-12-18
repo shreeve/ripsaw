@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- `run --disk-need 5G` starts each task only when the filesystem of its working directory has that much free, beyond the full need of every running task with a need there and a 2 GiB margin. Several builds submitted at once then start as space allows, instead of each checking `df` and all starting together. Status shows each job's need, free space and space set aside, and a job waiting for disk space tells its submitter once.
+
 ## v0.4.0 — 2026-12-18
 
 - `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory, and a job waiting for memory tells its submitter once.
