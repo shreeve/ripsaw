@@ -160,12 +160,9 @@ func TestDelegatedPool(t *testing.T) {
 	}
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && len(v.Jobs) == 0 && v.Balance == 1 })
 
-	// A task past its own limit fails as its own. tail holds one endless
-	// line; with swap the kernel would page it out rather than kill it.
-	eat := func(n int64) string {
-		return fmt.Sprintf(`{ echo 0 > /sys/fs/cgroup$(cut -c4- /proc/self/cgroup)/memory.swap.max; } 2>/dev/null
-			head -c %d /dev/zero | tail > /dev/null`, n)
-	}
+	// A task past its own limit fails as its own, not paged out to swap.
+	// tail holds one endless line.
+	eat := func(n int64) string { return fmt.Sprintf("head -c %d /dev/zero | tail > /dev/null", n) }
 	if msg := check(t, 137, "run", "--memory-max", "32M", "--", "sh", "-c", eat(128<<20)); !strings.Contains(msg, "ripsaw: memory limit") {
 		t.Fatal("own limit:", msg)
 	}

@@ -3,6 +3,7 @@ package cgroup
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -283,10 +284,15 @@ func (m *Manager) Start(cmd *exec.Cmd, name string, weight int, memoryMax int64)
 		a.poolOOM, _ = m.OutOfMemory()
 	}
 	// Apply a requested ceiling before any code runs, including on retries.
-	// Fail the whole attempt if only one child runs out of memory.
+	// Fail the whole attempt if only one child runs out of memory. Without
+	// swap the ceiling stops the attempt instead of paging it out; a kernel
+	// without swap accounting has no memory.swap.max.
 	if err == nil && memoryMax > 0 {
 		if err = write(dir, "memory.max", strconv.FormatInt(memoryMax, 10)); err == nil {
 			err = write(dir, "memory.oom.group", "1")
+		}
+		if swap := write(dir, "memory.swap.max", "0"); err == nil && !errors.Is(swap, fs.ErrNotExist) {
+			err = swap
 		}
 	}
 	if err == nil {
