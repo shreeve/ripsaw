@@ -261,7 +261,7 @@ Use `--solo --max 1` to serialize a solo batch. Programs outside the pool can st
 affect timings.
 
 When a solo must wait for running work, it prints one line at once, such as
-`ripsaw: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m,
+`ripsaw: note: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m,
 limit 150m (may wait up to 1h56m)`. The bound comes from each task's `-t`; a task
 without one gives `no time limit`, and the line names its job. If the wait is too long, cancel your solo and
 ask the owner rather than cancelling someone else's job. `solo.wait` in
@@ -386,7 +386,10 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
   `124` for timeout or `128 + signal`. A final single-task timeout also
   produces `ripsaw: timeout` on stderr or `"error":"timeout"` in a detached
   result. A program can return 124 on its own. A batch returns `1` if any input ultimately
-  fails. Check stderr for client or connection failures too.
+  fails. Check stderr for client or connection failures too. Lines that
+  start `ripsaw: note:`, and the `ripsaw: SOLO job` lines, are notices: a
+  wait, a change or a killed attempt that may be retried. They never mean
+  the job failed; its exit code says that.
 - Common diagnostics include `2` for invalid usage, `125` for a supervision
   or cgroup cleanup error, `126` for a launch failure
   and `127` for a missing executable. A job cancelled via the pool returns `130`.
@@ -396,7 +399,7 @@ balance, live counts, hold reason, `memory.state`, `memory_state_ms` and
   host ran out returns `137` with `pool out of memory` or `host out of
   memory`. That one is not the task's fault: the pool holds new work for a
   minute, and a retry may succeed. A batch prints each memory kill as a
-  `ripsaw: job N task I try T killed: ...` notice, and status lists the
+  `ripsaw: note: job N task I try T killed: ...` notice, and status lists the
   reason as `error` in `jobs[].failures`.
   A cleanup failure fails only that attempt, which `-r` can retry. A launch
   failure stops the job's remaining inputs.

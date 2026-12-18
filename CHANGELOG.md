@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- Notices the pool sends while a job runs start with `ripsaw: note:`, so a script can tell a wait or a retried attempt from a failure. The `ripsaw: SOLO job` lines keep their form. A job's exit code is still its result.
+
 ## v0.4.0 — 2026-12-18
 
 - `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory, and a job waiting for memory tells its submitter once.

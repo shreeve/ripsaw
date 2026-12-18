@@ -47,6 +47,16 @@ func fail(code int, err any) int {
 	fmt.Fprintln(os.Stderr, "ripsaw:", err)
 	return code
 }
+
+// note prints a pool notice, marked so a script can tell it from a failure.
+// SOLO state lines keep their documented form, which harnesses match.
+func note(text string) {
+	if strings.HasPrefix(text, "SOLO job ") {
+		fmt.Fprintln(os.Stderr, "ripsaw:", text)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "ripsaw: note:", text)
+}
 func parse(f *flag.FlagSet, args []string) int {
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -397,8 +407,10 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if r.Progress {
 				fmt.Fprintln(os.Stderr)
 			}
-			fmt.Fprintln(os.Stderr, "ripsaw:", msg.Notice)
-			if msg.More {
+			if !msg.More { // a command's own answer, such as cancel's
+				fmt.Fprintln(os.Stderr, "ripsaw:", msg.Notice)
+			} else {
+				note(msg.Notice)
 				continue
 			}
 		}
@@ -450,7 +462,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 				fmt.Fprintf(os.Stderr, "ripsaw: SOLO job %d requested for %s\n", d.ID, r.Spec.Label)
 			}
 			for _, notice := range d.Notices {
-				fmt.Fprintln(os.Stderr, "ripsaw:", notice)
+				note(notice)
 			}
 			fmt.Fprintln(os.Stderr, "ripsaw: detached job", d.ID)
 			fmt.Println(d.Dir)
