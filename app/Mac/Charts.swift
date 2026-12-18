@@ -347,12 +347,16 @@ extension Plot {
         func x(_ r:Reading) -> CGFloat {
             size.width * scale.x(age:(cursor-Double(r.stamp))/1000)
         }
+        // This runs every frame, and each fill resolves its theme color through
+        // AppKit, so draw each color as one path.
         let hairline: CGFloat = 0.6
+        var lines = Path()
         for fraction in grid {
             // Keep the zero line inside the clipped plot.
             let py = min(baseline * fraction, baseline - hairline)
-            ctx.fill(Path(CGRect(x:0,y:py,width:size.width,height:hairline)),with:.color(Ink.line))
+            lines.addRect(CGRect(x:0,y:py,width:size.width,height:hairline))
         }
+        ctx.fill(lines,with:.color(Ink.line))
         // A dropped feed shows as a shaded span with its times, not a blank hole.
         for gap in history.dataGaps {
             let a = size.width * scale.x(age:(cursor-Double(gap.start))/1000)
@@ -366,12 +370,17 @@ extension Plot {
             if fits { ctx.draw(text,at:CGPoint(x:left+width/2,y:cpu ? 12 : baseline/2),anchor:.center) }
         }
         if cpu {
+            // Bands span the whole history, one per reading; skip those off the plot.
+            var exclusive = Path(), shared = Path()
             for (prev,next) in bands {
-                if let s = prev.pool.solo {
-                    let c = s.exclusive ? themed("RSP2") : themed("RSP3")
-                    ctx.fill(Path(CGRect(x:x(prev),y:0,width:x(next)-x(prev),height:baseline)),with:.color(c.opacity(0.16)))
-                }
+                guard let s = prev.pool.solo else { continue }
+                let left = x(prev), right = x(next)
+                guard right > 0, left < size.width else { continue }
+                let rect = CGRect(x:left,y:0,width:right-left,height:baseline)
+                if s.exclusive { exclusive.addRect(rect) } else { shared.addRect(rect) }
             }
+            if !exclusive.isEmpty { ctx.fill(exclusive,with:.color(themed("RSP2").opacity(0.16))) }
+            if !shared.isEmpty { ctx.fill(shared,with:.color(themed("RSP3").opacity(0.16))) }
         }
     }
 
