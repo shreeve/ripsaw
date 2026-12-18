@@ -2,7 +2,9 @@ package pool
 
 // Memory admission. A job that declares how much memory one task may need
 // (run --memory-need) starts a task only while the host has that much free,
-// after setting aside what running tasks may still grow into. The pool
+// after setting aside what running tasks may still grow into. Without a
+// declared need, a hard limit (run --memory-max) is the need: the task may
+// grow that far, so the pool sets that much aside. The pool
 // measures each task, so a reservation shrinks as the task grows into its
 // need and ends when it exits. A task that grows past the declared need
 // raises the job's need to the largest use seen.
@@ -13,8 +15,8 @@ package pool
 // They wait only while that job could fit once running tasks with a need
 // exit: one too large for that would otherwise hold them forever.
 //
-// Jobs without a declared need are unaffected: their memory shows up in
-// the free reading.
+// Jobs with neither are unaffected: their memory shows up in the free
+// reading, and the memory pressure guard still applies.
 
 // MemoryNeed is the hold reason while a declared need does not fit.
 const MemoryNeed = "memory need"
@@ -64,12 +66,17 @@ func (p *Pool) needUse() uint64 {
 func (p *Pool) FreeMemory() (uint64, bool) { return p.free, p.freeKnown }
 
 // Need is the most memory one task of this job is expected to use: the
-// declared need, raised by the largest use seen. Zero means undeclared.
+// declared need, else the hard limit, raised by the largest use seen.
+// Zero means neither was given.
 func (j *Job) Need() uint64 {
-	if j.MemoryNeed == 0 {
+	need := j.MemoryNeed
+	if need == 0 {
+		need = j.MemoryCap
+	}
+	if need == 0 {
 		return 0
 	}
-	return max(j.MemoryNeed, j.memoryPeak)
+	return max(need, j.memoryPeak)
 }
 
 // ReservedMemory is what running tasks may still grow into.

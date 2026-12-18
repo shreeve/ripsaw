@@ -32,7 +32,7 @@ type jobView struct {
 	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
-	MemoryNeed  uint64 `json:"memory_need_bytes,omitempty"` // declared, raised by the largest use seen
+	MemoryNeed  uint64 `json:"memory_need_bytes,omitempty"` // --memory-need, else --memory-max, raised by the largest use seen
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
 	After       []int  `json:"after,omitempty"` // prerequisites still outstanding

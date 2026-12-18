@@ -5,6 +5,7 @@ The main changes in each Ripsaw release, newest first.
 ## Unreleased
 
 - `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory.
+- Without `--memory-need`, `--memory-max` counts as the need, so the pool sets aside how far every capped task may still grow before it starts another.
 
 ## v0.3.3 — 2026-12-17
 

@@ -220,7 +220,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --after ID` | Queue now, start once job ID has exited, whatever its outcome. Repeat for several jobs. |
 | `run --max N` | Limit live tasks in this job. No CPUs are set aside. |
 | `run --max-label N` | Limit live tasks across all jobs with the same full label. |
-| `run --memory-max 8G` | Apply a per-attempt memory ceiling on [delegated Linux](PLATFORMS.md#linux-pool-controls) or [macOS](PLATFORMS.md#macos-memory-watchdog). |
+| `run --memory-max 8G` | Apply a per-attempt memory ceiling on [delegated Linux](PLATFORMS.md#linux-pool-controls) or [macOS](PLATFORMS.md#macos-memory-watchdog). Without `--memory-need` it is also the memory each start waits for. |
 | `run --memory-need 6G` | Start each task only when that much memory is free, after what running tasks may still grow into. See [memory need](PLATFORMS.md#memory-need). |
 | `run --on 6` | Choose an exact CPU list or [named group](PLATFORMS.md#linux-cpu-placement) on Linux. |
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |

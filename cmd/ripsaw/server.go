@@ -499,6 +499,7 @@ func (s *server) request(c *client) (stop bool) {
 			c.finish(reply{Error: err.Error(), Code: 2})
 			return false
 		}
+		c.Spec.MemoryCap = min(uint64(max(c.MemoryMax, 0)), pool.MaxMemoryNeed)
 		j := s.pool.Add(c.Spec)
 		if s.watch.labels != nil {
 			s.watch.labels[j.Label]++

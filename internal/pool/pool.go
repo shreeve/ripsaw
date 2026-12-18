@@ -25,6 +25,9 @@ type Spec struct {
 	// MemoryNeed is the most memory one task is expected to use, in bytes.
 	// A task starts only when that much is free; see memory.go.
 	MemoryNeed uint64 `json:",omitempty"`
+	// MemoryCap is the hard limit on one task (run --memory-max), set by the
+	// server. Without a declared need, a task may grow up to it.
+	MemoryCap uint64 `json:",omitempty"`
 
 	// Set by the server, never by a client. Reserve gives a partitioned
 	// solo its own CPUs. Pinned is a job's own placement (run --on).

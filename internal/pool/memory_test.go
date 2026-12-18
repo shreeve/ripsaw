@@ -131,3 +131,47 @@ func TestMemoryNeedPeakSurvivesHandover(t *testing.T) {
 		t.Fatal(err, jobs[j.ID].Need())
 	}
 }
+
+// Without a declared need, a task may grow to its hard limit, so that is
+// what the pool sets aside. A declared need below the limit wins.
+func TestMemoryCapIsTheNeed(t *testing.T) {
+	p := New(16, 0, tick)
+	capped := p.Add(Spec{Project: "a", Count: 6, MemoryCap: 6 * gib})
+	p.SetMemory(20*gib, true, nil)
+	for i := range 3 { // 12G set aside + 6G + 1G margin = 19G
+		startMeasured(t, p, start.Add(time.Duration(i)*tick))
+	}
+	if p.Next(start) != nil || p.JobBlocked(capped) != MemoryNeed {
+		t.Fatal("started past its limits:", p.JobBlocked(capped))
+	}
+	declared := &Job{Spec: Spec{MemoryNeed: 2 * gib, MemoryCap: 6 * gib}}
+	if declared.Need() != 2*gib {
+		t.Fatal(declared.Need())
+	}
+}
+
+// Separate submissions that arrive together share one reading: each start
+// sets aside its need at once, so together they cannot overcommit it.
+func TestMemorySimultaneousSubmissions(t *testing.T) {
+	p := New(16, 0, tick)
+	var jobs []*Job
+	for _, project := range []string{"a", "b", "c", "d", "e"} {
+		jobs = append(jobs, p.Add(Spec{Project: project, Count: 1, MemoryNeed: 3 * gib}))
+	}
+	p.SetMemory(10*gib, true, nil)
+	for i := range 3 { // 6G set aside + 3G + 1G margin = 10G
+		startMeasured(t, p, start.Add(time.Duration(i)*tick))
+	}
+	if p.Next(start) != nil {
+		t.Fatal("a fourth 3G task started in 10G")
+	}
+	held := 0
+	for _, j := range jobs {
+		if p.JobBlocked(j) == MemoryNeed {
+			held++
+		}
+	}
+	if len(p.Live) != 3 || held != 2 {
+		t.Fatal(len(p.Live), held)
+	}
+}

@@ -732,7 +732,7 @@ struct HoldWords: Equatable {
             return HoldWords(why:"Waiting for memory: the host is short of memory, so no new tasks start until it eases. Running tasks continue.")
         case "memory need":
             return HoldWords(why:"Waiting for room in memory: each task may need more than is free after running tasks grow into theirs.",
-                             setting:"Its submitter set --memory-need.")
+                             setting:"Its submitter set --memory-need or --memory-max.")
         case "memory reading unavailable":
             return HoldWords(why:"Waiting for a memory reading before starting more tasks.")
         case "incomplete CPU reading":
