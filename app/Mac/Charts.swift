@@ -38,13 +38,19 @@ enum Trace { case cpu, disk, network }
 /// The trace mesh and live counters still update at the observer cadence.
 struct ScrollingChart<Content: View>: View {
     let clock: ChartClock
+    /// The plot width in points. The live end moves one width per minute.
+    let width: CGFloat
     @ViewBuilder var content: (Double) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let paused = reduceMotion || !clock.running || phase == .background
-        TimelineView(.animation(paused:paused)) { _ in
+        // Redraw about once per device pixel of travel at the live end, and at
+        // least 30 times a second. Faster redraws move it less than a pixel.
+        let interval = min(1.0/30,60/max(1,width*displayScale))
+        TimelineView(.animation(minimumInterval:interval,paused:paused)) { _ in
             let now = ProcessInfo.processInfo.systemUptime
             content(paused ? Double(clock.latest) : clock.end(at:now))
         }
@@ -92,7 +98,7 @@ struct Plot: View {
                     let bands = cpu ? zip(points,points.dropFirst()).filter { pair in
                         (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.id)
                     } : []
-                    ScrollingChart(clock:history.clock) { cursor in
+                    ScrollingChart(clock:history.clock,width:size.width) { cursor in
                         frame(cursor:cursor,size:size,scale:scale,gridAges:gridAges,tracks:tracks,mesh:mesh,bands:bands,
                               points:points,selected:selected,ceiling:ceiling,grid:grid,end:end)
                     }
