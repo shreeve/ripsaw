@@ -47,12 +47,29 @@ struct ScrollingChart<Content: View>: View {
 
     var body: some View {
         let paused = reduceMotion || !clock.running || phase == .background
-        // Redraw about once per device pixel of travel at the live end, and at
-        // least 30 times a second. Faster redraws move it less than a pixel.
-        let interval = min(1.0/30,60/max(1,width*displayScale))
-        TimelineView(.animation(minimumInterval:interval,paused:paused)) { _ in
+        // Redraw at 30 Hz while the live end moves at most a device pixel per
+        // frame, else at 60 Hz. Faster redraws move it less than a pixel.
+        let interval = 60/max(1,width*displayScale) >= 1.0/30 ? 1.0/30 : 1.0/60
+        TimelineView(Ticks(interval:interval,paused:paused)) { _ in
             let now = ProcessInfo.processInfo.systemUptime
             content(paused ? Double(clock.latest) : clock.end(at:now))
+        }
+    }
+
+    /// Ticks on one clock-aligned grid, so every chart redraws in the same
+    /// display frame. Each chart on its own phase redraws the whole window.
+    private struct Ticks: TimelineSchedule {
+        let interval: TimeInterval
+        let paused: Bool
+        func entries(from start:Date, mode:TimelineScheduleMode) -> AnyIterator<Date> {
+            // Out of view, as for an animation schedule, a slow tick is enough.
+            let step = mode == .lowFrequency ? 1 : interval
+            let t = start.timeIntervalSinceReferenceDate
+            var next: Date? = paused ? start : Date(timeIntervalSinceReferenceDate:(t/step).rounded(.down)*step)
+            return AnyIterator {
+                defer { next = paused ? nil : next?.addingTimeInterval(step) }
+                return next
+            }
         }
     }
 }
