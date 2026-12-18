@@ -14,14 +14,18 @@ def reserved : List Task → Nat
   | [] => 0
   | t :: ts => (t.need - t.use) + reserved ts
 
+-- Whether a live task has a need.
+def needy (live : List Task) : Bool := live.any (·.need ≠ 0)
+
 -- The memory gate for a waiting job with this need. `free` is the latest
 -- reading, if any. `behind` says a different job is the first held for
--- memory and still waits. Other gates are separate.
+-- memory and still waits. A need never holds while no live task has one.
+-- Other gates are separate.
 def holds (margin : Nat) (free : Option Nat) (live : List Task) (need : Nat)
     (behind : Bool) : Bool :=
   match free with
   | none => false
-  | some f => decide (need ≠ 0 ∧ live ≠ [] ∧
+  | some f => decide (need ≠ 0 ∧ needy live = true ∧
       (behind = true ∨ f < reserved live + need + margin))
 
 theorem reservedAppend (a b : List Task) :
@@ -55,7 +59,7 @@ theorem growthFits : ∀ (live : List Task) (later : List Nat),
 -- A start sets aside the new task's whole need, since it has used
 -- nothing yet. After an admission the reservation and margin fit.
 theorem admitFits {margin f need : Nat} {live : List Task}
-    (declared : need ≠ 0) (busy : live ≠ [])
+    (declared : need ≠ 0) (busy : needy live = true)
     (admit : holds margin (some f) live need false = false) :
     reserved (⟨need, 0⟩ :: live) + margin ≤ f := by
   simp [holds, declared, busy] at admit
@@ -65,7 +69,7 @@ theorem admitFits {margin f need : Nat} {live : List Task}
 -- If every task, the new one included, stays within its need, all their
 -- future growth fits in the memory free at admission, less the margin.
 theorem safety {margin f need : Nat} {live : List Task} {later : List Nat}
-    (declared : need ≠ 0) (busy : live ≠ [])
+    (declared : need ≠ 0) (busy : needy live = true)
     (admit : holds margin (some f) live need false = false)
     (stay : within (⟨need, 0⟩ :: live) later) :
     growth (⟨need, 0⟩ :: live) later + margin ≤ f := by
@@ -73,10 +77,16 @@ theorem safety {margin f need : Nat} {live : List Task} {later : List Nat}
   have := admitFits declared busy admit
   omega
 
--- Work makes progress, and the gate fails open.
+-- Work makes progress, and the gate fails open: with no live task that
+-- has a need, an empty pool included, nothing is held.
+theorem idleStarts (margin : Nat) (free : Option Nat) {live : List Task} (need : Nat)
+    (behind : Bool) (idle : needy live = false) :
+    holds margin free live need behind = false := by
+  cases free <;> simp [holds, idle]
+
 theorem emptyStarts (margin : Nat) (free : Option Nat) (need : Nat) (behind : Bool) :
-    holds margin free [] need behind = false := by
-  cases free <;> simp [holds]
+    holds margin free [] need behind = false :=
+  idleStarts margin free need behind rfl
 
 theorem noReading (margin : Nat) (live : List Task) (need : Nat) (behind : Bool) :
     holds margin none live need behind = false := rfl
@@ -96,28 +106,29 @@ theorem growReleases (a b : List Task) {need use later : Nat} (grow : use ≤ la
   omega
 
 -- More free memory or a smaller reservation never holds the first held
--- job after it was admitted. A busy pool cannot become empty and refill.
+-- job after it was admitted. Tasks with a need cannot all exit and then
+-- return.
 theorem monotone {margin f f' need : Nat} {before after : List Task}
-    (drain : before = [] → after = [])
+    (drain : needy after = true → needy before = true)
     (smaller : reserved after ≤ reserved before) (more : f ≤ f')
     (admit : holds margin (some f) before need false = false) :
     holds margin (some f') after need false = false := by
-  by_cases e : after = []
-  · subst e; exact emptyStarts _ _ _ _
-  · have busy : before ≠ [] := fun h => e (drain h)
+  cases e : needy after
+  · exact idleStarts _ _ _ _ e
+  · have busy := drain e
     simp [holds, busy] at admit
     simp [holds, e]
     omega
 
 -- While a different job is first held and waits, no job with a need
--- starts in a busy pool with a reading.
+-- starts beside a live task with a need, given a reading.
 theorem waitsBehind {margin f need : Nat} {live : List Task}
-    (declared : need ≠ 0) (busy : live ≠ []) :
+    (declared : need ≠ 0) (busy : needy live = true) :
     holds margin (some f) live need true = true := by
   simp [holds, declared, busy]
 
 theorem admittedIsFirst {margin f need : Nat} {live : List Task} {behind : Bool}
-    (declared : need ≠ 0) (busy : live ≠ [])
+    (declared : need ≠ 0) (busy : needy live = true)
     (admit : holds margin (some f) live need behind = false) : behind = false := by
   cases behind
   · rfl

@@ -502,7 +502,7 @@ func (s *server) request(c *client) (stop bool) {
 			c.finish(reply{Error: err.Error(), Code: 2})
 			return false
 		}
-		c.Spec.MemoryCap = min(uint64(max(c.MemoryMax, 0)), pool.MaxMemoryNeed)
+		c.Spec.MemoryCap = c.memoryCap()
 		j := s.pool.Add(c.Spec)
 		if s.watch.labels != nil {
 			s.watch.labels[j.Label]++
@@ -761,7 +761,10 @@ func (s *server) finished(e exit) {
 		memory = memoryLimit
 	}
 	if r.group != nil {
-		if e.code != 0 {
+		// The group's counts cover its whole life: only an attempt that
+		// itself ended by SIGKILL, and not at the pool's own hand, died of
+		// a kill there. A child killed hours earlier explains nothing.
+		if e.code == codeMemory && r.stopped == 0 {
 			memory = s.memoryKill(t, s.groups.Killed(r.group))
 		}
 		if total, ok := r.group.CPU(); ok {

@@ -152,4 +152,13 @@ func TestMemoryHeadroom(t *testing.T) {
 	if room, ok := m.Headroom(); !ok || room != 1000 {
 		t.Fatal(room, ok)
 	}
+	// So does memory.high, set on the workers by serve --memory-high.
+	for name, data := range map[string]string{"memory.high": "8000\n", "memory.current": "7600\n", "memory.stat": "file 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if room, ok := m.Headroom(); !ok || room != 400 {
+		t.Fatal(room, ok)
+	}
 }

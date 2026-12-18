@@ -108,7 +108,7 @@ func TestRefuseUnsupportedLimit(t *testing.T) {
 	}
 	check(t, 2, "run", "--max-label", "-1", "--", "true")
 	t.Setenv("RIPSAW_ACTIVE", "1")
-	for _, arg := range []string{"--max-label=1", "--memory-max=512M"} {
+	for _, arg := range []string{"--max-label=1", "--memory-max=512M", "--memory-need=256M"} {
 		check(t, 2, "run", arg, "--", "true")
 	}
 }

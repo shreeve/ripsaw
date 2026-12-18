@@ -487,7 +487,7 @@ func nested(r request) int {
 	if len(r.Spec.After) > 0 {
 		return fail(2, "request --after on the outermost run")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Spec.MemoryNeed != 0 || r.Detach {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

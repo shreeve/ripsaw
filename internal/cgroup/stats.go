@@ -209,18 +209,21 @@ func counter(data, key string) (uint64, bool) {
 // reclaim. Shared memory and tmpfs count as used: they cannot be reclaimed.
 func (a *Attempt) Memory() (uint64, bool) { return memoryUse(a.dir) }
 
-// Headroom is how much more memory the pool may use before its own cgroup
-// or any above it reaches memory.max, or false when none has a limit.
+// Headroom is how much more memory the pool may use before its workers'
+// cgroup or any above it reaches memory.max, or memory.high, past which
+// the kernel throttles; false when none has a limit.
 func (m *Manager) Headroom() (room uint64, limited bool) {
 	if !m.Enabled() {
 		return 0, false
 	}
-	for dir := filepath.Dir(m.dir); ; dir = filepath.Dir(dir) {
-		raw, err := read(dir, "memory.max")
-		limit, perr := strconv.ParseUint(strings.TrimSpace(raw), 10, 64) // "max" has no limit
-		if use, ok := memoryUse(dir); err == nil && perr == nil && ok {
-			if left := limit - min(use, limit); !limited || left < room {
-				room, limited = left, true
+	for dir := m.dir; ; dir = filepath.Dir(dir) {
+		for _, name := range []string{"memory.max", "memory.high"} {
+			raw, err := read(dir, name)
+			limit, perr := strconv.ParseUint(strings.TrimSpace(raw), 10, 64) // "max" has no limit
+			if use, ok := memoryUse(dir); err == nil && perr == nil && ok {
+				if left := limit - min(use, limit); !limited || left < room {
+					room, limited = left, true
+				}
 			}
 		}
 		if dir == m.root || dir == filepath.Dir(dir) {

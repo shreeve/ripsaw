@@ -410,6 +410,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 			return fmt.Errorf("saved job %d not in the queue", v.ID)
 		}
 		c := &client{request: v.Request, outputDir: v.OutputDir, out: make(chan reply, 8)}
+		j.MemoryCap = c.memoryCap() // a pool before v0.4.0 saved none
 		for _, fd := range v.Files {
 			c.files = append(c.files, open(fd))
 		}

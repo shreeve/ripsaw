@@ -30,6 +30,9 @@ func (s *server) memoryLimit(c *client) uint64 {
 	return s.physical
 }
 
+// memoryCap is a client's --memory-max as the pool counts it.
+func (c *client) memoryCap() uint64 { return min(uint64(max(c.MemoryMax, 0)), pool.MaxMemoryNeed) }
+
 // enforceMemory stops each macOS task session over its limit at once, with
 // SIGKILL to every member, because swap can grow by gigabytes a minute.
 func (s *server) enforceMemory(reading meter.Reading, now time.Time) {

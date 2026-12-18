@@ -41,7 +41,8 @@ func TestMemoryNeedReservesGrowth(t *testing.T) {
 	launch(t, p, start)
 }
 
-// Jobs without a need, and pools without a reading, are not held.
+// Jobs without a need, pools without a reading, and pools where no
+// running task has a need are not held.
 func TestMemoryNeedOptional(t *testing.T) {
 	p := New(16, 0, tick)
 	plain := p.Add(Spec{Project: "a", Count: 3})
@@ -52,6 +53,10 @@ func TestMemoryNeedOptional(t *testing.T) {
 		t.Fatal(p.JobBlocked(plain))
 	}
 	j := p.Add(Spec{Project: "b", Count: 2, MemoryNeed: 4 * gib})
+	if p.JobBlocked(j) != "" {
+		t.Fatal("held while no running task has a need")
+	}
+	startMeasured(t, p, start.Add(2*tick))
 	if p.JobBlocked(j) != MemoryNeed {
 		t.Fatal("a need did not fit and was not held")
 	}
@@ -107,16 +112,29 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 	}
 }
 
-// A job that could not fit even after every task with a need exits does
-// not hold the others: they would wait forever.
-func TestMemoryNeedUnfittableFirstDoesNotHold(t *testing.T) {
+// A job too large for free memory holds later jobs with a need, and
+// starts once no running task has one, whatever else still runs.
+func TestMemoryNeedOversizedStartsAfterNeedsDrain(t *testing.T) {
 	p := New(16, 0, tick)
+	plain := p.Add(Spec{Project: "c", Count: 2})
+	startMeasured(t, p, start)
 	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 1 * gib})
-	x := startMeasured(t, p, start)
+	x := startMeasured(t, p, start.Add(tick))
 	huge := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 100 * gib})
 	p.SetMemory(60*gib, true, map[*Task]uint64{x: gib})
-	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != "" {
-		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small))
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != MemoryNeed || p.JobBlocked(plain) != "" {
+		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small), p.JobBlocked(plain))
+	}
+	p.Finish(x, 0, 0)
+	p.SetMemory(60*gib, true, nil)
+	if p.JobBlocked(huge) != "" {
+		t.Fatal("still held with no task with a need running:", p.JobBlocked(huge))
+	}
+	if y := p.Next(start.Add(2 * tick)); y == nil || y.Job != huge {
+		t.Fatal("the oversized job did not start next:", y)
+	}
+	if p.JobBlocked(small) != MemoryNeed {
+		t.Fatal("a small job started beside the oversized one")
 	}
 }
 
@@ -173,5 +191,17 @@ func TestMemorySimultaneousSubmissions(t *testing.T) {
 	}
 	if len(p.Live) != 3 || held != 2 {
 		t.Fatal(len(p.Live), held)
+	}
+}
+
+// A reading past the hard limit, from a task being stopped for it, does
+// not raise the need beyond the limit.
+func TestMemoryPeakStopsAtCap(t *testing.T) {
+	p := New(16, 0, tick)
+	j := p.Add(Spec{Project: "a", Count: 2, MemoryCap: 4 * gib})
+	x := launch(t, p, start)
+	p.SetMemory(20*gib, true, map[*Task]uint64{x: 9 * gib})
+	if j.Need() != 4*gib || x.Memory != 9*gib {
+		t.Fatal(j.Need(), x.Memory)
 	}
 }
