@@ -205,29 +205,28 @@ func counter(data, key string) (uint64, bool) {
 	return 0, false
 }
 
-// Memory is an attempt's memory use, less file cache the kernel can reclaim.
+// Memory is an attempt's memory use, less file cache the kernel can
+// reclaim. Shared memory and tmpfs count as used: they cannot be reclaimed.
 func (a *Attempt) Memory() (uint64, bool) { return memoryUse(a.dir) }
 
-// Headroom is how much more memory the pool's own cgroup may use before it
-// reaches its memory.max, or false when it has no limit.
-func (m *Manager) Headroom() (uint64, bool) {
+// Headroom is how much more memory the pool may use before its own cgroup
+// or any above it reaches memory.max, or false when none has a limit.
+func (m *Manager) Headroom() (room uint64, limited bool) {
 	if !m.Enabled() {
 		return 0, false
 	}
-	dir := filepath.Dir(m.dir)
-	raw, err := read(dir, "memory.max")
-	if err != nil {
-		return 0, false
+	for dir := filepath.Dir(m.dir); ; dir = filepath.Dir(dir) {
+		raw, err := read(dir, "memory.max")
+		limit, perr := strconv.ParseUint(strings.TrimSpace(raw), 10, 64) // "max" has no limit
+		if use, ok := memoryUse(dir); err == nil && perr == nil && ok {
+			if left := limit - min(use, limit); !limited || left < room {
+				room, limited = left, true
+			}
+		}
+		if dir == m.root || dir == filepath.Dir(dir) {
+			return room, limited
+		}
 	}
-	limit, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64) // "max" has no limit
-	if err != nil {
-		return 0, false
-	}
-	use, ok := memoryUse(dir)
-	if !ok {
-		return 0, false
-	}
-	return limit - min(use, limit), true
 }
 
 func memoryUse(dir string) (uint64, bool) {
@@ -237,5 +236,7 @@ func memoryUse(dir string) (uint64, bool) {
 		return 0, false
 	}
 	file, _ := counter(stat, "file")
-	return *current - min(file, *current), true
+	shmem, _ := counter(stat, "shmem")
+	cache := file - min(shmem, file)
+	return *current - min(cache, *current), true
 }

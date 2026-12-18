@@ -67,6 +67,23 @@ func TestMemoryNeed(t *testing.T) {
 	}
 }
 
+// Jobs submitted together into an idle pool are checked against a fresh
+// reading: only the first starts.
+func TestMemoryNeedFreshReading(t *testing.T) {
+	startPool(t, 4)
+	for range 3 {
+		check(t, 0, "run", "-l", "app:big", "--detach", "--memory-need", "4T", "--", "sh", "-c",
+			`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 3 && len(v.Tasks) == 1 && v.Jobs[1].Held == pool.MemoryNeed && v.Jobs[2].Held == pool.MemoryNeed
+	})
+	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 })
+}
+
 func TestRefuseUnsupportedLimit(t *testing.T) {
 	if macWatchdog() {
 		t.Skip("macOS enforces --memory-max with the pool's memory watchdog")

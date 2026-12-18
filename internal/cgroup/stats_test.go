@@ -129,7 +129,7 @@ func TestMemoryHeadroom(t *testing.T) {
 	}
 	put("memory.max", "max\n")
 	put("memory.current", "9000\n")
-	put("memory.stat", "anon 6000\nfile 2000\n")
+	put("memory.stat", "anon 6000\nfile 2500\nshmem 500\n")
 	if _, ok := m.Headroom(); ok {
 		t.Fatal("headroom under memory.max \"max\"")
 	}
@@ -142,6 +142,14 @@ func TestMemoryHeadroom(t *testing.T) {
 	}
 	put("memory.max", "5000\n")
 	if room, ok := m.Headroom(); !ok || room != 0 {
+		t.Fatal(room, ok)
+	}
+	// A tighter limit above the pool applies too.
+	put("memory.max", "10000\n")
+	put("../memory.max", "20000\n")
+	put("../memory.current", "19000\n")
+	put("../memory.stat", "file 0\n")
+	if room, ok := m.Headroom(); !ok || room != 1000 {
 		t.Fatal(room, ok)
 	}
 }

@@ -425,6 +425,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
+			if r.Spec.MemoryNeed != 0 && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
+				return fail(2, "the running pool does not support --memory-need. Check ripsaw version")
+			}
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
 			}

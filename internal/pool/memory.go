@@ -8,8 +8,10 @@ package pool
 // raises the job's need to the largest use seen.
 //
 // Jobs with a need start in the usual fair order. While the first of them
-// does not fit, later ones wait behind it, so a stream of smaller tasks
-// cannot take every freed gigabyte and starve a larger one.
+// does not fit, other jobs with a need wait behind it, so a stream of
+// smaller tasks cannot take every freed gigabyte and starve a larger one.
+// They wait only while that job could fit once running tasks with a need
+// exit: one too large for that would otherwise hold them forever.
 //
 // Jobs without a declared need are unaffected: their memory shows up in
 // the free reading.
@@ -41,7 +43,21 @@ func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 			first = j
 		}
 	}
-	p.firstHeld = first
+	if first != nil && first.Need()+MemoryMargin <= p.free+p.needUse() {
+		p.firstHeld = first
+	}
+}
+
+// needUse is the memory that running tasks with a need hold now, which
+// returns when they exit.
+func (p *Pool) needUse() uint64 {
+	var total uint64
+	for t := range p.Live {
+		if t.Job.Need() > 0 {
+			total += t.Memory
+		}
+	}
+	return total
 }
 
 // FreeMemory is the latest reading of memory new work can use, if any.

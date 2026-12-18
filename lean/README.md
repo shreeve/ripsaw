@@ -53,7 +53,7 @@ correction, remaining deficit and whether to publish the sample.
 
 [MemoryCases.lean](MemoryCases.lean) generates every sequence of three normalized readings. [The comparison](memory_test.go) creates independent sleeping tasks at each occupancy of three configurations, then checks both the retained guard and the next start. It covers automatic and explicit ceilings. [Process tests](../cmd/ripsaw/pressure_test.go) verify that recovery starts queued work without a status query or an exit.
 
-[MemoryNeedCases.lean](MemoryNeedCases.lean) generates 7,280 combinations of up to two live tasks, each need and use from 0 to 2 GiB, a candidate need, a waiting first held job and free memory, with and without a reading. [The comparison](memory_need_test.go) checks the reservation, the hold reason and the dispatch, then confirms that a start keeps the reservation and margin within the reading.
+[MemoryNeedCases.lean](MemoryNeedCases.lean) generates 7,280 combinations of up to two live tasks, each need and use from 0 to 2 GiB, a candidate need, a waiting first held job and free memory, with and without a reading. [The comparison](memory_need_test.go) checks the reservation, the hold reason and the dispatch, then confirms that a start keeps the reservation and margin within the reading. The pool treats a job as first held only while it could fit once running tasks with a need exit, so the comparison skips the cases where no such job exists.
 
 [DiskCases.lean](DiskCases.lean) generates 1,080 combinations of evidence, label, trial, age, solo access, exit and independent safety guards. [The comparison](disk_test.go) checks the reported disk reason and actual admission against the Go pool.
 

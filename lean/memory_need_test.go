@@ -22,7 +22,7 @@ func TestMemoryNeedAgainstLean(t *testing.T) {
 	}
 	const gib = 1 << 30
 	in := bytes.NewReader(data)
-	count, held := 0, 0
+	count, held, skipped := 0, 0, 0
 	for {
 		var live, need, free, reserved uint64
 		var cells [4]uint64
@@ -33,6 +33,20 @@ func TestMemoryNeedAgainstLean(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatalf("read memory need case %d: %v", count, err)
+		}
+		// A job is first held only while it does not fit now but would once
+		// the running tasks with a need exit. Size it so, or skip the case
+		// when no such job exists.
+		var spare, growth uint64 // use of tasks with a need, and their reservation
+		for i := range live {
+			if cells[2*i] > 0 {
+				spare += cells[2*i+1]
+				growth += cells[2*i] - min(cells[2*i], cells[2*i+1])
+			}
+		}
+		if behind && (!known || live == 0 || free+spare < 2 || growth+spare == 0) {
+			skipped++
+			continue
 		}
 		p := pool.New(8, 8, time.Second)
 		now := time.Unix(1, 0)
@@ -48,7 +62,7 @@ func TestMemoryNeedAgainstLean(t *testing.T) {
 		// Added first, so it is first among equally served jobs.
 		var big *pool.Job
 		if behind {
-			big = p.Add(pool.Spec{Project: "big", Count: 1, MemoryNeed: 64 * gib})
+			big = p.Add(pool.Spec{Project: "big", Count: 1, MemoryNeed: (free + spare - 1) * gib})
 		}
 		j := p.Add(pool.Spec{Project: "cand", Count: 1, MemoryNeed: need * gib})
 		p.SetMemory(free*gib, known, use)
@@ -78,8 +92,8 @@ func TestMemoryNeedAgainstLean(t *testing.T) {
 		}
 		count++
 	}
-	if count != 7280 {
-		t.Fatalf("received %d memory need cases", count)
+	if count+skipped != 7280 {
+		t.Fatalf("received %d memory need cases", count+skipped)
 	}
-	t.Logf("%d memory need cases agree with Lean, %d held", count, held)
+	t.Logf("%d memory need cases agree with Lean, %d held; %d unreachable with a first held job", count, held, skipped)
 }

@@ -351,7 +351,7 @@ inconclusive. These estimates never change a task's charge. The
 | `label limit` | The live count for this label must fall below `max_label`, or the submission imposing the ceiling must finish. |
 | `live limit` | A live command exits or enough sleepers in other jobs qualify for extra places under automatic limits. |
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
-| `memory need` | The job's `memory_need_bytes` does not fit in `memory_free_bytes` beyond `memory_reserved_bytes` and a 1 GiB margin, or an earlier job with a need is waiting for memory first. Running tasks finishing or reaching their need releases it. |
+| `memory need` | The job's `memory_need_bytes` does not fit in `memory_free_bytes` beyond `memory_reserved_bytes` and a 1 GiB margin, or another job with a need is first in line for memory. Running tasks finishing or reaching their need releases it. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |
 | `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |
 | `after job N` | Job N must exit: all its attempts, success or not. `jobs[].after` lists every prerequisite still outstanding. Cancelling job N also releases it. |

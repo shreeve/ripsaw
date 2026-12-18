@@ -63,6 +63,7 @@ type server struct {
 	coreClasses   []meter.CoreClass
 	memory        pressure.Reading
 	memorySince   time.Time
+	memoryAt      time.Time // the latest free memory reading
 	// The last out-of-memory count and when it last rose.
 	oomCount     uint64
 	oomKnown     bool
@@ -452,6 +453,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		s.expireDisk(time.Now())
 		s.syncPartition(time.Now())
 		turns := s.pool.Turns()
+		s.freshMemory(time.Now())
 		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
 			if turns == 1 && s.pool.Turns() == 0 {
@@ -888,7 +890,8 @@ func (s *server) observeMemory(reading pressure.Reading) {
 func (s *server) sample() {
 	ids := make([]int, 0, len(s.procs))
 	for _, r := range s.procs {
-		if r.group == nil {
+		// Without the memory controller, the process scan measures memory.
+		if r.group == nil || !s.groups.CanLimitMemory() {
 			ids = append(ids, r.pid)
 		}
 	}
@@ -925,7 +928,7 @@ func (s *server) sample() {
 	}
 	s.pool.Sample(now, totals)
 	s.enforceMemory(reading, now)
-	s.measureMemory(reading)
+	s.measureMemory(reading, now)
 	for t, r := range s.procs {
 		r.members = reading.Members[r.pid]
 		if t.Misses > 0 {

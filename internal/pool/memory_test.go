@@ -106,3 +106,28 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 		t.Fatal("started", x.Job.Project)
 	}
 }
+
+// A job that could not fit even after every task with a need exits does
+// not hold the others: they would wait forever.
+func TestMemoryNeedUnfittableFirstDoesNotHold(t *testing.T) {
+	p := New(16, 0, tick)
+	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 1 * gib})
+	x := startMeasured(t, p, start)
+	huge := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 100 * gib})
+	p.SetMemory(60*gib, true, map[*Task]uint64{x: gib})
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != "" {
+		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small))
+	}
+}
+
+// A handover keeps each job's largest measured use.
+func TestMemoryNeedPeakSurvivesHandover(t *testing.T) {
+	p := New(16, 0, tick)
+	j := p.Add(Spec{Project: "a", Count: 2, MemoryNeed: 2 * gib})
+	x := launch(t, p, start)
+	p.SetMemory(20*gib, true, map[*Task]uint64{x: 5 * gib})
+	jobs, _, err := New(16, 0, tick).Restore(p.Save([]*Task{x}))
+	if err != nil || jobs[j.ID].Need() != 5*gib {
+		t.Fatal(err, jobs[j.ID].Need())
+	}
+}

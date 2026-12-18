@@ -21,11 +21,14 @@ func TestSessionStat(t *testing.T) {
 			t.Fatalf("accepted %q", invalid)
 		}
 	}
-	// Resident pages follow the virtual size.
-	if bytes, ok := rss(raw + " 25"); !ok || bytes != 25*pageSize {
+	// statm: size, resident, shared. Shared pages are not counted.
+	if bytes, ok := anonymous("900 25 5 3 0 40 0\n"); !ok || bytes != 20*pageSize {
 		t.Fatal(bytes, ok)
 	}
-	if _, ok := rss(raw); ok {
-		t.Fatal("read a missing resident size")
+	if bytes, ok := anonymous("900 5 25"); !ok || bytes != 0 {
+		t.Fatal(bytes, ok)
+	}
+	if _, ok := anonymous("900 x"); ok {
+		t.Fatal("read a malformed statm")
 	}
 }

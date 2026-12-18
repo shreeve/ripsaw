@@ -39,9 +39,7 @@ type request struct {
 	Receipt    bool `json:",omitempty"` // wants its job ID before the result
 }
 
-func (r request) limited() bool {
-	return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 || r.Spec.MemoryNeed != 0
-}
+func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
 
 type reply struct {
 	Retry    bool     `json:"retry,omitempty"`
@@ -154,6 +152,7 @@ func send(c *net.UnixConn, r request) error {
 		r.Op = "set-job"
 	}
 	var rights []byte
+	run := r.Op == "run"
 	if r.Op == "run" && r.Detach {
 		// The caller may go away. The pool supplies its own stdio.
 		r.Op = "detach"
@@ -178,6 +177,11 @@ func send(c *net.UnixConn, r request) error {
 		} else if r.Spec.Solo {
 			r.Op = "solo"
 		}
+	}
+	// A pool that reads --memory-need reads every field above, and an
+	// older pool must not ignore the need.
+	if run && r.Spec.MemoryNeed != 0 {
+		r.Op = "need"
 	}
 	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
 		return err
@@ -252,7 +256,11 @@ func (c *client) receive() error {
 	if c.Op == "set-disk" {
 		c.Op = "set"
 	}
-	c.Detach = c.Op == "detach" || c.Op == "detach-after"
+	if c.Op == "need" {
+		c.Op = "run" // the request's own Detach applies
+	} else {
+		c.Detach = c.Op == "detach" || c.Op == "detach-after"
+	}
 	if c.Op == "solo" || c.Op == "solo-reason" {
 		c.Op, c.Spec.Solo = "run", true
 	}

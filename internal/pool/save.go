@@ -37,6 +37,7 @@ type SavedJob struct {
 	Warm      bool           `json:"warm,omitempty"`
 	Turn      bool           `json:"turn,omitempty"` // owed an ordinary start after a solo
 	Dropped   int            `json:"dropped,omitempty"`
+	Peak      uint64         `json:"memory_peak,omitempty"` // largest memory use of any task
 	Trimmed   bool           `json:"trimmed,omitempty"`
 	Waits     []int          `json:"waits,omitempty"` // prerequisites still outstanding
 	// The server's own placement, never read from a client.
@@ -79,7 +80,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
-			Dropped: j.Dropped, Trimmed: j.trimmed, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
+			Dropped: j.Dropped, Peak: j.memoryPeak, Trimmed: j.trimmed, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -125,7 +126,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		pr.refs++
 		j := &Job{Spec: v.Spec, ID: v.ID, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
-			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, trimmed: v.Trimmed}
+			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, memoryPeak: v.Peak, trimmed: v.Trimmed}
 		j.Reserve, j.Pinned = v.Reserved, v.Pinned
 		// Prerequisites come earlier in the queue. One that has finished
 		// is no longer saved and needs no wait.

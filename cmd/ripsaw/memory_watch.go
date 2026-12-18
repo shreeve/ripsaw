@@ -75,14 +75,17 @@ func (s *server) stopForMemory(t *pool.Task, r *process, use meter.Footprint, li
 
 // measureMemory gives the pool each task's memory and the memory new work
 // can use: the host's available memory, or less under a limit on the pool.
-func (s *server) measureMemory(reading meter.Reading) {
+func (s *server) measureMemory(reading meter.Reading, now time.Time) {
+	s.memoryAt = now
 	use := make(map[*pool.Task]uint64, len(s.procs))
 	for t, r := range s.procs {
 		if r.group != nil {
 			if bytes, ok := r.group.Memory(); ok {
 				use[t] = bytes
+				continue
 			}
-		} else if f, ok := reading.Memory[r.pid]; ok {
+		}
+		if f, ok := reading.Memory[r.pid]; ok {
 			use[t] = f.Bytes
 		}
 	}
@@ -91,6 +94,22 @@ func (s *server) measureMemory(reading meter.Reading) {
 		free, ok = room, true
 	}
 	s.pool.SetMemory(free, ok, use)
+}
+
+// freshMemory reads free memory again before a start that depends on it,
+// when the latest reading is a sample old or missing: the pool samples
+// only while tasks run, and a handover starts without a reading. Task
+// readings keep their last values until the next sample.
+func (s *server) freshMemory(now time.Time) {
+	if now.Sub(s.memoryAt) < s.pool.Period {
+		return
+	}
+	for _, j := range s.pool.Jobs {
+		if j.Need() > 0 && j.Waiting() > 0 {
+			s.measureMemory(meter.Reading{}, now)
+			return
+		}
+	}
 }
 
 func bytesText(n uint64) string {

@@ -65,18 +65,20 @@ func stat(line string) (int, usage, bool) {
 	return sid, usage{start: start, self: cpu[0] + cpu[1], children: cpu[2] + cpu[3]}, true
 }
 
-// rss is a process's resident memory in bytes, from the same stat line.
-func rss(line string) (uint64, bool) {
-	i := strings.LastIndexByte(line, ')')
-	if i < 0 {
+// anonymous is a process's resident memory less file-backed and shared
+// pages, from /proc/PID/statm, so libraries and file cache that many
+// processes share are not counted again for each.
+func anonymous(statm string) (uint64, bool) {
+	f := strings.Fields(statm)
+	if len(f) < 3 {
 		return 0, false
 	}
-	fields := strings.Fields(line[i+1:])
-	if len(fields) < 22 {
+	resident, err1 := strconv.ParseUint(f[1], 10, 64)
+	shared, err2 := strconv.ParseUint(f[2], 10, 64)
+	if err1 != nil || err2 != nil {
 		return 0, false
 	}
-	pages, err := strconv.ParseUint(fields[21], 10, 64)
-	return pages * pageSize, err == nil
+	return (resident - min(shared, resident)) * pageSize, true
 }
 
 var pageSize = uint64(os.Getpagesize())
@@ -233,7 +235,8 @@ func Read(roots []int) (Reading, error) {
 		}
 		r.addCPU(sid, pid, cpu)
 		r.Members[sid] = append(r.Members[sid], pid)
-		if bytes, ok := rss(string(b)); ok {
+		if m, err := os.ReadFile("/proc/" + name + "/statm"); err == nil {
+			bytes, _ := anonymous(string(m))
 			f := r.Memory[sid]
 			f.Bytes += bytes
 			f.PIDs = append(f.PIDs, pid)
