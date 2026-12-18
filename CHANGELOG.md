@@ -5,6 +5,7 @@ The main changes in each Ripsaw release, newest first.
 ## Unreleased
 
 - `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory.
+- A task killed for memory says why: `memory limit` (its own `--memory-max`), or on delegated Linux `pool out of memory` or `host out of memory` when the kernel took it although it was within its limit. The reason appears as the job's error, in a notice to the submitting client, in status and watch `failures[].error`, in the pool log and the trace. A pool or host kill holds new work for a minute, and status says which ran out (`memory.oom_scope`).
 
 ## v0.3.3 — 2026-12-17
 

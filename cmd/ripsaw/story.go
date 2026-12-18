@@ -26,18 +26,21 @@ type jobStory struct {
 	ETAReason      string `json:"eta_reason,omitempty"`
 }
 
-// A task that failed for good: its input index and last exit code.
+// A task that failed for good: its input index, last exit code and, when
+// the pool knows it, why: "memory limit", "pool out of memory", "host out
+// of memory", "timeout" or a cgroup cleanup failure.
 type failure struct {
-	Index int `json:"index"`
-	Code  int `json:"code"`
+	Index int    `json:"index"`
+	Code  int    `json:"code"`
+	Error string `json:"error,omitempty"`
 }
 
 const keptFailures = 5
 
 // Keep only the latest few, in a fresh array so a published story never changes.
-func (b *batch) fail(index, code int) {
+func (b *batch) fail(index, code int, why string) {
 	n := min(len(b.failures), keptFailures-1)
-	b.failures = append(append(make([]failure, 0, keptFailures), b.failures[len(b.failures)-n:]...), failure{index, code})
+	b.failures = append(append(make([]failure, 0, keptFailures), b.failures[len(b.failures)-n:]...), failure{index, code, why})
 }
 
 const (

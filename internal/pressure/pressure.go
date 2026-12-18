@@ -34,12 +34,19 @@ type Reading struct {
 	Minute *float64 `json:"value_60s,omitempty"`
 	// Why the state is high: CauseShort, CauseMinute or CauseOOM.
 	Cause string `json:"cause,omitempty"`
+	// With CauseOOM, what ran out of memory: OOMPool or OOMHost.
+	OOMScope string `json:"oom_scope,omitempty"`
 }
 
 const (
 	CauseShort  = "stalled over 10 s"
 	CauseMinute = "stalled over 1 min"
 	CauseOOM    = "out-of-memory kill"
+)
+
+const (
+	OOMPool = "pool" // the pool's cgroup reached its memory limit
+	OOMHost = "host" // the host, or a group above the pool, ran out
 )
 
 // MinuteFloor is the ten-second value below which a high one-minute average
@@ -49,15 +56,15 @@ const (
 const MinuteFloor = 1
 
 // OOMHold is how long the guard stays on after the kernel killed a process
-// because the pool, or a host without a pool cgroup, ran out of memory.
+// because the pool or the host ran out of memory.
 const OOMHold = time.Minute
 
 // AfterOOM marks a reading taken within OOMHold of an out-of-memory kill.
-func (r Reading) AfterOOM() Reading {
+func (r Reading) AfterOOM(scope string) Reading {
 	if r.State != Critical {
 		r.State = High
 	}
-	r.Cause = CauseOOM
+	r.Cause, r.OOMScope = CauseOOM, scope
 	return r
 }
 

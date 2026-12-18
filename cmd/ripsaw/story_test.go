@@ -19,16 +19,16 @@ func TestStatusCommandAndFailures(t *testing.T) {
 	b := s.jobs[j]
 	b.client.Args = []string{"/bin/sh", "-c", "exit 3"}
 	for i := 1; i <= 7; i++ {
-		b.fail(i, 100+i)
+		b.fail(i, 100+i, "")
 	}
 	kept := b.failures
-	b.fail(8, 108)
+	b.fail(8, 137, "host out of memory")
 	v := s.status().Jobs[0]
 	if strings.Join(v.Command, " ") != "/bin/sh -c exit 3" || v.CommandMore != 0 || v.Retries != 0 {
 		t.Fatal(v.Command, v.CommandMore)
 	}
-	if len(v.Failures) != keptFailures || v.Failures[0] != (failure{4, 104}) || v.Failures[4] != (failure{8, 108}) ||
-		kept[0] != (failure{3, 103}) || kept[4] != (failure{7, 107}) {
+	if len(v.Failures) != keptFailures || v.Failures[0] != (failure{4, 104, ""}) || v.Failures[4] != (failure{8, 137, "host out of memory"}) ||
+		kept[0] != (failure{3, 103, ""}) || kept[4] != (failure{7, 107, ""}) {
 		t.Fatal("latest failures, oldest first, without changing a published list", v.Failures, kept)
 	}
 	if v.FailedMore != 0 {

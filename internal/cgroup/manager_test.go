@@ -51,3 +51,48 @@ func TestLingeringAttemptGroup(t *testing.T) {
 		t.Fatal("idle project not removed after its last group", err)
 	}
 }
+
+// A memory kill is the task's own limit only when its own group counted an
+// oom. A kill from above is the pool's when the pool's local count rose.
+func TestKilledForMemory(t *testing.T) {
+	parent := t.TempDir()
+	work := filepath.Join(parent, "ripsaw-work-1")
+	p := &project{name: "emdb", dir: filepath.Join(work, "project-1"), live: 1}
+	m := &Manager{Tree: Tree{dir: work}, memory: true, projects: map[string]*project{p.name: p}}
+	a := &Attempt{dir: filepath.Join(p.dir, "attempt-1"), project: p, poolOOM: 2}
+	if err := os.MkdirAll(a.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(dir, name, data string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.Killed(a) != NoKill {
+		t.Fatal("no memory.events must report nothing")
+	}
+	for _, c := range []struct {
+		events, pool string
+		want         Kill
+	}{
+		{"max 0\noom 0\noom_kill 0\noom_group_kill 0\n", "oom 3\n", NoKill},
+		{"max 9\noom 1\noom_kill 0\noom_group_kill 0\n", "oom 2\n", NoKill},
+		{"max 9\noom 1\noom_kill 2\noom_group_kill 1\n", "oom 3\n", LimitKill},
+		{"max 0\noom 0\noom_kill 2\noom_group_kill 1\n", "oom 3\n", PoolKill},
+		{"max 0\noom 0\noom_kill 2\noom_group_kill 1\n", "oom 2\n", HostKill},
+		{"max 0\noom 0\noom_kill 1\noom_group_kill 0\n", "", HostKill}, // pool count unreadable
+	} {
+		put(a.dir, "memory.events", c.events)
+		os.Remove(filepath.Join(parent, "memory.events.local"))
+		if c.pool != "" {
+			put(parent, "memory.events.local", "low 0\nhigh 0\nmax 4\n"+c.pool+"oom_kill 5\n")
+		}
+		if got := m.Killed(a); got != c.want {
+			t.Errorf("events %q, pool %q: got %d, want %d", c.events, c.pool, got, c.want)
+		}
+	}
+	m.memory = false
+	if m.Killed(a) != NoKill {
+		t.Fatal("without the memory controller nothing is known")
+	}
+}

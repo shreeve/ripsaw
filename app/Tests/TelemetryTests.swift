@@ -1040,7 +1040,7 @@ extension TelemetryTests {
         {"id":7,"label":"emdb:crashlab-inv","total":40,"running":10,"waiting":20,"done":3,"failed":7,
          "max":10,"timeout_ms":300000,"retries":1,"finished_n":12,
          "command":["/usr/bin/env","sh","-c","echo it's $RIPSAW_INDEX"],"command_more":2,
-         "failures":[{"index":1,"code":2},{"index":2,"code":3},{"index":4,"code":1},{"index":5,"code":124},{"index":9,"code":137}]}
+         "failures":[{"index":1,"code":2},{"index":2,"code":3},{"index":4,"code":1},{"index":5,"code":124},{"index":9,"code":137,"error":"host out of memory"}]}
         """
         let job = try JSONDecoder().decode(Job.self,from:Data(json.utf8))
         let tasks = (0..<10).map { Attempt(job:7,index:20+$0,pid:100+$0,try:1+$0%2,seconds:Double($0*30),cpus:0.5,pending:false) }
@@ -1052,7 +1052,8 @@ extension TelemetryTests {
         XCTAssertEqual(d.limits,"Time limit 5m 00s per task · at most 10 at a time · 1 retry per task")
         XCTAssertEqual(d.running.map(\.task),[29,28,27,26,25,24,23,22])
         XCTAssertEqual(d.moreRunning,2)
-        XCTAssertEqual(d.failures.first,"Task 9 · exit 137")
+        XCTAssertEqual(d.failures.first,"Task 9 · exit 137 · host out of memory")
+        XCTAssertEqual(d.failures[1],"Task 5 · exit 124")
         XCTAssertEqual(d.failures.count,5)
         XCTAssertEqual(d.moreFailures,2)
     }

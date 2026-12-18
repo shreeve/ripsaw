@@ -157,7 +157,9 @@ field stays the count of submissions.
 With the `job_detail` capability, `progress` and each `progress.jobs` entry can
 also carry `command` (the leading arguments as submitted, with `command_more`
 counting those left out), `failures` (the latest few tasks that failed for good,
-each with `index` and `code`, with `failed_more` counting the rest) and, when
+each with `index`, `code` and, when the pool knows why, `error`: `memory limit`,
+`pool out of memory`, `host out of memory`, `timeout` or a cgroup cleanup
+failure; `failed_more` counts the rest) and, when
 `held` is `fair share`, a `share` object. Each connection receives a job's
 `command` once, in the first frame with room for it. Keep it from the earlier
 frame. A frame near the size limit drops detail and keeps the counts. Commands

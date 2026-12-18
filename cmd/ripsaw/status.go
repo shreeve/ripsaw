@@ -354,7 +354,9 @@ func (v *snapshot) write(w io.Writer) {
 		if v.Memory.Minute != nil {
 			value += ", " + decimal(*v.Memory.Minute)
 		}
-		if v.Memory.Cause != "" {
+		if v.Memory.OOMScope != "" {
+			fmt.Fprintf(w, " (%s out of memory)", v.Memory.OOMScope)
+		} else if v.Memory.Cause != "" {
 			fmt.Fprintf(w, " (%s)", v.Memory.Cause)
 		}
 		fmt.Fprintf(w, "   •   %s %s   •   guard at %d\n", v.Memory.Source, value, v.Memory.Threshold)

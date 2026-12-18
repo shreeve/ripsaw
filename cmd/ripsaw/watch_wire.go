@@ -183,6 +183,9 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 			d.Command, d.CommandMore = nil, 0
 		}
 		size := len(d.Failures) * 24
+		for _, f := range d.Failures {
+			size += len(f.Error)
+		}
 		for _, a := range d.Command {
 			size += len(a) + 4
 		}

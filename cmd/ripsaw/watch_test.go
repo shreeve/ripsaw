@@ -279,7 +279,7 @@ func TestWatchDetailOncePerConnection(t *testing.T) {
 	a := add("a:one", "/bin/echo", "a")
 	add("b:two", "/bin/echo", "b")
 	add("b:two", "/bin/echo", "c")
-	s.jobs[a].fail(3, 2)
+	s.jobs[a].fail(3, 2, "")
 	e := watchEvent{Type: "overview", watchOverview: s.overview(now)}
 	sent := map[int]bool{}
 	first, carried := trimDetail(e, sent, watchDetailBudget)
