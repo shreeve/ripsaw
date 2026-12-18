@@ -91,6 +91,53 @@ func TestMemoryNeedFreshReading(t *testing.T) {
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 })
 }
 
+// A disk need bigger than any filesystem lets an empty pool start one task
+// and holds the next. A smaller need waits only while the big task runs,
+// and a job without a need never waits for disk space.
+func TestDiskNeed(t *testing.T) {
+	startPool(t, 4)
+	check(t, 2, "run", "--disk-need", "1025T", "--", "true")
+	big := command("run", "-l", "app:big", "-n", "2", "--disk-need", "1000T", "--", "sh", "-c",
+		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	if err := big.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.DiskSpace &&
+			v.Jobs[0].DiskNeed == 1000<<40 && v.Jobs[0].DiskFree != nil && v.Jobs[0].DiskReserved == 1000<<40
+	})
+	if out := check(t, 0, "status"); !strings.Contains(out, "disk space (1024000.0 GiB each") {
+		t.Fatal(out)
+	}
+	// The first reading with it waiting holds the big job behind it, and
+	// tells its submitter why it waits.
+	small := command("run", "-l", "app:small", "--disk-need", "1M", "--", "true")
+	var notices bytes.Buffer
+	small.Stderr = &notices
+	if err := small.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 2 && v.Jobs[1].Held == pool.DiskSpace && v.Jobs[0].Held == pool.DiskTurn
+	})
+	check(t, 0, "run", "-l", "app:plain", "--", "true")
+	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := small.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := big.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notices.String(), "waits for disk space: a task may write 1 MiB") ||
+		strings.Count(notices.String(), "waits for disk space") != 1 {
+		t.Fatal(notices.String())
+	}
+	t.Setenv("RIPSAW_ACTIVE", "1")
+	check(t, 2, "run", "--disk-need", "1G", "--", "true")
+}
+
 func TestRefuseUnsupportedLimit(t *testing.T) {
 	if macWatchdog() {
 		t.Skip("macOS enforces --memory-max with the pool's memory watchdog")

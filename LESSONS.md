@@ -122,6 +122,12 @@ On pup (22 CPUs) on 2026-12-16, a solo timing job three times waited behind one 
 
 A solo now says at submission what it waits for and the worst case from each task's `-t`. On Linux, `--solo --on` reserves only the listed CPUs: other work moves off them or starts elsewhere, and the solo drains only tasks that cannot move. `--after` lets a stage queue behind a job without a solo at all. The regression tests are `TestPartitionedSolo`, `TestPartitionHostIdle`, `TestPartitionedSoloServer`, `TestSoloSubmitWarning` and `TestAfterCLI`. The re-pinning path has not yet run on pup; see [partitioned solo](DESIGN.md#partitioned-solo).
 
+## Builds that each checked df filled the disk
+
+On the Mac on 2026-12-18 several agents built Rig worktrees at once, and free disk fell to 118 MiB. One build failed for lack of space. Each agent had checked `df` before starting, and all saw room for one build. A check outside the pool races: five builds see 16G free and all start.
+
+`run --disk-need` moves the check into the pool, where starts are decided one at a time. Unlike CPU or memory, the pool cannot measure what a task has written, and writes outlast the task, so a running task holds its whole declared need until it exits. That is the reservation warned about above, so it stays opt-in per job and holds no job without a need, and an empty pool always starts one. The tests are `TestDiskNeed` and the `TestDiskNeed*` pool tests.
+
 ## Pending updates under continuous submissions
 
 During a rolling upgrade, two busy Linux pools still served the previous

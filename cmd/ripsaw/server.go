@@ -64,6 +64,7 @@ type server struct {
 	memory        pressure.Reading
 	memorySince   time.Time
 	memoryAt      time.Time // the latest free memory reading
+	spaceAt       time.Time // the latest free disk space reading
 	// The last out-of-memory count, when a kill last held new work and
 	// what ran out then: pressure.OOMPool or OOMHost.
 	oomCount     uint64
@@ -80,6 +81,7 @@ type batch struct {
 	firstStartMS   int64
 	diskNotified   bool
 	memoryNotified bool // told its submitter that it waits for memory
+	spaceNotified  bool // told its submitter that it waits for disk space
 	sums           finishedSums
 	failures       []failure // latest tasks that failed for good
 	solo           *soloView
@@ -458,6 +460,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		s.syncPartition(time.Now())
 		turns := s.pool.Turns()
 		s.freshMemory(time.Now())
+		s.freshSpace(time.Now())
 		if t := s.pool.Next(time.Now()); t != nil {
 			s.start(t)
 			if turns == 1 && s.pool.Turns() == 0 {
@@ -498,6 +501,9 @@ func (s *server) request(c *client) (stop bool) {
 		}
 		if err == nil && c.Reserve != "" {
 			hostWide, err = reserveCPUs(&c.Spec, c.Reserve)
+		}
+		if err == nil {
+			err = c.diskDevice()
 		}
 		if err != nil {
 			c.finish(reply{Error: err.Error(), Code: 2})

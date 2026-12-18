@@ -611,6 +611,8 @@ func waitWords(_ reason: String) -> String {
     case "memory reading unavailable": return "waiting for a memory reading"
     case "incomplete CPU reading": return "waiting for a full CPU reading"
     case "disk I/O": return "waiting for disk"
+    case "disk space": return "waiting for disk space"
+    case "disk turn": return "waiting while a larger task gets disk space"
     case "measuring launch": return "waiting while its first tasks are measured"
     case "draining other tasks": return "waiting for other jobs' tasks to end"
     case "waiting for ordinary jobs": return "letting other jobs take a turn first"
@@ -747,6 +749,11 @@ struct HoldWords: Equatable {
         case "disk I/O":
             return HoldWords(why:"Waiting for disk: this label's tasks read or write heavily, so new ones start at a slower pace.",
                              setting:"Disk pacing (ripsaw set --disk auto).")
+        case "disk space":
+            return HoldWords(why:"Waiting for disk space: each task may write more than is free on its disk after the space set aside for running tasks.",
+                             setting:"Its submitter set --disk-need.")
+        case "disk turn":
+            return HoldWords(why:"Waiting its turn for disk space: an earlier task needs more room than is free, so it starts first and no one takes the space it waits for.")
         case "draining other tasks":
             return HoldWords(why:"Runs alone next: waiting for other jobs' running tasks to end.",setting:"Its submitter used --solo.")
         case "waiting for ordinary jobs":

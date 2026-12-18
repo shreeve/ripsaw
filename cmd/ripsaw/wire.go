@@ -184,9 +184,12 @@ func send(c *net.UnixConn, r request) error {
 		}
 	}
 	// A pool that reads --memory-need reads every field above, and an
-	// older pool must not ignore the need.
+	// older pool must not ignore the need. Likewise for --disk-need.
 	if run && r.Spec.MemoryNeed != 0 {
 		r.Op = "need"
+	}
+	if run && r.Spec.DiskNeed != 0 {
+		r.Op = "disk-need"
 	}
 	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
 		return err
@@ -261,7 +264,7 @@ func (c *client) receive() error {
 	if c.Op == "set-disk" {
 		c.Op = "set"
 	}
-	if c.Op == "need" {
+	if c.Op == "need" || c.Op == "disk-need" {
 		c.Op = "run" // the request's own Detach applies
 	} else {
 		c.Detach = c.Op == "detach" || c.Op == "detach-after"

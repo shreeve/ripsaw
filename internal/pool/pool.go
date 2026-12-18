@@ -29,6 +29,11 @@ type Spec struct {
 	// MemoryCap is the hard limit on one task (run --memory-max), set by the
 	// server. Without a declared need, a task may grow up to it.
 	MemoryCap uint64 `json:",omitempty"`
+	// DiskNeed is the most one task is expected to write, in bytes, to the
+	// filesystem of its working directory; see space.go. DiskDevice names
+	// that filesystem, set by the server.
+	DiskNeed   uint64 `json:",omitempty"`
+	DiskDevice uint64 `json:",omitempty"`
 
 	// Set by the server, never by a client. Reserve gives a partitioned
 	// solo its own CPUs. Pinned is a job's own placement (run --on).
@@ -116,7 +121,9 @@ type Pool struct {
 	idleKnown       bool
 	free            uint64 // memory new work can use, from the latest reading
 	freeKnown       bool
-	firstHeld       *Job // the first job held for memory, from the latest reading
+	firstHeld       *Job              // the first job held for memory, from the latest reading
+	space           map[uint64]uint64 // free disk space by device, from the latest reading
+	spaceFirst      map[uint64]*Job   // the first job held for disk space, by device
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
@@ -544,6 +551,9 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 	if why := p.memoryBlock(j); why != "" {
 		return why
 	}
+	if why := p.spaceBlock(j); why != "" {
+		return why
+	}
 	extra := len(p.Live) - p.regular
 	if extra < 0 {
 		return ""
@@ -642,6 +652,9 @@ func (p *Pool) Next(now time.Time) *Task {
 	delete(p.turn, j)
 	if j == p.firstHeld {
 		p.firstHeld = nil // its task now reserves its need
+	}
+	if p.spaceFirst[j.DiskDevice] == j {
+		delete(p.spaceFirst, j.DiskDevice) // its task now sets aside its need
 	}
 	if group := p.paced[j.Label]; group != nil {
 		group.next = now.Add(DiskTrial)
