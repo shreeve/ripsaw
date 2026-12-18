@@ -3,10 +3,10 @@ import { Icon } from './ui.rip'
 # Same 10-CPU host and soft budget as DESIGN.md. A new check arrives
 # after the burst. Keep the first and second quiet readings distinct.
 STEPS =! [
-  { name: 'Build starts', x: 100, build: 1, check: 0, balance: '+3', title: 'One command starts.', note: 'Four tests use four CPUs. A build borrows one CPU token at launch. Its compiler can still start multiple workers.' }
+  { name: 'Build starts', x: 100, build: 1, check: 0, balance: '+3', title: 'One command starts.', note: 'Four tests use four CPUs. A build takes one token at launch. Its compiler can still start multiple workers.' }
   { name: 'CPU burst', x: 236, build: 6, check: 0, balance: '−2', title: 'The build fans out.', note: 'The build and its children now use six CPUs. The pool is two over budget. Running work continues, but a new check waits.' }
-  { name: 'First reading', x: 353, build: 0, check: 0, balance: '−2', title: 'The build waits for I/O.', note: 'CPU use drops to four. Ripsaw uses the higher of two recent readings, so one quiet sample keeps the check waiting.' }
-  { name: 'Second reading', x: 435, build: 0, check: 0, balance: '+4', title: 'Four tokens return.', note: 'A second quiet reading confirms the drop. The build is still alive, but it now costs zero CPUs. The check can start.' }
+  { name: 'First reading', x: 353, build: 0, check: 0, balance: '−2', title: 'The build waits for I/O.', note: 'CPU use drops to four. Ripsaw uses the higher of the last two pool totals, so one quiet sample keeps the check waiting.' }
+  { name: 'Second reading', x: 435, build: 0, check: 0, balance: '+4', title: 'Four CPUs are free.', note: 'The build is still alive but uses zero CPUs. Six tokens return. Two clear the deficit, leaving four free just before the check starts.' }
   { name: 'Check starts', x: 600, build: 0, check: 1, balance: '+3', title: 'The check gets a turn.', note: 'The new check takes one token while the build is still waiting on I/O. If the build wakes up, Ripsaw measures it again.' }
 ]
 
@@ -114,7 +114,7 @@ export Pool = component
                 small 'Ready'
             strong (if step.check then '1 CPU' else '—')
           div class: 'balance'
-            span 'Token balance'
+            span 'Free'
             strong class: (if index is 1 or index is 2 then 'amber' else 'mint'), step.balance
         div class: 'plot'
           Plot position: step.x
@@ -127,3 +127,6 @@ export Pool = component
       div class: 'explain', aria-live: 'polite'
         strong step.title
         span step.note
+      details class: 'host-note'
+        summary 'What if another app is busy?'
+        p 'At the second quiet reading, the pool has four tokens left. Suppose other apps use 5.5 CPUs while the tests use four. Only 0.5 of the ten CPUs is idle, so the check still waits. With host idle checks enabled, Ripsaw needs a full CPU free on the host as well as a token in the pool.'

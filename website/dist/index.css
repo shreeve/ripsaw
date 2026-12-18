@@ -201,3 +201,17 @@ footer img {width:30px}
   .switcher {max-width:100%}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+
+/* Keep the window and the controls still as the dashboard view changes. */
+.switcher {display:grid;grid-template-columns:repeat(6,auto)}
+.shot img {aspect-ratio:1240/792;object-fit:contain}
+.tour .footnote {max-width:690px;margin:8px auto 0;text-wrap:balance}
+.host-note:last-child {border-bottom:0}
+.host-note summary {color:var(--mint)}
+@media(max-width:820px){
+  .switcher {grid-template-columns:repeat(3,1fr);width:min(100%,420px)}
+  .switcher button {padding:10px 4px}
+}
+@media(max-width:460px){
+  .tour .footnote {font-size:12px}
+}

@@ -37,7 +37,7 @@ export Home = component
               h1
                 'Many agents.'
                 span class: 'gradient block', 'One machine.'
-              p 'Ripsaw gives your AI agents, builds, and tests one shared CPU budget. It measures real usage and starts the next job when there’s room.'
+              p 'Ripsaw gives your AI agents, builds, and tests one shared CPU budget. It measures each command and its children, then checks the budget and idle CPU before starting more work.'
               div class: 'actions flex items-center gap-3'
                 a href: '#install', class: 'action primary'
                   Icon name: 'terminal', class: 'size-5'
@@ -57,7 +57,7 @@ export Home = component
               'Read the agent guide'
               Icon name: 'arrow', class: 'size-4'
           div class: 'examples'
-            p class: 'smallcap', 'One command per worktree'
+            p class: 'smallcap', 'Run each line in a separate worktree terminal'
             Snippet label: 'command examples', text: "ripsaw run -l api:build -- make build\nripsaw run -l web:tests -- npm test\nripsaw run -l app:lint -- make lint"
             p class: 'smallcap', 'Add to AGENTS.md'
             Snippet label: 'agent instructions', text: AGENTS
@@ -81,8 +81,14 @@ export Home = component
             details
               summary 'Where should I run it?'
               p
-                'Install it wherever your commands run. Each user has a separate pool on each host by default. Linux builders can also use delegated cgroup v2 for project weights and stronger process cleanup. '
+                'Install it wherever your commands run. Each user has a separate pool on each host by default. Project weights guide starts on both systems. On Linux, delegated cgroup v2 can also weight running projects and clean up whole process trees. '
                 a href: "#{REPO}/blob/main/PLATFORMS.md", 'Compare platforms →'
+            details
+              summary 'What else can hold a job?'
+              p 'Memory pressure and live task limits can delay new starts. With disk auto mode and supported measurements, repeated disk stalls can space out starts for the contributing label. Running jobs keep going. Check ripsaw status for the reason.'
+            details
+              summary 'Can I reserve a few CPUs for a benchmark?'
+              p 'On Linux, --solo --on 0-3 can reserve CPUs 0 through 3 within the pool while other work runs elsewhere. On macOS, Solo applies to the entire pool. Unrelated programs are outside either reservation.'
             details
               summary 'Can I run a batch of inputs?'
               p 'Yes. Use -n 12 to run a command twelve times. Each task gets its own RIPSAW_INDEX from 1 to 12. For one build with many compiler threads, submit just once.'
@@ -92,8 +98,8 @@ export Home = component
             p class: 'smallcap', '02   Try it in this shell'
             Snippet label: 'first run', text: "export PATH=\"$HOME/.local/bin:$PATH\"\nripsaw run -- echo 'Hello from Ripsaw'"
             p class: 'smallcap', 'Optional   ·   Mac dashboard'
-            Snippet label: 'Mac app installation', text: "ripsaw update --app\nopen /Applications/Ripsaw.app"
-            p class: 'footnote', 'macOS 14 or later. The app is ad hoc signed and has no Apple notarization. Run ripsaw update on each host to keep installations current.'
+            Snippet label: 'Mac app installation', text: 'ripsaw update --app && ripsaw && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"'
+            p class: 'footnote', 'macOS 14 or later. The app is ad hoc signed and has no Apple notarization. The app updates itself. Run ripsaw update on each host to keep the CLI current.'
       footer class: 'wrap flex flex-wrap items-center justify-between gap-6'
         Brand
         div class: 'flex items-center flex-wrap gap-6'

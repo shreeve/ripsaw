@@ -1,10 +1,12 @@
 import { Icon } from './ui.rip'
 
 VIEWS =! [
-  { name: 'Stacked', image: 'progress', alt: '96-CPU Mac dashboard with three workloads, their progress bars, and stacked CPU use over fifteen minutes.', text: 'Follow each workload by color. Switch to Heatmap to see the same moment across all 96 logical CPUs.' }
+  { name: 'Stacked', image: 'progress', alt: 'A Mac dashboard monitoring a 96-CPU host with three jobs, progress bars, and stacked CPU use.', text: 'Follow each workload by color. Switch to Heatmap to see the same moment across all 96 logical CPUs.' }
   { name: 'Heatmap', image: 'heatmap', alt: 'Heatmap of 96 logical CPUs, one per row, with a blue line for whole-machine usage.', text: 'Each row follows one logical CPU. Brighter cells show busier processors across all programs. The blue line tracks total host usage.' }
-  { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool and the waiting jobs name the Solo owner.', text: 'Give a benchmark the pool with --solo. Running tasks finish first. Everyone waiting can see who holds the pool and why.' }
-  { name: 'Job details', image: 'details', alt: 'The job inspector lists individual compiler jobs and their CPU holds.', text: 'Open a local workload to inspect individual jobs. See which have started and what’s holding the rest.' }
+  { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool and the waiting jobs name the Solo owner.', text: 'Use --solo to give a benchmark the pool after running tasks finish. Add --why to explain the wait. Other programs can still use the host.' }
+  { name: 'Job details', image: 'details', alt: 'An expanded job row shows the command, active tasks, and why more work is waiting.', text: 'Open any job row to see its tasks, what’s running, and what’s holding the rest. The details expand in place.' }
+  { name: 'Overview', image: 'overview', alt: 'Overview shows This Mac and two remote builders side by side.', text: 'Press ⌘O for a snapshot of every host. Pick a card to see its jobs. The status bar shows the connection, pool release, and uptime when available.' }
+  { name: 'Themes', image: 'vibrant', alt: 'Stacked CPU history in the Vibrant theme with dark appearance.', text: 'Vibrant in dark mode. Press ⌘T to cycle through Apple, Vibrant, Forest, Winter, and Pastel. Each theme works in light and dark.' }
 ]
 
 export Tour = component
@@ -16,8 +18,8 @@ export Tour = component
         div class: 'text-center'
           p class: 'eyebrow', 'Native Mac app'
           h2 'See what runs. Know what waits.'
-          p class: 'bodycopy mx-auto', 'Switch between your Mac and Linux builders over SSH. The app keeps up to 15 minutes of history for every active host, even in the menu bar.'
-        div class: 'switcher flex mx-auto'
+          p class: 'bodycopy mx-auto', 'Switch between your Mac and Linux builders over SSH. Press ⌘O to see every host. The app keeps up to 15 minutes of history per active host, even in the menu bar.'
+        div class: 'switcher mx-auto', role: 'group', aria-label: 'Dashboard views'
           for item, n in VIEWS
             button type: 'button', aria-pressed: (if n is current then 'true' else 'false'), @click: (-> current = n), item.name
         button class: 'shot mx-auto block relative w-full', type: 'button', aria-label: 'Enlarge dashboard', @click: (-> document.getElementById('zoom').showModal())
@@ -25,7 +27,8 @@ export Tour = component
           span
             Icon name: 'expand', class: 'size-5'
         p class: 'caption', aria-live: 'polite', view.text
-        p class: 'footnote text-center', 'Native screenshots with sample data'
+        p class: 'footnote text-center', '⌘T changes theme. ⌘− and ⌘= scale the whole window from Small to Large. ⌘0 restores Medium.'
+        p class: 'footnote text-center', 'Native Mac screenshots with sample data'
         dialog id: 'zoom', aria-label: 'Dashboard screenshot', @click: (-> document.getElementById('zoom').close())
           button type: 'button', aria-label: 'Close screenshot'
             Icon name: 'close', class: 'size-5'
