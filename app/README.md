@@ -36,7 +36,7 @@ a config file the list contains only This Mac. A minimal example follows.
 }
 ```
 
-The Overview icon beside the switcher (⌘O) opens a card for every host. Open
+The Overview icon beside the switcher (⌘`, or ⌘O) opens a card for every host. Open
 the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
 returns to the local Mac. The Telemetry switch beside each host pauses or
 resumes its observers without changing any jobs. New hosts collect by default.
@@ -71,7 +71,8 @@ The large CPU count is the host's logical processor count. The adjacent
 percentage includes all activity on the host. The dashed line marks the
 pool budget, which can differ from the number of logical CPUs.
 
-The chart switch remembers your selection across hosts.
+The chart switch remembers your selection across hosts. ⌘G (View → Show CPU Heatmap
+or Show Stacked CPU Chart) toggles it.
 
 - **Stacked** breaks down CPU use by workload color.
 - **Heatmap** puts one logical CPU in each row, numbered from 1 at the
@@ -116,7 +117,9 @@ breaks the host line and its fill. Stream gaps break the traces.
 Hover, the live counters and overshoot flags still use the original readings. Six colors distinguish
 workloads. Additional groups share a neutral color. CPU, disk and network share a
 15-minute axis. The live edge moves at one chart width per minute and slows
-continuously toward the left. **Time scale** sets the share of the width
+continuously toward the left. Charts redraw 10 times a second while Ripsaw is the
+active app, 4 times a second behind another app (the pool's reading rate), and
+once a second when out of view. **Time scale** sets the share of the width
 given to the latest minute (20–80% in 5% steps, default 50%). Reset restores the default.
 Changing the curve preserves recorded samples and the observer cadence.
 Disk I/O and Network lines show a time-weighted trend, with faint shading

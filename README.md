@@ -187,7 +187,7 @@ Run the [CLI install](#first-install) on each Linux host. In a terminal on that 
 
 Open the host picker, choose **+** and enter the alias. Use **⌘1** through **⌘9** to switch hosts. Each active host collects up to 15 minutes of history in memory, even with the window closed. Pause telemetry in the picker without stopping work. Quit the app to stop all observers.
 
-**⌘O** opens an Overview card for every host. **⌘=**, **⌘-** and **⌘0** change the size (Small, Medium, Large) and **⌘T** moves to the next color theme. **⌘N** submits a detached job on this Mac. Remote observation is read-only. See the [Mac guide](app/README.md) for setup, keyboard shortcuts and chart behavior.
+**⌘`** (or **⌘O**) opens an Overview card for every host, and **⌘G** switches the CPU chart between Stacked and Heatmap. **⌘=**, **⌘-** and **⌘0** change the size (Small, Medium, Large) and **⌘T** moves to the next color theme. **⌘N** submits a detached job on this Mac. Remote observation is read-only. See the [Mac guide](app/README.md) for setup, keyboard shortcuts and chart behavior.
 
 ## Where to run it
 

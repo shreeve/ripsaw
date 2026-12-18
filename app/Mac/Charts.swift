@@ -38,22 +38,25 @@ enum Trace { case cpu, disk, network }
 /// The trace mesh and live counters still update at the observer cadence.
 struct ScrollingChart<Content: View>: View {
     let clock: ChartClock
-    /// The plot width in points. The live end moves one width per minute.
-    let width: CGFloat
     @ViewBuilder var content: (Double) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
-    @Environment(\.displayScale) private var displayScale
+    @State private var appActive = true
 
     var body: some View {
         let paused = reduceMotion || !clock.running || phase == .background
-        // Redraw at 30 Hz while the live end moves at most a device pixel per
-        // frame, else at 60 Hz. Faster redraws move it less than a pixel.
-        let interval = 60/max(1,width*displayScale) >= 1.0/30 ? 1.0/30 : 1.0/60
+        // Redraws are nearly all of the app's GPU time, which grows with the
+        // rate. 10 Hz in front steps the live end about a point and a half;
+        // behind another app, 4 Hz matches the pool's readings. Both divide
+        // 60 and 120 Hz, so frames land evenly.
+        let interval = appActive ? 1.0/10 : 1.0/4
         TimelineView(Ticks(interval:interval,paused:paused)) { _ in
             let now = ProcessInfo.processInfo.systemUptime
             content(paused ? Double(clock.latest) : clock.end(at:now))
         }
+        .onAppear { appActive = NSApp.isActive }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in appActive = false }
     }
 
     /// Ticks on one clock-aligned grid, so every chart redraws in the same
@@ -115,7 +118,7 @@ struct Plot: View {
                     let bands = cpu ? zip(points,points.dropFirst()).filter { pair in
                         (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.id)
                     } : []
-                    ScrollingChart(clock:history.clock,width:size.width) { cursor in
+                    ScrollingChart(clock:history.clock) { cursor in
                         frame(cursor:cursor,size:size,scale:scale,gridAges:gridAges,tracks:tracks,mesh:mesh,bands:bands,
                               points:points,selected:selected,ceiling:ceiling,grid:grid,end:end)
                     }

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The header button beside the host picker. ⌘O toggles the popover.
+/// The header button beside the host picker. ⌘` (View → Overview) and ⌘O
+/// toggle the popover.
 struct HostsOverviewButton: View {
     @Bindable var m: Monitor
     var narrow = false
@@ -11,11 +12,12 @@ struct HostsOverviewButton: View {
     var body: some View {
         Button { open.toggle() } label: { label }
             .keyboardShortcut("o")
-            .help("Overview of all hosts  ⌘O")
+            .help("Overview of all hosts  ⌘`")
             .accessibilityLabel("Overview of all hosts")
             .popover(isPresented:$open,arrowEdge:.bottom) {
                 HostsOverview(m:m) { open = false }
             }
+            .onReceive(NotificationCenter.default.publisher(for:.toggleOverview)) { _ in open.toggle() }
             .onAppear(perform:openAtLaunch)
             .onChange(of:open) { if !open { openAtLaunch() } }
     }

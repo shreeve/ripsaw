@@ -5,6 +5,7 @@ import AppKit
 struct RipsawApp: App {
     @State private var model = Monitor()
     @StateObject private var updates = Updates()
+    @AppStorage("cpuChartStyle") private var cpuStyle = CPUStyle.stacked
 
     var body: some Scene {
         Window("Ripsaw", id:"main") {
@@ -16,6 +17,12 @@ struct RipsawApp: App {
                     #endif
                     model.ensureStarted()
                     Updates.catchUpCLI(model.endpoint.executable)
+                    // With keyboard navigation on, AppKit focuses the first
+                    // control (the theme menu) and rings it. Start with no
+                    // focus: Tab still moves into the window.
+                    DispatchQueue.main.async {
+                        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeFirstResponder(nil)
+                    }
                 }
 
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.shutdown() }
@@ -57,6 +64,11 @@ struct RipsawApp: App {
                     Button("Smaller") { model.viewSize = max(0,model.viewSize-1) }.keyboardShortcut("-")
                     Button("Medium") { model.viewSize = 1 }.keyboardShortcut("0")
                 }
+                Button("Overview") { NotificationCenter.default.post(name:.toggleOverview,object:nil) }
+                    .keyboardShortcut("`")
+                Button(cpuStyle == .heatmap ? "Show Stacked CPU Chart" : "Show CPU Heatmap") {
+                    cpuStyle = cpuStyle == .heatmap ? .stacked : .heatmap
+                }.keyboardShortcut("g")
                 Button("Next Theme") { model.theme = model.theme.next }
                     .keyboardShortcut("t")
                 Button("Refresh") { model.start() }
@@ -80,7 +92,10 @@ struct RipsawApp: App {
     }
 }
 
-extension Notification.Name { static let findJob = Notification.Name("Ripsaw.FindJob") }
+extension Notification.Name {
+    static let findJob = Notification.Name("Ripsaw.FindJob")
+    static let toggleOverview = Notification.Name("Ripsaw.ToggleOverview")
+}
 
 enum Ink {
     // Computed, so each read names the current theme's color.

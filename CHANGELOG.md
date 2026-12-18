@@ -2,6 +2,12 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- The Mac app's charts redraw 10 times a second while Ripsaw is the active app and 4 times a second behind another app, instead of 30, which cut its GPU time from about 16% busy to about 2%. Redraws were nearly all of it, and macOS had flagged the app for heavy GPU use.
+- ⌘` opens and closes the Overview (⌘O still works), and ⌘G switches the CPU chart between Stacked and Heatmap. Both are in the View menu.
+- The window opens with no control focused, so the theme menu no longer shows a focus ring until Tab moves into the window. The disk writes and flushes line no longer touches the divider below it.
+
 ## v0.4.1 — 2026-12-18
 
 - `set --job ID --memory-need SIZE` changes a submitted job's memory need in place, and `none` falls back to its `--memory-max`. A job whose `--memory-max` was far above its real use no longer has to be cancelled and resubmitted to stop its waiting tasks holding memory they never use: a lower need starts them at once if they fit.

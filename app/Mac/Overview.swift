@@ -590,7 +590,7 @@ struct Machine: View {
     }
 
     private var diskExtraHeight: CGFloat {
-        (loadValues == nil ? 0 : 44) + (stallValues == nil ? 0 : 30) + (diskOperations == nil ? 0 : 16)
+        (loadValues == nil ? 0 : 44) + (stallValues == nil ? 0 : 30) + (diskOperations == nil ? 0 : 22)
     }
 
     // Like `uptime`: the latest 10 seconds large, then 1 and 5 minutes.
