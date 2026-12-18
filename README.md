@@ -452,7 +452,9 @@ The [website](website/README.md) uses Rip and Tailwind. GitHub Pages publishes t
 For [release builds](.github/workflows/release.yml), a `vX.Y.Z` tag runs
 the test suite and builds and tests four native archives before publishing
 their checksums and build attestations. A manual workflow run builds
-test archives without publishing. From a clean checkout, run
+test archives without publishing. Add the release's section to
+[CHANGELOG.md](CHANGELOG.md) before tagging: it becomes the release notes on
+GitHub and in the Mac app's update window. From a clean checkout, run
 `scripts/package-release.sh v0.0.1` and pass the resulting tarball to
 `scripts/test-install.sh` to exercise upgrades in a temporary home.
 

@@ -62,6 +62,10 @@ if [[ $platform == osx-* ]]; then
       enclosure=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign" --ed-key-file - "dist/$zip")
       [[ $enclosure == *'sparkle:edSignature="'*'length="'* ]] || fail "Sparkle signing failed"
       repo=${GITHUB_REPOSITORY:-shreeve/ripsaw}
+      # The changelog section goes in Sparkle's update window and on the
+      # GitHub release page.
+      scripts/release-notes.sh "$tag" > dist/release-notes.md
+      notes=$(scripts/release-notes.sh "$tag" --html)
       cat > dist/appcast.xml <<APPCAST
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -73,7 +77,7 @@ if [[ $platform == osx-* ]]; then
       <sparkle:version>${tag#v}</sparkle:version>
       <sparkle:shortVersionString>${tag#v}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Ripsaw $tag. After the app restarts it brings the command-line tool and the pool to the same release.</p><p><a href="https://github.com/$repo/releases/tag/$tag">Release notes</a></p>]]></description>
+      <description><![CDATA[$notes<p>After the app restarts it brings the command-line tool and the pool to the same release.</p><p><a href="https://github.com/$repo/releases/tag/$tag">Release notes</a></p>]]></description>
       <enclosure url="https://github.com/$repo/releases/download/$tag/$zip" type="application/octet-stream" $enclosure />
     </item>
   </channel>
