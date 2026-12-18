@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The header button beside the host picker. ⌥⌘O toggles the popover.
+/// The header button beside the host picker. ⌘O toggles the popover.
 struct HostsOverviewButton: View {
     @Bindable var m: Monitor
     var narrow = false
@@ -10,8 +10,8 @@ struct HostsOverviewButton: View {
 
     var body: some View {
         Button { open.toggle() } label: { label }
-            .keyboardShortcut("o",modifiers:[.command,.option])
-            .help("Overview of all hosts  ⌥⌘O")
+            .keyboardShortcut("o")
+            .help("Overview of all hosts  ⌘O")
             .accessibilityLabel("Overview of all hosts")
             .popover(isPresented:$open,arrowEdge:.bottom) {
                 HostsOverview(m:m) { open = false }
@@ -21,12 +21,12 @@ struct HostsOverviewButton: View {
     }
 
     private var label: some View {
-        HStack(spacing:7) {
-            Image(systemName:"square.grid.2x2").font(.system(size:14,weight:.medium))
-            if !narrow { Text("Overview").font(.system(size:13,weight:.semibold)) }
+        HStack(spacing:ui(7)) {
+            // Icon only: the tooltip names it, and the name crowded the header.
+            Image(systemName:"square.grid.2x2").font(.system(size:ui(14),weight:.medium))
         }
         .foregroundStyle(open ? Ink.main : Ink.muted)
-        .padding(.horizontal,narrow ? 0 : 15).frame(width:narrow ? 38 : nil,height:38)
+        .frame(width:ui(38),height:ui(38))
         .background {
             Capsule().fill(scheme == .dark ? Color.white.opacity(open ? 0.14 : 0.075) : Color(red:0.876,green:0.9,blue:0.93).opacity(open ? 1 : 0.85))
                 .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : themed("RSEdge").opacity(0.9)) }
@@ -63,7 +63,7 @@ struct HostsOverview: View {
     }
 
     private func content(_ cards: [HostCard]) -> some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:ui(12)) {
             title(FleetTotal(cards))
             grid(cards)
             if FleetLayout.hidden(cards.count) > 0 { overflow(cards.count) }
@@ -77,9 +77,9 @@ struct HostsOverview: View {
 
     private func title(_ total: FleetTotal) -> some View {
         HStack(alignment:.firstTextBaseline) {
-            Text("All hosts").font(.system(size:15,weight:.semibold))
+            Text("All hosts").font(.system(size:ui(15),weight:.semibold))
             Spacer()
-            totalText(total).font(.system(size:12))
+            totalText(total).font(.system(size:ui(12)))
         }
     }
 
@@ -113,15 +113,15 @@ struct HostsOverview: View {
     private func overflow(_ count: Int) -> some View {
         Label("Showing \(FleetLayout.shown) of \(count) hosts. This many hosts needs a window: use the Target menu for the rest.",
               systemImage:"rectangle.stack")
-            .font(.system(size:11)).foregroundStyle(Ink.muted)
+            .font(.system(size:ui(11))).foregroundStyle(Ink.muted)
     }
 
     private func footer(_ count: Int) -> some View {
-        HStack(spacing:12) {
+        HStack(spacing:ui(12)) {
             Text("Charts show the last 15 minutes")
             Spacer(minLength:8)
             Text(count > 1 ? "Click a host to view it · ⌘1–⌘\(min(9,count))" : "Click to view it · ⌘1")
-        }.font(.system(size:11)).foregroundStyle(Ink.muted).lineLimit(1)
+        }.font(.system(size:ui(11))).foregroundStyle(Ink.muted).lineLimit(1)
     }
 
 
@@ -163,21 +163,21 @@ struct HostCardView: View {
     }
 
     private var framed: some View {
-        VStack(alignment:.leading,spacing:0) {
-            header.frame(height:20).padding(.bottom,10)
+        VStack(alignment:.leading,spacing:ui(0)) {
+            header.frame(height:ui(20)).padding(.bottom,ui(10))
             phaseBody
         }
-        .padding(.horizontal,14).padding(.vertical,12)
+        .padding(.horizontal,ui(14)).padding(.vertical,ui(12))
         .frame(width:FleetLayout.card,alignment:.topLeading)
-        .frame(minHeight:network ? 322 : 299,maxHeight:.infinity,alignment:.top)
-        .background(Ink.paper,in:RoundedRectangle(cornerRadius:12))
+        .frame(minHeight:ui(network ? 322 : 299),maxHeight:.infinity,alignment:.top)
+        .background(Ink.paper,in:RoundedRectangle(cornerRadius:ui(12)))
         .overlay(edge)
         .shadow(color:.black.opacity(hovering ? 0.12 : 0.05),radius:hovering ? 8 : 2,y:hovering ? 4 : 1)
     }
 
     private func accessible<V: View>(_ content: V) -> some View {
         content
-            .contentShape(RoundedRectangle(cornerRadius:12))
+            .contentShape(RoundedRectangle(cornerRadius:ui(12)))
             .onTapGesture(perform:select)
             .onHover { hovering = $0 }
             .help(card.detail)
@@ -189,18 +189,18 @@ struct HostCardView: View {
     }
 
     private var edge: some View {
-        RoundedRectangle(cornerRadius:12)
+        RoundedRectangle(cornerRadius:ui(12))
             .strokeBorder(card.viewing ? Ink.link : hovering ? Ink.muted.opacity(0.55) : Ink.line,lineWidth:card.viewing ? 2 : 1)
     }
 
     private var header: some View {
-        HStack(spacing:5) {
+        HStack(spacing:ui(5)) {
             Image(systemName:card.local ? "desktopcomputer" : "server.rack")
-                .font(.system(size:13)).foregroundStyle(Ink.muted).frame(width:17)
-            Text(card.name).font(.system(size:15,weight:.semibold)).lineLimit(1)
+                .font(.system(size:ui(13))).foregroundStyle(Ink.muted).frame(width:ui(17))
+            Text(card.name).font(.system(size:ui(15),weight:.semibold)).lineLimit(1)
             // With a solo pill the accent edge alone marks the viewed host.
             if card.viewing && card.solo == nil {
-                Image(systemName:"checkmark").font(.system(size:12,weight:.bold)).foregroundStyle(Ink.link)
+                Image(systemName:"checkmark").font(.system(size:ui(12),weight:.bold)).foregroundStyle(Ink.link)
                     .accessibilityHidden(true)
             }
             soloPill
@@ -212,19 +212,19 @@ struct HostCardView: View {
     /// The main panel's corner figure: spare CPUs, green, amber or red.
     @ViewBuilder private var headerSide: some View {
         if case .stale(let seconds) = card.phase {
-            Text("Last known · " + ago(seconds)).font(.system(size:11,weight:.medium)).foregroundStyle(Ink.warn).lineLimit(1)
+            Text("Last known · " + ago(seconds)).font(.system(size:ui(11),weight:.medium)).foregroundStyle(Ink.warn).lineLimit(1)
         } else if card.cpu != nil, let free = card.free {
             // Beside a solo pill the word drops before the number is cut.
             ViewThatFits(in:.horizontal) {
                 Text(card.budgetLimited ? "\(balance(free)) of \(card.budget ?? 0) free" : available(free))
                 Text(balance(free))
             }
-            .font(.system(size:13,weight:.semibold)).monospacedDigit()
+            .font(.system(size:ui(13),weight:.semibold)).monospacedDigit()
             .foregroundStyle(tone(card.freeTone)).lineLimit(1)
             .contentTransition(.numericText()).animation(motion,value:free)
             .help(available(free))
         } else {
-            Text(card.cpuText).font(.system(size:12)).foregroundStyle(Ink.muted).lineLimit(1).fixedSize()
+            Text(card.cpuText).font(.system(size:ui(12))).foregroundStyle(Ink.muted).lineLimit(1).fixedSize()
         }
     }
 
@@ -240,10 +240,10 @@ struct HostCardView: View {
     }
 
     private func pill(_ icon: String,_ text: String, white: Bool) -> some View {
-        HStack(spacing:3) { Image(systemName:icon); Text(text) }
-            .font(.system(size:10,weight:.semibold)).lineLimit(1).fixedSize()
+        HStack(spacing:ui(3)) { Image(systemName:icon); Text(text) }
+            .font(.system(size:ui(10),weight:.semibold)).lineLimit(1).fixedSize()
             .foregroundStyle(white ? Color.white : Ink.main)
-            .padding(.horizontal,6).frame(height:18)
+            .padding(.horizontal,ui(6)).frame(height:ui(18))
     }
 
     @ViewBuilder private var phaseBody: some View {
@@ -258,14 +258,14 @@ struct HostCardView: View {
     // MARK: Live
 
     private var live: some View {
-        VStack(alignment:.leading,spacing:0) {
-            hero.frame(height:38)
-            CPUBar(cpu:card.cpu,motion:motion).frame(height:8).padding(.top,6)
-            split.frame(height:15).padding(.top,7)
+        VStack(alignment:.leading,spacing:ui(0)) {
+            hero.frame(height:ui(38))
+            CPUBar(cpu:card.cpu,motion:motion).frame(height:ui(8)).padding(.top,ui(6))
+            split.frame(height:ui(15)).padding(.top,ui(7))
             CPUSpark(spark:card.cpuSpark,cpus:card.cpus,budget:card.budget,gray:false)
-                .frame(height:40).padding(.top,8)
-            stats.frame(height:34).padding(.top,12)
-            holdLine.frame(height:16).padding(.top,6)
+                .frame(height:ui(40)).padding(.top,ui(8))
+            stats.frame(height:ui(34)).padding(.top,ui(12))
+            holdLine.frame(height:ui(16)).padding(.top,ui(6))
             Spacer(minLength:10)
             lower
         }
@@ -277,32 +277,32 @@ struct HostCardView: View {
     }
 
     private var hero: some View {
-        HStack(alignment:.firstTextBaseline,spacing:4) {
+        HStack(alignment:.firstTextBaseline,spacing:ui(4)) {
             Text(card.cpus.map { String($0) } ?? "—")
-            Text(card.cpus == 1 ? "CPU" : "CPUs").font(.system(size:13,weight:.semibold))
+            Text(card.cpus == 1 ? "CPU" : "CPUs").font(.system(size:ui(13),weight:.semibold))
             Spacer(minLength:4)
             Text(card.cpu.map { "\(Int(($0.busy*100).rounded()))%" } ?? "—")
                 .contentTransition(.numericText()).animation(motion,value:card.cpu?.busy)
-            Text("busy").font(.system(size:13,weight:.semibold))
+            Text("busy").font(.system(size:ui(13),weight:.semibold))
         }
-        .font(.system(size:30,weight:.bold)).monospacedDigit().foregroundStyle(Ink.main)
+        .font(.system(size:ui(30),weight:.bold)).monospacedDigit().foregroundStyle(Ink.main)
         .lineLimit(1).minimumScaleFactor(0.75)
     }
 
     /// Jobs + Other + Idle = the host's CPUs, under the bar as in the main panel.
     private var split: some View {
-        HStack(spacing:0) {
+        HStack(spacing:ui(0)) {
             part("RSP0","Jobs",card.cpu?.jobs)
             Spacer(minLength:4)
             part("RSP1","Other",card.cpu?.other)
             Spacer(minLength:4)
             part("RSEdge","Idle",card.cpu?.idle)
-        }.font(.system(size:11)).lineLimit(1)
+        }.font(.system(size:ui(11))).lineLimit(1)
     }
 
     private func part(_ color: String,_ name: String,_ value: Double?) -> some View {
-        HStack(spacing:4) {
-            Circle().fill(themed(color)).frame(width:7,height:7)
+        HStack(spacing:ui(4)) {
+            Circle().fill(themed(color)).frame(width:ui(7),height:ui(7))
             Text(name).foregroundStyle(Ink.muted)
             Text(decimal(value)).fontWeight(.semibold).monospacedDigit()
         }
@@ -318,7 +318,7 @@ struct HostCardView: View {
     }
 
     private var stats: some View {
-        HStack(alignment:.top,spacing:0) {
+        HStack(alignment:.top,spacing:ui(0)) {
             stat(card.jobs,card.jobs == 1 ? "job" : "jobs")
             stat(card.running,"running")
             stat(card.waiting,"waiting")
@@ -326,91 +326,91 @@ struct HostCardView: View {
     }
 
     private func stat(_ n: Int,_ label: String) -> some View {
-        VStack(alignment:.leading,spacing:1) {
-            Text(compactCount(n)).font(.system(size:17,weight:n == 0 ? .regular : .semibold))
+        VStack(alignment:.leading,spacing:ui(1)) {
+            Text(compactCount(n)).font(.system(size:ui(17),weight:n == 0 ? .regular : .semibold))
                 .foregroundStyle(n == 0 ? Ink.muted : Ink.main)
                 .contentTransition(.numericText()).animation(motion,value:n)
-            Text(label).font(.system(size:11)).foregroundStyle(Ink.muted)
+            Text(label).font(.system(size:ui(11))).foregroundStyle(Ink.muted)
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
     @ViewBuilder private var holdLine: some View {
         if let hold = card.hold {
             Label(hold.text,systemImage:"pause.circle")
-                .font(.system(size:11.5,weight:hold.severe ? .semibold : .regular))
+                .font(.system(size:ui(11.5),weight:hold.severe ? .semibold : .regular))
                 .foregroundStyle(hold.severe ? Ink.bad : Ink.muted).lineLimit(1).truncationMode(.tail)
         } else { Color.clear }
     }
 
     private var lower: some View {
-        VStack(alignment:.leading,spacing:0) {
-            Ink.line.frame(height:1).padding(.bottom,8)
+        VStack(alignment:.leading,spacing:ui(0)) {
+            Ink.line.frame(height:ui(1)).padding(.bottom,ui(8))
             rateRow("internaldrive","Disk",card.disk,card.diskSpark,floor:1e6)
             if network {
-                rateRow("arrow.up.arrow.down","Network",card.network,card.networkSpark,floor:1e5).padding(.top,2)
+                rateRow("arrow.up.arrow.down","Network",card.network,card.networkSpark,floor:1e5).padding(.top,ui(2))
             }
-            ChipFlow(spacing:6) {
+            ChipFlow(spacing:ui(6)) {
                 ForEach(card.chips,id:\.text) { ChipView(chip:$0) }
-            }.padding(.top,8)
+            }.padding(.top,ui(8))
         }
     }
 
     private func rateRow(_ icon: String,_ name: String,_ value: Double?,_ spark: Spark, floor: Double) -> some View {
-        HStack(spacing:6) {
-            Image(systemName:icon).font(.system(size:11)).foregroundStyle(Ink.muted).frame(width:17)
-            Text(name).font(.system(size:12)).fixedSize()
+        HStack(spacing:ui(6)) {
+            Image(systemName:icon).font(.system(size:ui(11))).foregroundStyle(Ink.muted).frame(width:ui(17))
+            Text(name).font(.system(size:ui(12))).fixedSize()
             Spacer(minLength:4)
-            RateSpark(spark:spark,floor:floor).frame(width:58,height:14)
-            rateText(value).frame(width:58,alignment:.trailing)
-        }.frame(height:21)
+            RateSpark(spark:spark,floor:floor).frame(width:ui(58),height:ui(14))
+            rateText(value).frame(width:ui(58),alignment:.trailing)
+        }.frame(height:ui(21))
     }
 
     private func rateText(_ v: Double?) -> some View {
         let idle = v.map { $0 < 1000 } ?? true
         return Text(v == nil ? "—" : idle ? "idle" : bytes(v))
-            .font(.system(size:12,weight:idle ? .regular : .semibold))
+            .font(.system(size:ui(12),weight:idle ? .regular : .semibold))
             .foregroundStyle(idle ? Ink.muted : Ink.main).lineLimit(1)
     }
 
     // MARK: Not live
 
     private var connecting: some View {
-        VStack(alignment:.leading,spacing:0) {
-            HStack(spacing:8) {
+        VStack(alignment:.leading,spacing:ui(0)) {
+            HStack(spacing:ui(8)) {
                 ProgressView().controlSize(.small)
-                Text("Connecting…").font(.system(size:20,weight:.semibold)).foregroundStyle(Ink.muted)
-            }.frame(height:38)
-            emptyFrame.padding(.top,26)
+                Text("Connecting…").font(.system(size:ui(20),weight:.semibold)).foregroundStyle(Ink.muted)
+            }.frame(height:ui(38))
+            emptyFrame.padding(.top,ui(26))
             Spacer(minLength:0)
         }
     }
 
     private func offline(reason: String, seen: Int?) -> some View {
-        VStack(alignment:.leading,spacing:0) {
+        VStack(alignment:.leading,spacing:ui(0)) {
             Label("Offline",systemImage:"wifi.exclamationmark")
-                .font(.system(size:20,weight:.semibold)).foregroundStyle(Ink.muted).frame(height:38)
+                .font(.system(size:ui(20),weight:.semibold)).foregroundStyle(Ink.muted).frame(height:ui(38))
             Text(([seen.map { "Last seen " + ago($0) }] + [reason.isEmpty ? nil : reason]).compactMap { $0 }.joined(separator:" · "))
-                .font(.system(size:12)).foregroundStyle(Ink.muted).lineLimit(2).fixedSize(horizontal:false,vertical:true)
+                .font(.system(size:ui(12))).foregroundStyle(Ink.muted).lineLimit(2).fixedSize(horizontal:false,vertical:true)
             CPUSpark(spark:card.cpuSpark,cpus:card.cpus,budget:card.budget,gray:true)
-                .frame(height:46).padding(.top,12)
+                .frame(height:ui(46)).padding(.top,ui(12))
             Spacer(minLength:14)
             Button("Reconnect",action:reconnect).buttonStyle(Pill())
         }
     }
 
     private var paused: some View {
-        VStack(alignment:.leading,spacing:0) {
+        VStack(alignment:.leading,spacing:ui(0)) {
             Label("Telemetry paused",systemImage:"pause.circle")
-                .font(.system(size:20,weight:.semibold)).foregroundStyle(Ink.muted).frame(height:38)
-            Text("No history is kept while paused.").font(.system(size:12)).foregroundStyle(Ink.muted)
-            emptyFrame.padding(.top,12)
+                .font(.system(size:ui(20),weight:.semibold)).foregroundStyle(Ink.muted).frame(height:ui(38))
+            Text("No history is kept while paused.").font(.system(size:ui(12))).foregroundStyle(Ink.muted)
+            emptyFrame.padding(.top,ui(12))
             Spacer(minLength:14)
             Button("Resume",action:resume).buttonStyle(Pill())
         }
     }
 
     private var emptyFrame: some View {
-        RoundedRectangle(cornerRadius:6).strokeBorder(Ink.line,style:StrokeStyle(lineWidth:1,dash:[4,3])).frame(height:46)
+        RoundedRectangle(cornerRadius:ui(6)).strokeBorder(Ink.line,style:StrokeStyle(lineWidth:1,dash:[4,3])).frame(height:ui(46))
     }
 }
 
@@ -435,7 +435,7 @@ private struct CPUBar: View {
         if let jobs = cpu.jobs, jobs > 0 {
             let share = min(1,max(0,jobs/total))
             themed("RSP0").frame(width:width*share)
-                .overlay(alignment:.trailing) { Ink.paper.frame(width:2) }
+                .overlay(alignment:.trailing) { Ink.paper.frame(width:ui(2)) }
                 .animation(motion,value:share)
         }
     }
@@ -462,7 +462,7 @@ private struct CPUSpark: View {
             let start = CGFloat(spark.last?.x ?? 0)
             let width = max(0,geo.size.width*(1 - start))
             Hatch().stroke(Ink.line,lineWidth:1).frame(width:width).clipped()
-                .overlay { if width > 50 { Text("no data").font(.system(size:10)).foregroundStyle(Ink.muted) } }
+                .overlay { if width > 50 { Text("no data").font(.system(size:ui(10))).foregroundStyle(Ink.muted) } }
                 .frame(maxWidth:.infinity,alignment:.trailing)
         }
     }
@@ -554,13 +554,13 @@ private struct ChipView: View {
     let chip: HostChip
 
     var body: some View {
-        HStack(spacing:5) {
-            if let dot { Circle().fill(dot).frame(width:6,height:6) }
+        HStack(spacing:ui(5)) {
+            if let dot { Circle().fill(dot).frame(width:ui(6),height:ui(6)) }
             Text(chip.text).lineLimit(1)
         }
-        .font(.system(size:11,weight:chip.tone == .bad ? .semibold : .medium))
+        .font(.system(size:ui(11),weight:chip.tone == .bad ? .semibold : .medium))
         .foregroundStyle(text)
-        .padding(.horizontal,8).frame(height:21)
+        .padding(.horizontal,ui(8)).frame(height:ui(21))
         .background(fill,in:Capsule())
     }
 

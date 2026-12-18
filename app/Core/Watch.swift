@@ -216,7 +216,12 @@ struct TimeScaleTrack {
 /// stays at one chart width per minute. Only the rate of deceleration changes.
 struct ChartTimeScale {
     static let preference = "chartMinutePercent"
-    static let defaultPercent = 46.4
+    static let defaultPercent = 50.0
+    /// The slider moves in 5% steps; finer control adds nothing anyone can see.
+    static let step = 5.0
+    static func snapped(_ percent: Double) -> Double {
+        min(range.upperBound,max(range.lowerBound,(percent/step).rounded()*step))
+    }
     static let range = 20.0...80.0
     static let duration = 900.0
     private let curvature: Double

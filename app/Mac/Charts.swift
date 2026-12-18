@@ -21,12 +21,11 @@ final class TimeScaleSetting {
         let defaults = UserDefaults.standard
         defaults.register(defaults:[ChartTimeScale.preference:ChartTimeScale.defaultPercent])
         let range = ChartTimeScale.range
-        percent = min(range.upperBound,max(range.lowerBound,defaults.double(forKey:ChartTimeScale.preference)))
+        percent = ChartTimeScale.snapped(min(range.upperBound,max(range.lowerBound,defaults.double(forKey:ChartTimeScale.preference))))
     }
 
     func commit(_ value:Double) {
-        let range = ChartTimeScale.range
-        percent = min(range.upperBound,max(range.lowerBound,value))
+        percent = ChartTimeScale.snapped(value)
         UserDefaults.standard.set(percent,forKey:ChartTimeScale.preference)
     }
 }
@@ -53,8 +52,8 @@ struct ScrollingChart<Content: View>: View {
 }
 
 struct Plot: View {
-    static let leftAxisWidth: CGFloat = 38
-    static let rightAxisWidth: CGFloat = 22
+    static var leftAxisWidth: CGFloat { ui(38) }
+    static var rightAxisWidth: CGFloat { ui(22) }
 
     let history: History
     let mode: Trace
@@ -77,12 +76,12 @@ struct Plot: View {
         let ticks = cpu ? history.cpuTicks : []
         let grid = cpu ? history.cpuGridTicks.map { 1 - Double($0) / ceiling } : [0.5,1.0]
         let end = points.last?.stamp ?? 0
-        HStack(spacing:12) {
+        HStack(spacing:ui(12)) {
             if cpu {
                 cpuAxis(ticks,ceiling:ceiling,alignment:.trailing).frame(width:Self.leftAxisWidth)
-                    .overlay(alignment:.bottomTrailing) { Text("CPUs").padding(.bottom,9) }
+                    .overlay(alignment:.bottomTrailing) { Text("CPUs").padding(.bottom,ui(9)) }
             }
-            VStack(spacing:0) {
+            VStack(spacing:ui(0)) {
                 GeometryReader { proxy in
                     let size = proxy.size
                     let scale = ChartTimeScale(percent:timeScale.percent)
@@ -109,12 +108,12 @@ struct Plot: View {
                             let x = width * scale.x(age:Double(s))
                             Text(label).fixedSize().position(x:min(width-13,max(16,x)),y:15.5)
                         }
-                    }.frame(height:31)
+                    }.frame(height:ui(31))
                 }
             }
             // The live end is on the right, so the scale repeats there.
             if cpu { cpuAxis(ticks,ceiling:ceiling,alignment:.leading).frame(width:Self.rightAxisWidth) }
-        }.font(.system(size:11)).foregroundStyle(Ink.muted)
+        }.font(.system(size:ui(11))).foregroundStyle(Ink.muted)
             .focusable(cpu)
             .focused($focused)
             .onChange(of:focused) { if !focused { selectedID = nil } }
@@ -146,8 +145,8 @@ struct Plot: View {
                     .position(x:size.width/2,y:size.height * (1 - Double(tick)/ceiling))
             }
         }
-        .padding(.top,10)
-        .padding(.bottom,31)
+        .padding(.top,ui(10))
+        .padding(.bottom,ui(31))
     }
 
     private func readoutLines(_ r: Reading) -> [String] {
@@ -183,7 +182,7 @@ struct Plot: View {
 
     private func readout(_ r: Reading,cell:String?) -> some View {
         let lines = readoutLines(r) + [cell].compactMap { $0 }
-        return VStack(alignment:.leading,spacing:3) {
+        return VStack(alignment:.leading,spacing:ui(3)) {
             ForEach(lines.indices,id:\.self) { i in Text(lines[i]).bold(i == 1) }
         }.monospacedDigit().lineLimit(1)
     }
@@ -362,8 +361,8 @@ extension Plot {
             guard width >= 1, left < size.width, left + width > 0 else { continue }
             ctx.fill(Path(CGRect(x:left,y:0,width:width,height:baseline)),with:.color(Ink.muted.opacity(0.14)))
             let words = gapLabel(host:host,start:gap.start,end:gap.end)
-            let text = ctx.resolve(Text(width >= 190 || !cpu ? words : "no data").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted))
-            let fits = text.measure(in:CGSize(width:CGFloat.infinity,height:20)).width <= width - 6
+            let text = ctx.resolve(Text(width >= 190 || !cpu ? words : "no data").font(.system(size:ui(10),weight:.medium)).foregroundStyle(Ink.muted))
+            let fits = text.measure(in:CGSize(width:CGFloat.infinity,height:ui(20))).width <= width - 6
             if fits { ctx.draw(text,at:CGPoint(x:left+width/2,y:cpu ? 12 : baseline/2),anchor:.center) }
         }
         if cpu {
@@ -391,17 +390,17 @@ extension Plot {
             budget.move(to:CGPoint(x:0,y:dy)); budget.addLine(to:CGPoint(x:size.width,y:dy))
             ctx.stroke(budget,with:.color(Ink.muted),style:StrokeStyle(lineWidth:1,dash:[4,5]))
             // Name the dashed line where it is drawn.
-            ctx.draw(Text("budget \(p.budget.formatted())").font(.system(size:10,weight:.medium)).foregroundStyle(Ink.muted),
+            ctx.draw(Text("budget \(p.budget.formatted())").font(.system(size:ui(10),weight:.medium)).foregroundStyle(Ink.muted),
                      at:CGPoint(x:size.width-4,y:dy < 14 ? dy+8 : dy-8),anchor:.trailing)
         }
         if mode == .cpu, let release = history.released, let span = release.duration {
             let age = (cursor-Double(release.stamp))/1000
             let center = size.width * (scale.x(age:age)+scale.x(age:age+Double(span)/1000))/2
             if center > 52 && center < size.width-52 {
-                let badge = Path(roundedRect:CGRect(x:center-51,y:4,width:102,height:22.5),cornerRadius:12)
+                let badge = Path(roundedRect:CGRect(x:center-ui(51),y:ui(4),width:ui(102),height:ui(22.5)),cornerRadius:ui(12))
                 ctx.fill(badge,with:.color(Ink.panel))
                 ctx.stroke(badge,with:.color(themed("RSP2")),lineWidth:1)
-                ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(themed("RST2")),at:CGPoint(x:center,y:15))
+                ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:ui(11),weight:.bold)).foregroundStyle(themed("RST2")),at:CGPoint(x:center,y:ui(15)))
             }
         }
         if let marker { ctx.fill(Path(CGRect(x:marker,y:0,width:1,height:baseline)),with:.color(Ink.muted)) }
@@ -412,7 +411,7 @@ extension Plot {
         if cpu, let host = tracks.last, let point = host.tip(scale:scale,delay:delay,size:size) {
             Circle().fill(host.color)
                 .overlay(Circle().stroke(host.heatmapLine ? .white : Ink.paper,lineWidth:1.6))
-                .frame(width:8,height:8)
+                .frame(width:ui(8),height:ui(8))
                 .position(x:point.x,y:point.y)
                 .allowsHitTesting(false)
         }
@@ -426,8 +425,8 @@ extension Plot {
            let r = selected ?? nearest(points,hover,size.width,cursor,scale) {
             readout(r,cell:cellDescription(tiles,at:hover,y:hoverY,size:size,
                 ceiling:ceiling,cursor:Double(gridEnd),scale:scale))
-                .padding(6)
-                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:6))
+                .padding(ui(6))
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:ui(6)))
                 .visualEffect { content, bounds in
                     let width = bounds.size.width
                     // Pick a side by pointer position. Changing values must
@@ -456,7 +455,7 @@ extension Plot {
             Canvas { ctx,size in drawOverlay(ctx,size:size,cursor:cursor,scale:scale,points:points,ceiling:ceiling,marker:marker) }
             if style == .heatmap && (tiles.isEmpty || unavailable) {
                 Text(unavailable ? "Per-CPU readings unavailable" : "Measuring individual CPUs…")
-                    .foregroundStyle(Ink.muted).padding(5).background(Ink.panel,in:Capsule())
+                    .foregroundStyle(Ink.muted).padding(ui(5)).background(Ink.panel,in:Capsule())
             }
         }.clipped().contentShape(Rectangle())
         .onContinuousHover { phase in

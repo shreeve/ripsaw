@@ -16,22 +16,22 @@ struct JobDetails: View {
     var body: some View {
         if group.other == true {
             Text("Labels past the busiest 16 share this row as one sum, so it has no per-job detail.")
-                .foregroundStyle(Ink.muted).font(.system(size:12))
+                .foregroundStyle(Ink.muted).font(.system(size:ui(12)))
         } else if group.jobs > 1 {
             let jobs = group.members.isEmpty ? (m.session.detail?.members(of:group) ?? []) : group.members
-            VStack(alignment:.leading,spacing:10) {
+            VStack(alignment:.leading,spacing:ui(10)) {
                 HoldLines(words:holdWords(group,nil,running:jobs.filter { $0.live > 0 }.compactMap { $0.progress?.job_id }))
                 if jobs.isEmpty {
                     if !m.session.supportsDetail { Text(oldPool).foregroundStyle(Ink.muted) }
                 } else {
                     let stamp = m.session.current?.stamp ?? 0
-                    VStack(alignment:.leading,spacing:6) {
+                    VStack(alignment:.leading,spacing:ui(6)) {
                         ForEach(jobs) { job in
-                            VStack(alignment:.leading,spacing:2) {
+                            VStack(alignment:.leading,spacing:ui(2)) {
                                 Text(jobLine(job,now:stamp,cpus:job.progress?.job_id.flatMap { m.session.detail?.cpus(job:$0) },
                                              hold:job.holdLine(labelLive:group.live)))
                                 if let c = command(job) {
-                                    Text(c).font(.system(size:11,design:.monospaced)).foregroundStyle(Ink.muted)
+                                    Text(c).font(.system(size:ui(11),design:.monospaced)).foregroundStyle(Ink.muted)
                                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(c)
                                 }
                             }
@@ -46,7 +46,7 @@ struct JobDetails: View {
                     Text("Job " + String(shown.progress?.job_id ?? 0)).fontWeight(.semibold)
                     JobDetails(m:m,group:shown,label:group,nested:true)
                 }
-            }.font(.system(size:12)).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+            }.font(.system(size:ui(12))).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
         } else {
             let running = label.map { l in (l.members.isEmpty ? (m.session.detail?.members(of:l) ?? []) : l.members)
                 .filter { $0.live > 0 }.compactMap { $0.progress?.job_id } } ?? (group.live > 0 ? [group.progress?.job_id].compactMap { $0 } : [])
@@ -97,11 +97,11 @@ private struct Single: View {
         let id = job?.id ?? group.progress?.job_id
         let d = JobDetail(group:group,job:job,tasks:job.flatMap { m.session.detail?.byJob[$0.id] } ?? [],
                           sent:id.flatMap { m.session.commands[$0] })
-        VStack(alignment:.leading,spacing:10) {
+        VStack(alignment:.leading,spacing:ui(10)) {
             HoldLines(words:holds)
             if !showCommand {
             } else if let command = d.command {
-                Text(command).font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.middle)
+                Text(command).font(.system(size:ui(12),design:.monospaced)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(command)
             } else if d.id != nil && !m.session.supportsDetail && job?.command == nil {
                 // An older pool never sends it: say so once, not as if it were on its way.
@@ -113,7 +113,7 @@ private struct Single: View {
                     GridRow {
                         Text("Running task").gridColumnAlignment(.leading)
                         Text("Try"); Text("Running for"); Text("CPUs")
-                    }.font(.system(size:11,weight:.semibold)).foregroundStyle(Ink.muted)
+                    }.font(.system(size:ui(11),weight:.semibold)).foregroundStyle(Ink.muted)
                     ForEach(d.running) { r in
                         GridRow {
                             Text(r.task.formatted())
@@ -126,7 +126,7 @@ private struct Single: View {
                 if d.moreRunning > 0 { Text("+\(d.moreRunning.formatted()) more running").foregroundStyle(Ink.muted) }
             }
             if !d.failures.isEmpty {
-                VStack(alignment:.leading,spacing:3) {
+                VStack(alignment:.leading,spacing:ui(3)) {
                     Text("Failed").fontWeight(.semibold).foregroundStyle(Ink.bad)
                     ForEach(d.failures,id:\.self) { Text($0) }
                     if d.moreFailures > 0 { Text("+\(d.moreFailures.formatted()) more").foregroundStyle(Ink.muted) }
@@ -141,7 +141,7 @@ private struct Single: View {
                         Button("Keep running",role:.cancel) {}
                     } message: { Text("Running tasks stop now. Waiting tasks never start.") }
             }
-        }.font(.system(size:12)).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+        }.font(.system(size:ui(12))).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
     }
 }
 

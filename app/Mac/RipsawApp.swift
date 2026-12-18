@@ -23,7 +23,7 @@ struct RipsawApp: App {
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in model.wake() }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width:1240,height:792)
+        .defaultSize(width:ui(1240),height:ui(792))
         .commands {
             @Bindable var model = self.model
             CommandGroup(after:.appInfo) {
@@ -55,6 +55,7 @@ struct RipsawApp: App {
                     Divider()
                     Button("Larger") { model.viewSize = min(2,model.viewSize+1) }.keyboardShortcut("=")
                     Button("Smaller") { model.viewSize = max(0,model.viewSize-1) }.keyboardShortcut("-")
+                    Button("Medium") { model.viewSize = 1 }.keyboardShortcut("0")
                 }
                 Button("Next Theme") { model.theme = model.theme.next }
                     .keyboardShortcut("t")
@@ -151,7 +152,7 @@ struct Mark: View {
 struct Dot: View {
     let color: Color
     init(_ c: Color) { color = c }
-    var body: some View { Circle().fill(color).frame(width:8,height:8) }
+    var body: some View { Circle().fill(color).frame(width:ui(8),height:ui(8)) }
 }
 struct Pair: View {
     var key: String
@@ -161,20 +162,23 @@ struct Pair: View {
         HStack(alignment:.firstTextBaseline) {
             Text(key).foregroundStyle(Ink.muted); Spacer()
             Text(value).fontWeight(.semibold).multilineTextAlignment(.trailing).textSelection(.enabled)
-        }.font(.system(size:13))
+        }.font(.system(size:ui(13)))
     }
 }
 struct Pill: ButtonStyle {
     var primary = false
     var destructive = false
+    /// Apple's own blue in every theme, for the window's main action.
+    var system = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size:13, weight:.semibold))
-            .padding(.horizontal,16).frame(height:35)
+        configuration.label.font(.system(size:ui(13), weight:.semibold))
+            .padding(.horizontal,ui(16)).frame(height:ui(35))
             .foregroundStyle(primary ? Color.white : (destructive ? Ink.bad : Ink.main))
             .background {
                 if primary {
-                    Capsule().fill(LinearGradient(colors:[themed("RSButtonStart"),themed("RSButtonEnd")],startPoint:.top,endPoint:.bottom))
+                    let colors = system ? [Color(red:0.149,green:0.557,blue:1),Color(red:0,green:0.478,blue:1)] : [themed("RSButtonStart"),themed("RSButtonEnd")]
+                    Capsule().fill(LinearGradient(colors:colors,startPoint:.top,endPoint:.bottom))
                 } else { Capsule().fill(themed("RSGlass")).overlay(Capsule().strokeBorder(themed("RSEdge").opacity(0.7))) }
             }
             .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.5)
@@ -186,7 +190,7 @@ struct Tool: View {
     var action: () -> Void
     init(_ icon: String,_ title: String,action:@escaping () -> Void) { self.icon = icon; self.title = title; self.action = action }
     var body: some View {
-        Button(action:action) { Image(systemName:icon).font(.system(size:15)).frame(width:35,height:35)
+        Button(action:action) { Image(systemName:icon).font(.system(size:ui(15))).frame(width:ui(35),height:ui(35))
             .background(themed("RSGlass"),in:Circle()).overlay(Circle().strokeBorder(themed("RSEdge").opacity(0.7))).shadow(color:.black.opacity(0.07),radius:1,y:1) }
             .help(title).accessibilityLabel(title)
     }
@@ -198,15 +202,15 @@ struct Dashboard: View {
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         GeometryReader { geo in
-            let narrow = geo.size.width < 1070
-            VStack(spacing:0) {
+            let narrow = geo.size.width < ui(1070)
+            VStack(spacing:ui(0)) {
                 header(narrow)
                 if let r = m.current {
-                    HStack(spacing:0) {
+                    HStack(spacing:ui(0)) {
                         Overview(m:m,r:r)
                         if !narrow {
-                            Ink.line.frame(width:1)
-                            Machine(m:m,r:r).frame(width:341)
+                            Ink.line.frame(width:ui(1))
+                            Machine(m:m,r:r).frame(width:ui(341))
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else {
@@ -221,15 +225,15 @@ struct Dashboard: View {
                         Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill(primary:true))
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
-                footer(narrow).overlay(alignment:.top) { Ink.line.frame(height:1) }
+                footer(narrow).overlay(alignment:.top) { Ink.line.frame(height:ui(1)) }
             }
-            .foregroundStyle(Ink.main).font(.system(size:13)).monospacedDigit().buttonStyle(.plain)
+            .foregroundStyle(Ink.main).font(.system(size:ui(13))).monospacedDigit().buttonStyle(.plain)
             .background(Ink.paper)
             .onChange(of:geo.size.width, initial:true) { m.windowWidth = geo.size.width }
             .transaction { $0.animation = nil }
         }
         .ignoresSafeArea(.container,edges:.top)
-        .frame(minWidth:820,minHeight:600)
+        .frame(minWidth:ui(820),minHeight:ui(600))
         .modifier(KeyboardFocusRings())
         .sheet(item:$m.sheet) { sheet in
             SheetContent(m:m,sheet:sheet).modifier(KeyboardFocusRings())
@@ -240,32 +244,34 @@ struct Dashboard: View {
     }
 
     func header(_ narrow: Bool) -> some View {
-        ZStack {
-            HStack(spacing:narrow ? 7 : 11) {
-                Image(nsImage:NSApp.applicationIconImage).resizable().interpolation(.high).frame(width:39,height:39).frame(width:32)
-                if !narrow { Text("Ripsaw").font(.system(size:18,weight:.bold)) }
-                Spacer()
+        // One row, so the host picker can never slide under the buttons beside
+        // it. Equal spacers keep it centered between the two side groups.
+        HStack(spacing:narrow ? ui(7) : ui(11)) {
+                Image(nsImage:NSApp.applicationIconImage).resizable().interpolation(.high).frame(width:ui(39),height:ui(39)).frame(width:ui(32))
+                if !narrow { Text("Ripsaw").font(.system(size:ui(18),weight:.bold)) }
+                Spacer(minLength:12)
+                HStack(spacing:ui(8)) {
+                    HostsOverviewButton(m:m,narrow:narrow)
+                    hostPicker(narrow)
+                }
+                Spacer(minLength:12)
                 ThemeMenu(m:m,narrow:narrow)
                 Tool(scheme == .dark ? "sun.max" : "moon","Toggle appearance") {
                     let dark = NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
                     m.appearance = dark ? "Light" : "Dark"
                 }
                 Tool("slider.horizontal.3","Host settings") { m.sheet = .pool }
-                Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:82) }
-                    .buttonStyle(Pill(primary:true)).disabled(!m.canSubmit)
-            }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? 10 : 22)
-            HStack(spacing:8) {
-                hostPicker(narrow)
-                HostsOverviewButton(m:m,narrow:narrow)
-            }
-        }.frame(height:68).background {
+                Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:ui(82)) }
+                    .buttonStyle(Pill(primary:true,system:true)).disabled(!m.canSubmit)
+        }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? ui(10) : ui(22))
+        .frame(height:ui(68)).background {
             if #available(macOS 15, *) { Rectangle().fill(Ink.bar).gesture(WindowDragGesture()) }
             else { Ink.bar }
-        }.overlay(alignment:.bottom) { Ink.line.frame(height:1) }
+        }.overlay(alignment:.bottom) { Ink.line.frame(height:ui(1)) }
     }
 
     private func hostPicker(_ narrow: Bool) -> some View {
-            HStack(spacing:0) {
+            HStack(spacing:ui(0)) {
                 let slots = narrow ? 3 : 4
                 let first = Array(m.targets.prefix(slots))
                 let visible = first.contains(where:{ $0.alias == m.endpoint.alias }) ? first :
@@ -275,7 +281,7 @@ struct Dashboard: View {
                 }
                 TargetPicker(m:m)
             }
-            .padding(3)
+            .padding(ui(3))
             .background {
                 Capsule().fill(scheme == .dark ? Color.white.opacity(0.075) : Color(red:0.876,green:0.9,blue:0.93))
                     .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : themed("RSEdge").opacity(0.9)) }
@@ -301,13 +307,13 @@ struct Dashboard: View {
     private func targetLabel(_ item: SystemTarget, selected: Bool, narrow: Bool) -> some View {
         let icon = item.paused ? "pause.circle" : (item.local ? "desktopcomputer" : "server.rack")
         let fill: Color = scheme == .dark ? Color(red:0.28,green:0.33,blue:0.39) : .white
-        return HStack(spacing:8) {
-            Image(systemName:icon).font(.system(size:14,weight:.medium))
+        return HStack(spacing:ui(8)) {
+            Image(systemName:icon).font(.system(size:ui(14),weight:.medium))
                 .foregroundStyle(selected ? Ink.link : Ink.muted)
-            Text(item.name).lineLimit(1).font(.system(size:13,weight:.semibold))
+            Text(item.name).lineLimit(1).font(.system(size:ui(13),weight:.semibold))
                 .foregroundStyle(selected ? Ink.main : Ink.muted)
         }
-        .frame(width:narrow ? 76 : 100,height:32)
+        .frame(width:narrow ? ui(76) : ui(100),height:ui(32))
         .background {
             if selected {
                 Capsule().fill(fill)
@@ -319,7 +325,7 @@ struct Dashboard: View {
     }
 
     func footer(_ narrow: Bool) -> some View {
-        HStack(spacing:12) {
+        HStack(spacing:ui(12)) {
             let locked = m.session.solo?.exclusive == true
             if locked, let solo = m.session.solo {
                 Image(systemName:"lock")
@@ -331,7 +337,7 @@ struct Dashboard: View {
                     let quiet = m.current.map { max(0,Int(t.date.timeIntervalSince($0.date).rounded())) }
                     let line = connectionText(stale:m.session.stale,quiet:quiet,release:pool?.release,
                                               started:pool?.started_ms,now:m.current?.stamp)
-                    HStack(spacing:7) {
+                    HStack(spacing:ui(7)) {
                         Dot(m.session.stale ? Ink.warn : Ink.good)
                         if m.connecting == nil { Text(line).foregroundStyle(m.session.stale ? Ink.warn : Ink.muted) }
                     }
@@ -341,7 +347,7 @@ struct Dashboard: View {
             }
             if let name = m.connecting { Text("Connecting to " + name + "…") }
             else if locked, let p = m.current?.pool {
-                Divider().frame(height:16)
+                Divider().frame(height:ui(16))
                 Text("\(p.live.formatted()) running · \(p.queued.formatted()) waiting")
             }
             Spacer()
@@ -351,7 +357,7 @@ struct Dashboard: View {
             if locked && !narrow { Button("Exclusive access") { m.sheet = .inspector } }
             Button("Help") { m.sheet = .help }
             Button { m.sheet = .settings } label: { Label("Settings",systemImage:"gearshape") }
-        }.lineLimit(1).font(.system(size:12)).foregroundStyle(Ink.muted).padding(.horizontal,22).frame(height:42).background(Ink.bar)
+        }.lineLimit(1).font(.system(size:ui(12))).foregroundStyle(Ink.muted).padding(.horizontal,ui(22)).frame(height:ui(42)).background(Ink.bar)
     }
 }
 
@@ -397,6 +403,13 @@ enum Theme: String, CaseIterable, Identifiable {
 
 /// A role color ("RSPaper", "RSL3", …) from the current theme, resolved for
 /// the light or dark appearance it is drawn in. Unknown roles use the asset catalog.
+/// One scale for the main window's text and spacing (View > View Size).
+enum UI {
+    static let scales: [CGFloat] = [0.87,1,1.15]
+    nonisolated(unsafe) static var scale: CGFloat = 1  // set on the main actor only
+}
+func ui(_ value: CGFloat) -> CGFloat { value * UI.scale }
+
 func themed(_ role: String) -> Color {
     Color(nsColor:NSColor(name:NSColor.Name(Theme.current.rawValue + "." + role)) { look in
         let dark = look.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
@@ -417,13 +430,13 @@ struct ThemeMenu: View {
                 ForEach(Theme.allCases) { Text($0.title).tag($0) }
             }.pickerStyle(.inline).labelsHidden()
         } label: {
-            HStack(spacing:6) {
+            HStack(spacing:ui(6)) {
                 Image(systemName:"paintpalette")
                 if !narrow { Text(m.theme.title) }
-            }.font(.system(size:13,weight:.medium))
+            }.font(.system(size:ui(13),weight:.medium))
         }
         .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-        .padding(.horizontal,12).frame(height:35)
+        .padding(.horizontal,ui(12)).frame(height:ui(35))
         .background(themed("RSGlass"),in:Capsule())
         .overlay(Capsule().strokeBorder(themed("RSEdge").opacity(0.7)))
         .shadow(color:.black.opacity(0.07),radius:1,y:1)

@@ -10,14 +10,14 @@ struct TargetPicker: View {
     var body: some View {
         Button { open.toggle() } label: {
             Image(systemName:"chevron.down")
-                .font(.system(size:11,weight:.semibold)).foregroundStyle(Ink.muted)
-                .frame(width:32,height:32).contentShape(Circle())
+                .font(.system(size:ui(11),weight:.semibold)).foregroundStyle(Ink.muted)
+                .frame(width:ui(32),height:ui(32)).contentShape(Circle())
         }
         .help("Manage targets")
         .accessibilityLabel("Manage targets")
         .disabled(m.busy)
         .popover(isPresented:$open,arrowEdge:.bottom) {
-            VStack(alignment:.leading,spacing:9) {
+            VStack(alignment:.leading,spacing:ui(9)) {
                 HStack {
                     Text("Targets").font(.headline)
                     Spacer()
@@ -30,15 +30,15 @@ struct TargetPicker: View {
                 Text("Collect while Ripsaw is running, even when viewing another host.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 ScrollView {
-                    VStack(spacing:3) {
+                    VStack(spacing:ui(3)) {
                         ForEach(Array(m.targets.enumerated()),id:\.element.id) { i,t in
-                            HStack(spacing:5) {
+                            HStack(spacing:ui(5)) {
                                 Button {
                                     open = false
                                     m.switchTo(t)
                                 } label: {
                                     HStack {
-                                        Image(systemName:t.local ? "desktopcomputer" : "server.rack").frame(width:18)
+                                        Image(systemName:t.local ? "desktopcomputer" : "server.rack").frame(width:ui(18))
                                         Text(t.name).lineLimit(1)
                                         if t.alias == m.endpoint.alias { Image(systemName:"checkmark").foregroundStyle(Ink.link) }
                                         Spacer()
@@ -51,11 +51,11 @@ struct TargetPicker: View {
                                     .help((t.paused ? "Resume" : "Pause") + " telemetry for " + t.name)
                                 if !t.local {
                                     Button { m.editTargets(remove:t) } label: {
-                                        Image(systemName:"minus").frame(width:20,height:20)
+                                        Image(systemName:"minus").frame(width:ui(20),height:ui(20))
                                     }.buttonStyle(.borderless).help("Remove \(t.name)").accessibilityLabel("Remove \(t.name)")
-                                } else { Color.clear.frame(width:20,height:20) }
-                            }.padding(.horizontal,7).frame(height:31)
-                                .background(t.alias == m.endpoint.alias ? Ink.selected : .clear,in:RoundedRectangle(cornerRadius:7))
+                                } else { Color.clear.frame(width:ui(20),height:ui(20)) }
+                            }.padding(.horizontal,ui(7)).frame(height:ui(31))
+                                .background(t.alias == m.endpoint.alias ? Ink.selected : .clear,in:RoundedRectangle(cornerRadius:ui(7)))
                         }
                     }
                 }.frame(height:min(300,CGFloat(m.targets.count)*34))
@@ -68,7 +68,7 @@ struct TargetPicker: View {
                 }
                 Divider()
                 Button("Connection Settings…") { open = false; m.sheet = .settings }.buttonStyle(.link)
-            }.padding(15).frame(width:325).foregroundStyle(.primary).presentationBackground(.regularMaterial).buttonStyle(.automatic).modifier(KeyboardFocusRings())
+            }.padding(ui(15)).frame(width:ui(325)).foregroundStyle(.primary).presentationBackground(.regularMaterial).buttonStyle(.automatic).modifier(KeyboardFocusRings())
         }
     }
     func add() {

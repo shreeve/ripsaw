@@ -10,7 +10,8 @@ extension Monitor {
             guard let window = NSApp.windows.first(where:{ $0.canBecomeMain }) else { return }
             let scene = UserDefaults.standard.integer(forKey:"scene")
             window.setFrameAutosaveName("")
-            window.setFrame(NSRect(x:0,y:0,width:scene == 23 ? 890 : 1240,height:792),display:true)
+            let width = UserDefaults.standard.double(forKey:"previewWidth")
+            window.setFrame(NSRect(x:0,y:0,width:width > 0 ? width : scene == 23 ? 890 : 1240,height:792),display:true)
             window.center()
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()

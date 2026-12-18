@@ -591,8 +591,9 @@ extension TelemetryTests {
                 speed = delta
             }
         }
-        XCTAssertEqual(ChartTimeScale().x(age:300),0.22,accuracy:0.002)
-        XCTAssertEqual(ChartTimeScale().x(age:60),0.536,accuracy:0.0001)
+        // The default gives the latest minute half the chart and 5 minutes about 81%.
+        XCTAssertEqual(ChartTimeScale().x(age:300),0.185,accuracy:0.002)
+        XCTAssertEqual(ChartTimeScale().x(age:60),0.5,accuracy:0.0001)
     }
 
     func testExpandedMinuteKeepsHistoryAndContinuousMotion() {
@@ -1281,6 +1282,15 @@ extension TelemetryTests {
 }
 
 extension TelemetryTests {
+    func testTimeScaleSnapsToFivePercentSteps() {
+        XCTAssertEqual(ChartTimeScale.snapped(51.1),50)
+        XCTAssertEqual(ChartTimeScale.snapped(47.6),50)
+        XCTAssertEqual(ChartTimeScale.snapped(46.4),45)
+        XCTAssertEqual(ChartTimeScale.snapped(3),ChartTimeScale.range.lowerBound)
+        XCTAssertEqual(ChartTimeScale.snapped(99),ChartTimeScale.range.upperBound)
+        XCTAssertEqual(ChartTimeScale.snapped(ChartTimeScale.defaultPercent),ChartTimeScale.defaultPercent)
+    }
+
     func testConnectionLineNamesReleaseAndUptime() {
         let now = 1_000_000_000
         XCTAssertEqual(connectionText(stale:false,quiet:0,release:"v0.2.12",started:now - (3*86_400 + 4*3600 + 59)*1000,now:now),

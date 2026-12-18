@@ -50,7 +50,9 @@ final class Monitor {
         #endif
     }
     var output = ""
-    var viewSize: Int { didSet { UserDefaults.standard.set(viewSize, forKey:"size") } }
+    /// Small, Medium (the default) and Large: 0, 1, 2. Scales the main window's
+    /// text, spacing and panels; the charts redraw at whatever size they get.
+    var viewSize: Int { didSet { UserDefaults.standard.set(viewSize, forKey:"uiSize"); UI.scale = UI.scales[viewSize] } }
     var appearance: String { didSet { UserDefaults.standard.set(appearance, forKey:"appearance"); applyAppearance() } }
     var network: Bool { didSet { UserDefaults.standard.set(network, forKey:"network") } }
     var theme: Theme { didSet { UserDefaults.standard.set(theme.rawValue, forKey:"theme"); Theme.current = theme } }
@@ -58,15 +60,20 @@ final class Monitor {
     var current: Reading? { session.current }
     var active: Bool { pending == nil && session.connected && !endpoint.remote && !busy }
     var canSubmit: Bool { active || (pending == nil && !endpoint.remote && !busy && session.message == "No running pool") }
-    var row: CGFloat { [30,38,46][viewSize] }
-    var jobRow: CGFloat { [24,30,37][viewSize] }
-    var font: CGFloat { [11,12,13][viewSize] }
+    var row: CGFloat { ui(46) }
+    var jobRow: CGFloat { ui(37) }
+    var font: CGFloat { ui(13) }
     init(configURL:URL? = nil) {
         config = TargetFile(url:configURL)
         let d = UserDefaults.standard
         displayed = Feed(Endpoint(executable:d.string(forKey:"cli") ?? Endpoint.defaultCLI,
                             home:d.string(forKey:"poolHome") ?? "",alias:""))
-        viewSize = max(0,min(2,d.object(forKey:"size") as? Int ?? 2))
+        // The old "size" key only changed job rows, and its Large was today's
+        // Medium. Keep Small for anyone who chose it.
+        let size = max(0,min(2,d.object(forKey:"uiSize") != nil ? d.integer(forKey:"uiSize") :
+            d.object(forKey:"size") != nil && d.integer(forKey:"size") == 0 ? 0 : 1))
+        viewSize = size
+        UI.scale = UI.scales[size]
         appearance = d.string(forKey:"appearance") ?? "System"
         network = d.object(forKey:"network") as? Bool ?? true
         theme = Theme.current
