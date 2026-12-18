@@ -21,4 +21,11 @@ func TestSessionStat(t *testing.T) {
 			t.Fatalf("accepted %q", invalid)
 		}
 	}
+	// Resident pages follow the virtual size.
+	if bytes, ok := rss(raw + " 25"); !ok || bytes != 25*pageSize {
+		t.Fatal(bytes, ok)
+	}
+	if _, ok := rss(raw); ok {
+		t.Fatal("read a missing resident size")
+	}
 }

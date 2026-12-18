@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -31,6 +32,7 @@ type jobView struct {
 	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
 	MaxLabel    int    `json:"max_label,omitempty"`
 	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
+	MemoryNeed  uint64 `json:"memory_need_bytes,omitempty"` // declared, raised by the largest use seen
 	OutputDir   string `json:"output_dir,omitempty"`
 	Affinity    string `json:"affinity,omitempty"`
 	After       []int  `json:"after,omitempty"` // prerequisites still outstanding
@@ -88,6 +90,7 @@ type taskView struct {
 	Rebases   uint64        `json:"session_rebases,omitempty"`
 	Misses    int           `json:"missed_samples,omitempty"`
 	Pending   bool          `json:"pending"`
+	Memory    uint64        `json:"memory_bytes,omitempty"`
 	Resources *cgroup.Stats `json:"resources,omitempty"`
 	Demand    *meter.Demand `json:"demand,omitempty"`
 	group     *cgroup.Attempt
@@ -126,8 +129,12 @@ type snapshot struct {
 	Memory      pressure.Reading  `json:"memory"`
 	Disk        *diskView         `json:"disk,omitempty"`
 	MemoryAge   int64             `json:"memory_state_ms"`
-	Warning     string            `json:"warning,omitempty"`
-	Lingering   int               `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
+	// Memory new work can use, and what running tasks with a declared
+	// need may still grow into.
+	MemoryFree     *uint64 `json:"memory_free_bytes,omitempty"`
+	MemoryReserved uint64  `json:"memory_reserved_bytes,omitempty"`
+	Warning        string  `json:"warning,omitempty"`
+	Lingering      int     `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
 
 	Jobs  []jobView  `json:"jobs"`
 	Tasks []taskView `json:"tasks"`
@@ -161,7 +168,8 @@ func (s *server) cpuView() cpuView {
 
 func view(j *pool.Job) jobView {
 	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
-		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked()}
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked(),
+		MemoryNeed: j.Need()}
 }
 
 func durationText(d time.Duration) string {
@@ -212,6 +220,9 @@ func (s *server) status() *snapshot {
 	if !s.memorySince.IsZero() {
 		v.MemoryAge = now.Sub(s.memorySince).Milliseconds()
 	}
+	if free, ok := p.FreeMemory(); ok {
+		v.MemoryFree, v.MemoryReserved = &free, p.ReservedMemory()
+	}
 	book, turns := s.storyBook(now), s.turns()
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
@@ -242,7 +253,7 @@ func (s *server) status() *snapshot {
 		v.Tasks = append(v.Tasks, taskView{
 			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
 			StartedMS: t.Started.UnixMilli(), Seconds: now.Sub(t.Started).Seconds(), CPU: t.Rate,
-			Rebases: r.session.Rebases, Misses: t.Misses, Pending: t.Pending, group: r.group, Demand: r.demand,
+			Rebases: r.session.Rebases, Misses: t.Misses, Pending: t.Pending, Memory: t.Memory, group: r.group, Demand: r.demand,
 			probe: r.probe, members: r.members,
 		})
 	}
@@ -330,6 +341,9 @@ func (v *snapshot) write(w io.Writer) {
 	}
 	if v.HostIdle != nil && *v.HostIdle < v.Balance {
 		fmt.Fprintf(w, "Available %s, limited by host idle CPUs (programs outside Ripsaw)\n", balanceText(v.Available))
+	}
+	if v.MemoryFree != nil && slices.ContainsFunc(v.Jobs, func(j jobView) bool { return j.MemoryNeed > 0 }) {
+		fmt.Fprintf(w, "Memory  %s free   •   %s set aside for running tasks to grow into\n", bytesText(*v.MemoryFree), bytesText(v.MemoryReserved))
 	}
 	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
 		fmt.Fprintf(w, "Memory %s for %ss", v.Memory.State, decimal(float64(v.MemoryAge)/1000))

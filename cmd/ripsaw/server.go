@@ -925,6 +925,7 @@ func (s *server) sample() {
 	}
 	s.pool.Sample(now, totals)
 	s.enforceMemory(reading, now)
+	s.measureMemory(reading)
 	for t, r := range s.procs {
 		r.members = reading.Members[r.pid]
 		if t.Misses > 0 {

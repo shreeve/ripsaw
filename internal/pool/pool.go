@@ -22,6 +22,9 @@ type Spec struct {
 	Weight   int
 	Solo     bool  // only this job may start once existing tasks have drained
 	After    []int `json:",omitempty"` // job IDs that must exit before any task starts
+	// MemoryNeed is the most memory one task is expected to use, in bytes.
+	// A task starts only when that much is free; see memory.go.
+	MemoryNeed uint64 `json:",omitempty"`
 
 	// Set by the server, never by a client. Reserve gives a partitioned
 	// solo its own CPUs. Pinned is a job's own placement (run --on).
@@ -45,6 +48,7 @@ type Job struct {
 	pending, wide         int
 	after                 []*Job // prerequisites outstanding at submission
 	removed               bool   // every attempt has exited
+	memoryPeak            uint64 // largest memory use of any of its tasks
 }
 
 type project struct {
@@ -61,6 +65,7 @@ type Task struct {
 	Job             *Job
 	Started         time.Time
 	CPU             time.Duration // cumulative CPU time of the family
+	Memory          uint64        // latest memory use of the family, in bytes
 	Rate            float64       // most recent CPU seconds per wall second
 	Pending         bool
 	Misses          int
@@ -104,6 +109,9 @@ type Pool struct {
 	lastSample      time.Time
 	idle            [2]float64 // previous and latest host idle CPUs
 	idleKnown       bool
+	free            uint64 // memory new work can use, from the latest reading
+	freeKnown       bool
+	firstHeld       *Job // the first job held for memory, from the latest reading
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
@@ -528,6 +536,9 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 			}
 		}
 	}
+	if why := p.memoryBlock(j); why != "" {
+		return why
+	}
 	extra := len(p.Live) - p.regular
 	if extra < 0 {
 		return ""
@@ -624,6 +635,9 @@ func (p *Pool) Next(now time.Time) *Task {
 	x.Away = p.Reserved() != nil && j != p.solo
 	p.Live[x] = struct{}{}
 	delete(p.turn, j)
+	if j == p.firstHeld {
+		p.firstHeld = nil // its task now reserves its need
+	}
 	if group := p.paced[j.Label]; group != nil {
 		group.next = now.Add(DiskTrial)
 	}

@@ -17,12 +17,14 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
-             [-r retries] [-t duration] [--weight n] [--memory-max size] [--on cpus]
+             [-r retries] [-t duration] [--weight n] [--memory-max size] [--memory-need size] [--on cpus]
              [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
@@ -147,6 +149,11 @@ func cli(args []string) int {
 		f.IntVar(&s.MaxLabel, "max-label", 0, "limit live tasks across submissions with the same label")
 		f.Func("memory-max", "hard memory limit per attempt, e.g. 512M or 8G (delegated Linux cgroup; checked every sample on macOS)", func(value string) (err error) {
 			r.MemoryMax, err = memorySize(value)
+			return err
+		})
+		f.Func("memory-need", "most memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check)", func(value string) error {
+			n, err := memorySize(value)
+			s.MemoryNeed = uint64(n)
 			return err
 		})
 		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
@@ -302,6 +309,12 @@ func validate(r request) error {
 		if id <= 0 {
 			return errors.New("--after needs a positive job ID")
 		}
+	}
+	if j.MemoryNeed > pool.MaxMemoryNeed {
+		return errors.New("--memory-need is at most 1024T")
+	}
+	if r.MemoryMax > 0 && j.MemoryNeed > uint64(r.MemoryMax) {
+		return errors.New("--memory-need cannot exceed --memory-max")
 	}
 	if r.Reserve != "" && !j.Solo {
 		return errors.New("only --solo reserves CPUs")

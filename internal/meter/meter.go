@@ -15,11 +15,11 @@ type Reading struct {
 	live     map[int]map[int]activity
 	IO       map[int]storage.Task
 	Members  map[int][]int     // session membership for optional Linux diagnostics
-	Memory   map[int]Footprint // macOS: physical footprint of each task session
+	Memory   map[int]Footprint // each task session's memory: physical footprint on macOS, resident set on Linux
 }
 
-// Footprint is a task session's physical memory on macOS, and the processes
-// that hold it, so a watchdog can stop every one of them.
+// Footprint is a task session's memory and the processes that hold it, so
+// the macOS watchdog can stop every one of them.
 type Footprint struct {
 	Bytes uint64
 	PIDs  []int

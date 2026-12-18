@@ -57,6 +57,19 @@ static int pressure(void) {
  return level;
 }
 
+// Memory that new work can use without paging anything out: free pages,
+// and pages the kernel drops without writing them anywhere.
+static int available(uint64_t *bytes) {
+ vm_statistics64_data_t vm;
+ mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+ mach_port_t port = mach_host_self();
+ kern_return_t result = host_statistics64(port, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+ mach_port_deallocate(mach_task_self(), port);
+ if (result != KERN_SUCCESS) return 0;
+ *bytes = ((uint64_t)vm.free_count + vm.speculative_count + vm.purgeable_count + vm.external_page_count) * vm_kernel_page_size;
+ return 1;
+}
+
 typedef struct {
  uint64_t children, self, runnable, start, rd, wr, phys;
 } cpu_sample;
@@ -211,6 +224,15 @@ func read(roots []int, withIO bool) (Reading, error) {
 		r.add(sid, int(pid))
 	}
 	return r, nil
+}
+
+// AvailableMemory is free memory plus clean file cache and purgeable pages.
+func AvailableMemory() (uint64, bool) {
+	var n C.uint64_t
+	if C.available(&n) == 0 {
+		return 0, false
+	}
+	return uint64(n), true
 }
 
 // PhysicalMemory is the Mac's RAM in bytes, or 0 when unreadable.

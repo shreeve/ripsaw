@@ -204,3 +204,38 @@ func counter(data, key string) (uint64, bool) {
 	}
 	return 0, false
 }
+
+// Memory is an attempt's memory use, less file cache the kernel can reclaim.
+func (a *Attempt) Memory() (uint64, bool) { return memoryUse(a.dir) }
+
+// Headroom is how much more memory the pool's own cgroup may use before it
+// reaches its memory.max, or false when it has no limit.
+func (m *Manager) Headroom() (uint64, bool) {
+	if !m.Enabled() {
+		return 0, false
+	}
+	dir := filepath.Dir(m.dir)
+	raw, err := read(dir, "memory.max")
+	if err != nil {
+		return 0, false
+	}
+	limit, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64) // "max" has no limit
+	if err != nil {
+		return 0, false
+	}
+	use, ok := memoryUse(dir)
+	if !ok {
+		return 0, false
+	}
+	return limit - min(use, limit), true
+}
+
+func memoryUse(dir string) (uint64, bool) {
+	current := readUint(dir, "memory.current")
+	stat, err := read(dir, "memory.stat")
+	if current == nil || err != nil {
+		return 0, false
+	}
+	file, _ := counter(stat, "file")
+	return *current - min(file, *current), true
+}

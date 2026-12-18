@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 func TestCrossSubmissionLimit(t *testing.T) {
@@ -36,6 +38,33 @@ func TestCrossSubmissionLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.Balance == budget })
+}
+
+// A need bigger than the machine lets an empty pool start one task and
+// holds the next until it exits.
+func TestMemoryNeed(t *testing.T) {
+	startPool(t, 4)
+	check(t, 2, "run", "--memory-need", "2G", "--memory-max", "1G", "--", "true")
+	check(t, 2, "run", "--memory-need", "1025T", "--", "true")
+	job := command("run", "-l", "app:big", "-n", "2", "--memory-need", "4T", "--", "sh", "-c",
+		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	if err := job.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.MemoryNeed &&
+			v.Jobs[0].MemoryNeed == 4<<40 && v.MemoryFree != nil && v.MemoryReserved > 0
+	})
+	if out := check(t, 0, "status"); !strings.Contains(out, "set aside for running tasks") {
+		t.Fatal(out)
+	}
+	check(t, 0, "run", "-l", "app:plain", "--", "true")
+	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Wait(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRefuseUnsupportedLimit(t *testing.T) {

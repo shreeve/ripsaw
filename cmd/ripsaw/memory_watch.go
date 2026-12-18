@@ -33,7 +33,7 @@ func (s *server) memoryLimit(c *client) uint64 {
 // enforceMemory stops each macOS task session over its limit at once, with
 // SIGKILL to every member, because swap can grow by gigabytes a minute.
 func (s *server) enforceMemory(reading meter.Reading, now time.Time) {
-	if reading.Memory == nil {
+	if reading.Memory == nil || !macWatchdog() {
 		return
 	}
 	for t, r := range s.procs {
@@ -71,6 +71,26 @@ func (s *server) stopForMemory(t *pool.Task, r *process, use meter.Footprint, li
 	fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: memory %s passed %s (%s); stopped %d processes\n",
 		t.Job.ID, t.Job.Label, t.Index, t.Try, bytesText(use.Bytes), why, bytesText(limit), len(use.PIDs))
 	s.record("memory", t, codeMemory, fmt.Sprintf(" bytes=%d limit=%d pids=%d", use.Bytes, limit, len(use.PIDs)))
+}
+
+// measureMemory gives the pool each task's memory and the memory new work
+// can use: the host's available memory, or less under a limit on the pool.
+func (s *server) measureMemory(reading meter.Reading) {
+	use := make(map[*pool.Task]uint64, len(s.procs))
+	for t, r := range s.procs {
+		if r.group != nil {
+			if bytes, ok := r.group.Memory(); ok {
+				use[t] = bytes
+			}
+		} else if f, ok := reading.Memory[r.pid]; ok {
+			use[t] = f.Bytes
+		}
+	}
+	free, ok := meter.AvailableMemory()
+	if room, limited := s.groups.Headroom(); limited && (!ok || room < free) {
+		free, ok = room, true
+	}
+	s.pool.SetMemory(free, ok, use)
 }
 
 func bytesText(n uint64) string {

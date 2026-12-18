@@ -65,6 +65,38 @@ func stat(line string) (int, usage, bool) {
 	return sid, usage{start: start, self: cpu[0] + cpu[1], children: cpu[2] + cpu[3]}, true
 }
 
+// rss is a process's resident memory in bytes, from the same stat line.
+func rss(line string) (uint64, bool) {
+	i := strings.LastIndexByte(line, ')')
+	if i < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(line[i+1:])
+	if len(fields) < 22 {
+		return 0, false
+	}
+	pages, err := strconv.ParseUint(fields[21], 10, 64)
+	return pages * pageSize, err == nil
+}
+
+var pageSize = uint64(os.Getpagesize())
+
+// AvailableMemory is MemAvailable: free memory plus what the kernel can
+// reclaim without swapping.
+func AvailableMemory() (uint64, bool) {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
+			kb, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
+			return kb << 10, err == nil
+		}
+	}
+	return 0, false
+}
+
 // A missed PID lookup during a process scan is not proof of an exit.
 func departed(pid int, start uint64) bool {
 	_, err := syscall.Getpgid(pid)
@@ -169,7 +201,7 @@ func supplyFrom(mem, vm []byte, now time.Time) pressure.Supply {
 func ReadForIO(roots []int) (Reading, error) { return Read(roots) }
 
 func Read(roots []int) (Reading, error) {
-	r := Reading{CPU: make(map[int]time.Duration)}
+	r := Reading{CPU: make(map[int]time.Duration), Memory: make(map[int]Footprint)}
 	if len(roots) == 0 {
 		return r, nil
 	}
@@ -201,6 +233,12 @@ func Read(roots []int) (Reading, error) {
 		}
 		r.addCPU(sid, pid, cpu)
 		r.Members[sid] = append(r.Members[sid], pid)
+		if bytes, ok := rss(string(b)); ok {
+			f := r.Memory[sid]
+			f.Bytes += bytes
+			f.PIDs = append(f.PIDs, pid)
+			r.Memory[sid] = f
+		}
 	}
 	for _, pid := range roots {
 		read(strconv.Itoa(pid), pid, true)

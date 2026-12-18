@@ -39,7 +39,9 @@ type request struct {
 	Receipt    bool `json:",omitempty"` // wants its job ID before the result
 }
 
-func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }
+func (r request) limited() bool {
+	return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 || r.Spec.MemoryNeed != 0
+}
 
 type reply struct {
 	Retry    bool     `json:"retry,omitempty"`

@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory.
+
 ## v0.3.3 — 2026-12-17
 
 - New Job explains on hover why it is off for a remote host: jobs start on this Mac, and other hosts are watched read-only.

@@ -108,3 +108,40 @@ func TestGroupCounters(t *testing.T) {
 		}
 	}
 }
+
+// Memory use leaves out reclaimable file cache, and headroom is what the
+// pool's own cgroup may still use under its memory.max.
+func TestMemoryHeadroom(t *testing.T) {
+	pool := t.TempDir()
+	dir := filepath.Join(pool, "ripsaw-manager")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(pool, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{Tree: Tree{filepath.Dir(pool), dir}, projects: make(map[string]*project)}
+	if _, ok := m.Headroom(); ok {
+		t.Fatal("headroom without a limit")
+	}
+	put("memory.max", "max\n")
+	put("memory.current", "9000\n")
+	put("memory.stat", "anon 6000\nfile 2000\n")
+	if _, ok := m.Headroom(); ok {
+		t.Fatal("headroom under memory.max \"max\"")
+	}
+	if use, ok := (&Attempt{dir: pool}).Memory(); !ok || use != 7000 {
+		t.Fatal(use, ok)
+	}
+	put("memory.max", "10000\n")
+	if room, ok := m.Headroom(); !ok || room != 3000 {
+		t.Fatal(room, ok)
+	}
+	put("memory.max", "5000\n")
+	if room, ok := m.Headroom(); !ok || room != 0 {
+		t.Fatal(room, ok)
+	}
+}
