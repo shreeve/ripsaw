@@ -2,6 +2,12 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.3.3 — 2026-12-17
+
+- New Job explains on hover why it is off for a remote host: jobs start on this Mac, and other hosts are watched read-only.
+- Docs and help text brought up to date: the watch stream's newer fields, the Mac app's themes, sizes and shortcuts, macOS memory limits, and the real `--disk` default.
+- The website shows the current app, with new Overview and Vibrant captures.
+
 ## v0.3.2 — 2026-12-17
 
 - Small, Medium and Large sizes scale the whole Mac window, not just job rows. ⌘0 returns to Medium, the default.
