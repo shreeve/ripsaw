@@ -26,11 +26,12 @@ func limitText(n int) string {
 	return fmt.Sprint(n)
 }
 
-// setJob changes a running job's --max, or the --max-label of every
-// outstanding submission with a label. Raising starts more on the next
-// dispatch. Lowering only holds new starts.
+// setJob changes a running job's --max, or sets a standing --max-label for
+// a label, which also replaces the limit of its outstanding submissions.
+// Raising starts more on the next dispatch. Lowering only holds new starts.
 func (s *server) setJob(c *client) {
 	d := c.Changes
+	var notice string
 	switch {
 	case d.JobMax != nil && d.LabelMax == nil && *d.JobMax >= 0:
 		j := s.pool.Outstanding(c.ID)
@@ -41,20 +42,23 @@ func (s *server) setJob(c *client) {
 		j.SetMax(*d.JobMax)
 		s.tell(j, fmt.Sprintf("job %d --max is now %s", j.ID, limitText(j.Max)))
 	case d.LabelMax != nil && d.JobMax == nil && *d.LabelMax >= 0 && c.Spec.Label != "":
-		if !s.pool.SetLabelLimit(c.Spec.Label, *d.LabelMax) {
-			c.finish(reply{Error: fmt.Sprintf("no outstanding job labelled %q", c.Spec.Label), Code: 1})
-			return
-		}
+		label, n := c.Spec.Label, *d.LabelMax
+		found := s.pool.SetLabelLimit(label, n)
+		text := fmt.Sprintf("--max-label for %s is now %s", label, limitText(n))
 		for _, j := range s.pool.Jobs {
-			if j.Label == c.Spec.Label {
-				s.tell(j, fmt.Sprintf("--max-label for %s is now %s", j.Label, limitText(*d.LabelMax)))
+			if j.Label == label {
+				s.tell(j, text)
 			}
+		}
+		// A typo would otherwise leave a silent limit on a label nobody uses.
+		if found == 0 && n > 0 {
+			notice = text + "; no outstanding job has this label, so it applies to later submissions until set to none"
 		}
 	default:
 		c.finish(reply{Error: "invalid job change", Code: 2})
 		return
 	}
-	c.finish(reply{Status: s.status()})
+	c.finish(reply{Notice: notice, Status: s.status()})
 }
 
 // cancelWaiting drops a job's unstarted inputs. Running attempts continue

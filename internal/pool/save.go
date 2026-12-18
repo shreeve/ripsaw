@@ -3,6 +3,7 @@ package pool
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cpuset"
@@ -17,7 +18,8 @@ type Saved struct {
 	Jobs       []SavedJob     `json:"jobs"`
 	Tasks      []SavedTask    `json:"tasks"`
 	Projects   []SavedProject `json:"projects"`
-	Solo       int            `json:"solo,omitempty"` // job ID of the barrier owner
+	Solo       int            `json:"solo,omitempty"`         // job ID of the barrier owner
+	Limits     map[string]int `json:"label_limits,omitempty"` // standing set --label limits
 	Idle       [2]float64     `json:"idle"`
 	IdleKnown  bool           `json:"idle_known,omitempty"`
 	LastSample time.Time      `json:"last_sample"`
@@ -76,7 +78,7 @@ type SavedProject struct {
 // Save copies the state in queue order. Live tasks follow the order of
 // the tasks argument so the caller can pair them with its own records.
 func (p *Pool) Save(tasks []*Task) Saved {
-	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample}
+	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, Limits: p.StandingLimits()}
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
@@ -114,6 +116,12 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 	for _, v := range s.Projects {
 		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight)}
 	}
+	for label, n := range s.Limits {
+		if n <= 0 {
+			return nil, nil, fmt.Errorf("invalid label limit %d for %q", n, label)
+		}
+	}
+	p.standing = maps.Clone(s.Limits)
 	jobs := make(map[int]*Job, len(s.Jobs))
 	for _, v := range s.Jobs {
 		if v.ID <= 0 || v.ID > p.nextID || jobs[v.ID] != nil || v.Count < 1 || v.Next < 0 || v.Next > v.Count {

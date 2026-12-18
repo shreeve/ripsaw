@@ -151,7 +151,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	var label string
 	if r.Op == "set" {
 		f.IntVar(&job, "job", 0, "change --max of this running job")
-		f.StringVar(&label, "label", "", "change --max-label of every outstanding job with this exact label")
+		f.StringVar(&label, "label", "", "set a standing --max-label for this exact label, kept for later jobs")
 		f.Func("max-label", "with --label, the new limit (0 or none removes it)", limit(&labelLimit))
 	}
 	f.DurationVar(&values.period, "sample", 0, "CPU measurement interval (10ms to 1s)")

@@ -698,10 +698,10 @@ struct HoldWords: Equatable {
             let jobs = running.isEmpty ? "" : " (" + (running.count == 1 ? "job " : "jobs ") +
                 running.prefix(3).map(String.init).joined(separator:", ") + (running.count > 3 ? ", …" : "") + ")"
             guard let n = g.max_label else {
-                return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set --max-label for \(g.label).",
+                return HoldWords(why:"Runs a limited number at a time —",setting:"a --max-label is set for \(g.label).",
                                  after:"\(live.formatted()) running now\(jobs).")
             }
-            return HoldWords(why:times(n),setting:"its submitter set --max-label \(n) for \(g.label).",after:"\(live.formatted()) running now\(jobs).")
+            return HoldWords(why:times(n),setting:"--max-label \(n) is set for \(g.label).",after:"\(live.formatted()) running now\(jobs).")
         case "job limit":
             guard let n = g.progress?.max, n > 0 else {
                 return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set --max.",after:"\(g.live.formatted()) running now.")

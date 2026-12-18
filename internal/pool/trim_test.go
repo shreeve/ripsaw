@@ -64,10 +64,10 @@ func TestSetMaxAndLabelLimit(t *testing.T) {
 
 	k := p.Add(Spec{Project: "b", Label: "b:y", Count: 4, MaxLabel: 1})
 	p.Add(Spec{Project: "b", Label: "b:y", Count: 4, MaxLabel: 2})
-	if p.LabelLimit("b:y") != 1 || !p.SetLabelLimit("b:y", 3) || p.LabelLimit("b:y") != 3 || k.MaxLabel != 3 {
+	if p.LabelLimit("b:y") != 1 || p.SetLabelLimit("b:y", 3) != 2 || p.LabelLimit("b:y") != 3 || k.MaxLabel != 3 {
 		t.Fatal(p.LabelLimit("b:y"))
 	}
-	if !p.SetLabelLimit("b:y", 0) || p.LabelLimit("b:y") != 0 || p.SetLabelLimit("none:here", 1) {
-		t.Fatal("remove or unknown label")
+	if p.SetLabelLimit("b:y", 0) != 2 || p.LabelLimit("b:y") != 0 || p.SetLabelLimit("none:here", 1) != 0 {
+		t.Fatal("remove or label with no jobs")
 	}
 }

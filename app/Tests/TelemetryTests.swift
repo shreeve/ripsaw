@@ -1101,11 +1101,11 @@ extension TelemetryTests {
         // The owner's example: job 1878 waits behind job 8059 under --max-label 1.
         let member = Group(label:"emdb:disk",jobs:1,queued:90,holds:["label limit":90],member:true,max_label:1)
         XCTAssertEqual(member.holdWords(label:disk,running:[8059]).map(\.text),
-                       ["Runs 1 at a time — its submitter set --max-label 1 for emdb:disk. 1 running now (job 8059)."])
+                       ["Runs 1 at a time — --max-label 1 is set for emdb:disk. 1 running now (job 8059)."])
         var four = member
         four.max_label = 4
         XCTAssertEqual(four.holdWords(label:Group(label:"emdb:disk",jobs:2,live:4),running:[1,2]).first?.text,
-                       "Runs up to 4 at a time — its submitter set --max-label 4 for emdb:disk. 4 running now (jobs 1, 2).")
+                       "Runs up to 4 at a time — --max-label 4 is set for emdb:disk. 4 running now (jobs 1, 2).")
         let max2 = Group(label:"a:b",jobs:1,live:2,queued:7,holds:["job limit":7],progress:InputProgress(total:9,done:0,failed:0,withdrawn:0,job_id:3,max:2))
         XCTAssertEqual(max2.holdWords().first?.text,"Runs up to 2 at a time — its submitter set --max 2. 2 running now.")
         var pool = Pool(pid:1,budget:8,balance:0.4,charge:7.6,max_live:48,sample_ms:100,jobs:1,live:7,queued:3,starts:nil)
@@ -1122,7 +1122,7 @@ extension TelemetryTests {
         // The feed's max_label reaches the group and its job rows.
         let row = try JSONDecoder().decode(WatchFrame.Row.self,from:Data(#"{"label":"emdb:disk","jobs":2,"running":1,"waiting":2,"cpus":1,"holds":{"label limit":2},"max_label":1,"progress":{"total":4,"done":1,"failed":0,"withdrawn":0,"jobs":[{"total":2,"done":1,"failed":0,"withdrawn":0,"job_id":4,"running":1,"waiting":0},{"total":2,"done":0,"failed":0,"withdrawn":0,"job_id":5,"running":0,"waiting":2,"held":"label limit"}]}}"#.utf8)).group()
         XCTAssertEqual(row.members.last?.holdWords(label:row,running:[4]).first?.text,
-                       "Runs 1 at a time — its submitter set --max-label 1 for emdb:disk. 1 running now (job 4).")
+                       "Runs 1 at a time — --max-label 1 is set for emdb:disk. 1 running now (job 4).")
     }
 
     func testFeedCommandIsKeptAfterItsFirstFrame() throws {

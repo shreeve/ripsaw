@@ -2,6 +2,7 @@ package pool
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -142,8 +143,8 @@ func TestSaveRestoreKeepsLaterControls(t *testing.T) {
 		live = append(live, x)
 	}
 	first.SetMax(1)
-	if !old.SetLabelLimit("rig:unit", 1) {
-		t.Fatal("no label")
+	if old.SetLabelLimit("rig:unit", 1) != 1 || old.SetLabelLimit("rig:later", 3) != 0 {
+		t.Fatal("label count")
 	}
 	if old.Withdraw(trimmed) == 0 {
 		t.Fatal("nothing withdrawn")
@@ -154,7 +155,7 @@ func TestSaveRestoreKeepsLaterControls(t *testing.T) {
 	live[len(live)-1].Away = true
 	restored, jobs, rlive := roundTrip(t, old, live)
 	r := jobs[first.ID]
-	if r.Max != 1 || restored.LabelLimit("rig:unit") != 1 || jobs[trimmed.ID].Dropped != trimmed.Dropped || !jobs[trimmed.ID].trimmed ||
+	if r.Max != 1 || restored.LabelLimit("rig:unit") != 1 || !maps.Equal(restored.StandingLimits(), map[string]int{"rig:unit": 1, "rig:later": 3}) || jobs[trimmed.ID].Dropped != trimmed.Dropped || !jobs[trimmed.ID].trimmed ||
 		jobs[after.ID].Prerequisite() != r || !slices.Equal(jobs[solo.ID].Reserve, solo.Reserve) ||
 		!slices.Equal(jobs[pinned.ID].Pinned, pinned.Pinned) || !rlive[len(rlive)-1].Away ||
 		!restored.Reserved().Equal(old.Reserved()) || restored.Solo().ID != solo.ID {

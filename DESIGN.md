@@ -62,9 +62,9 @@ Taking the minimum never counts Ripsaw's work twice: Ripsaw's work lowers both t
 
 ### Independent submissions with a shared limit
 
-A build can invoke several compilers from separate processes. Each submission has its own job ID, so `--max 1` on each call still lets those compilers overlap. Use `--max-label 1` when they share a resource. The smallest positive limit among outstanding submissions applies to every task with that exact label, including clients that supplied no limit. An unrelated label can start while this one waits.
+A build can invoke several compilers from separate processes. Each submission has its own job ID, so `--max 1` on each call still lets those compilers overlap. Use `--max-label 1` when they share a resource. The smallest positive limit among outstanding submissions and the label's standing limit from `set --label` applies to every task with that exact label, including clients that supplied no limit. An unrelated label can start while this one waits.
 
-A tighter request leaves existing tasks running. The pool checks the live count before each launch and reports `label limit` while it is full. Completion releases a place. A cancelled request drops its limit when its last live task exits. Queued cancellations take effect immediately. These checks leave CPU accounting unchanged.
+A tighter request leaves existing tasks running. The pool checks the live count before each launch and reports `label limit` while it is full. Completion releases a place. A cancelled request drops its limit when its last live task exits. Queued cancellations take effect immediately. A standing limit stays until `set --label L --max-label none` removes it. It used to live only on the outstanding submissions, so a cancelled job took it along and the next batch of 56 memory-heavy tasks started at once. These checks leave CPU accounting unchanged.
 
 ## Disk I/O
 
@@ -179,7 +179,7 @@ The same event loop serializes submissions, completions, readings and settings. 
 
 ### One job's limits and its waiting tasks
 
-`set --job ID --max N` and `set --label L --max-label N` change limits of outstanding submissions on the event loop, between dispatches. The live check before each launch already reads the current value, so a raise takes effect on the next dispatch and a cut only holds new starts. `--max-label` keeps its rule, the smallest positive limit among outstanding submissions; `set --label` replaces it on all of them. `cancel --waiting` sets the job's cursor to its end, drops queued retries and suppresses later ones, and counts those inputs in `Dropped`. A start already made stays made, and an exit already queued is handled afterwards. A job with no running task ends at once. Its result is 130 with `cancelled: D done, F failed, C cancelled`, or 1 if a running task failed.
+`set --job ID --max N` and `set --label L --max-label N` change limits of outstanding submissions on the event loop, between dispatches. The live check before each launch already reads the current value, so a raise takes effect on the next dispatch and a cut only holds new starts. `set --label` records a standing limit for the label, kept in the handover state and keeping an idle pool from exiting, but lost if the pool stops, and replaces `--max-label` on all outstanding submissions with it, so it can raise a limit. The effective limit is the smallest positive one among the standing limit and outstanding submissions. `none` removes the standing limit and the submissions' values. A label with no outstanding submission is accepted, and the reply says so. `cancel --waiting` sets the job's cursor to its end, drops queued retries and suppresses later ones, and counts those inputs in `Dropped`. A start already made stays made, and an exit already queued is handled afterwards. A job with no running task ends at once. Its result is 130 with `cancelled: D done, F failed, C cancelled`, or 1 if a running task failed.
 
 ## Updating a busy pool
 
