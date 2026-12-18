@@ -236,7 +236,7 @@ func TestHandoverCheckRejectsBadState(t *testing.T) {
 }
 
 // Controls added in v0.2.2 change a job after submission. A handover must
-// keep each one: a lowered --max and --max-label, standing label limits, an --after hold, inputs
+// keep each one: a lowered --max and --max-label, a changed --memory-need, standing label limits, an --after hold, inputs
 // dropped by cancel --waiting, the command and failure history, and the
 // outcomes a late --after reports.
 func TestHandoverKeepsLaterControls(t *testing.T) {
@@ -275,6 +275,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 		ids[l] = strconv.Itoa(j.ID)
 	}
 	check(t, 0, "set", "--job", ids["ctl:first"], "--max", "1")
+	check(t, 0, "set", "--job", ids["ctl:first"], "--memory-need", "64M")
 	check(t, 0, "set", "--label", "ctl:label", "--max-label", "1")
 	check(t, 0, "set", "--label", "ctl:later", "--max-label", "2")
 	check(t, 0, "cancel", "--waiting", ids["ctl:waiting"], "ctl:waiting")
@@ -288,13 +289,13 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	m, was := byLabel(v), byLabel(before)
 	for l, j := range was {
 		k := m[l]
-		if k.ID != j.ID || k.Max != j.Max || k.MaxLabel != j.MaxLabel || k.Cancelled != j.Cancelled || k.Held != j.Held ||
+		if k.ID != j.ID || k.Max != j.Max || k.MaxLabel != j.MaxLabel || k.MemoryNeed != j.MemoryNeed || k.Cancelled != j.Cancelled || k.Held != j.Held ||
 			!slices.Equal(k.After, j.After) || !slices.Equal(k.Command, j.Command) || !slices.Equal(k.Failures, j.Failures) ||
 			k.FailedMore != j.FailedMore {
 			t.Fatalf("%s changed across the handover:\n%+v\n%+v", l, j, k)
 		}
 	}
-	if m["ctl:first"].Max != 1 || m["ctl:label"].MaxLabel != 1 || m["ctl:waiting"].Cancelled != 5 ||
+	if m["ctl:first"].Max != 1 || m["ctl:first"].MemoryNeed != 64<<20 || m["ctl:label"].MaxLabel != 1 || m["ctl:waiting"].Cancelled != 5 ||
 		!strings.HasPrefix(m["ctl:after"].Held, "after job") || len(m["ctl:fail"].Failures) != 1 || m["ctl:fail"].Failures[0].Code != 4 ||
 		len(m["ctl:first"].Command) != 3 || !maps.Equal(v.LabelLimits, map[string]int{"ctl:label": 1, "ctl:later": 2}) {
 		t.Fatalf("controls lost: %+v %v", v.Jobs, v.LabelLimits)

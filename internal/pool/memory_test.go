@@ -107,6 +107,33 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 	}
 }
 
+// set --job --memory-need takes effect on the next dispatch: the first job
+// held for memory is chosen again, without waiting for a reading. The
+// largest use seen still raises a lowered need.
+func TestSetMemoryNeed(t *testing.T) {
+	p := New(16, 0, tick)
+	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 2 * gib})
+	x := startMeasured(t, p, start)
+	big := p.Add(Spec{Project: "a", Count: 2, MemoryNeed: 10 * gib})
+	p.SetMemory(12*gib, true, nil)
+	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryTurn {
+		t.Fatal(p.JobBlocked(big), p.JobBlocked(small))
+	}
+	p.SetMemoryNeed(big, 0) // no --memory-max either, so no need at all
+	if big.Need() != 0 || p.JobBlocked(big) != "" || p.JobBlocked(small) != "" {
+		t.Fatal(big.Need(), p.JobBlocked(big), p.JobBlocked(small))
+	}
+	p.SetMemoryNeed(small, 9*gib) // its running task now sets aside 9G
+	if p.ReservedMemory() != 9*gib || p.JobBlocked(small) != MemoryNeed {
+		t.Fatal(p.ReservedMemory(), p.JobBlocked(small))
+	}
+	p.SetMemory(12*gib, true, map[*Task]uint64{x: 3 * gib})
+	p.SetMemoryNeed(small, gib)
+	if small.Need() != 3*gib || p.JobBlocked(small) != "" {
+		t.Fatal("the peak should hold the need:", small.Need(), p.JobBlocked(small))
+	}
+}
+
 // A job that would not fit even once the running tasks with a need exit
 // holds no one: it would hold them as long as unrelated work runs. It
 // starts when the pool is empty.

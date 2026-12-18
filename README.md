@@ -235,6 +235,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. Running tasks are stopped. With a label, only if the ID still names that job. |
 | `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. |
 | `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
+| `set --job ID --memory-need SIZE` | Change a running job's `--memory-need`. `0` or `none` removes it, so `--memory-max` is the need again. May be combined with `--max`. |
 | `set --label L --max-label N` | Set a standing `--max-label` for that exact label. It applies to outstanding and later jobs until set to `none`. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
@@ -246,11 +247,14 @@ Each command gets the original working directory and environment, plus `RIPSAW_I
 ```sh
 ripsaw set --job 704 --max 4          # let job 704 run four tasks at once
 ripsaw set --job 704 --max none       # remove its limit
+ripsaw set --job 704 --memory-need 1G # its tasks need 1G, not their 8G --memory-max
 ripsaw set --label app:test --max-label 2
 ripsaw cancel --waiting 704 app:test  # drop what has not started; let the rest finish
 ```
 
-`set --job` changes one job's `--max` in place. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. It is refused for an unknown or finished job. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+`set --job` changes one job's `--max` or `--memory-need` in place, or both at once. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. It is refused for an unknown or finished job. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+
+A new `--memory-need` takes effect on the next scheduling pass too: a lower need starts waiting tasks at once if they now fit, so a job whose `--memory-max` far exceeds its real use need not be cancelled and resubmitted. The job's running tasks set aside memory by the new need at once. A need above the job's `--memory-max` is refused, since a task can never use it. A task's largest measured use still wins: a need lowered below it stays at that use. Status (`jobs[].memory_need_bytes`) and `result.json` (`memory_need_bytes`) show the need in force.
 
 `set --label` sets a standing limit for that exact label. It replaces `--max-label` on every outstanding job with the label and also holds later submissions, after those jobs finish. A later submission can ask a lower `--max-label` while it is outstanding; a higher one is capped. `--max-label none` removes the standing limit and the outstanding jobs' values. A label with no outstanding job is accepted, and the reply says the limit applies to later submissions, so check the spelling. Status lists standing limits (`label_limits`, and a `Label limits` line).
 

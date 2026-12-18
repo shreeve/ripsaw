@@ -26,22 +26,38 @@ func limitText(n int) string {
 	return fmt.Sprint(n)
 }
 
-// setJob changes a running job's --max, or sets a standing --max-label for
-// a label, which also replaces the limit of its outstanding submissions.
-// Raising starts more on the next dispatch. Lowering only holds new starts.
+// setJob changes a running job's --max and --memory-need, or sets a
+// standing --max-label for a label, which also replaces the limit of its
+// outstanding submissions. Raising --max starts more on the next dispatch.
+// Lowering only holds new starts.
 func (s *server) setJob(c *client) {
 	d := c.Changes
 	var notice string
 	switch {
-	case d.JobMax != nil && d.LabelMax == nil && *d.JobMax >= 0:
+	case d.LabelMax == nil && (d.JobMax != nil || d.JobNeed != nil) &&
+		(d.JobMax == nil || *d.JobMax >= 0) && (d.JobNeed == nil || *d.JobNeed <= pool.MaxMemoryNeed):
 		j := s.pool.Outstanding(c.ID)
 		if j == nil {
 			c.finish(reply{Error: fmt.Sprintf("unknown or finished job %d", c.ID), Code: 1})
 			return
 		}
-		j.SetMax(*d.JobMax)
-		s.tell(j, fmt.Sprintf("job %d --max is now %s", j.ID, limitText(j.Max)))
-	case d.LabelMax != nil && d.JobMax == nil && *d.LabelMax >= 0 && c.Spec.Label != "":
+		// A need above the hard limit could never be used.
+		if d.JobNeed != nil && j.MemoryCap > 0 && *d.JobNeed > j.MemoryCap {
+			c.finish(reply{Error: fmt.Sprintf("--memory-need cannot exceed job %d's --memory-max of %s", j.ID, bytesText(j.MemoryCap)), Code: 2})
+			return
+		}
+		if d.JobMax != nil {
+			j.SetMax(*d.JobMax)
+			s.tell(j, fmt.Sprintf("job %d --max is now %s", j.ID, limitText(j.Max)))
+		}
+		if d.JobNeed != nil {
+			s.pool.SetMemoryNeed(j, *d.JobNeed)
+			if b := s.jobs[j]; b != nil {
+				b.memoryNotified = false // a new need may wait for a new reason
+			}
+			s.tell(j, needText(j))
+		}
+	case d.LabelMax != nil && d.JobMax == nil && d.JobNeed == nil && *d.LabelMax >= 0 && c.Spec.Label != "":
 		label, n := c.Spec.Label, *d.LabelMax
 		found := s.pool.SetLabelLimit(label, n)
 		text := fmt.Sprintf("--max-label for %s is now %s", label, limitText(n))
@@ -59,6 +75,23 @@ func (s *server) setJob(c *client) {
 		return
 	}
 	c.finish(reply{Notice: notice, Status: s.status()})
+}
+
+// needText says what a job's tasks may now need, and why when that is not
+// the declared need.
+func needText(j *pool.Job) string {
+	text := fmt.Sprintf("job %d --memory-need is now none", j.ID)
+	if j.MemoryNeed > 0 {
+		text = fmt.Sprintf("job %d --memory-need is now %s", j.ID, bytesText(j.MemoryNeed))
+	}
+	switch need := j.Need(); {
+	case need == j.MemoryNeed:
+	case j.MemoryNeed == 0:
+		text += fmt.Sprintf(", so a task may need its --memory-max of %s", bytesText(need))
+	default:
+		text += fmt.Sprintf(", but a task has used %s, so that stays the need", bytesText(need))
+	}
+	return text
 }
 
 // cancelWaiting drops a job's unstarted inputs. Running attempts continue

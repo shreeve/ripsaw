@@ -4,7 +4,9 @@ The main changes in each Ripsaw release, newest first.
 
 ## Unreleased
 
+- `set --job ID --memory-need SIZE` changes a submitted job's memory need in place, and `none` falls back to its `--memory-max`. A job whose `--memory-max` was far above its real use no longer has to be cancelled and resubmitted to stop its waiting tasks holding memory they never use: a lower need starts them at once if they fit.
 - Notices the pool sends while a job runs start with `ripsaw: note:`, so a script can tell a wait or a retried attempt from a failure. The `ripsaw: SOLO job` lines keep their form. A job's exit code is still its result.
+- The Mac app uses about half the CPU it did: its charts redraw together 30 times a second, and once a second while the window is out of view, and it draws solo bands and grid lines in one pass.
 
 ## v0.4.0 — 2026-12-18
 
