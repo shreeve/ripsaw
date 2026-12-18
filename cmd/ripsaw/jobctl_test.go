@@ -67,10 +67,8 @@ func TestSetJobMax(t *testing.T) {
 	if v := until(t, func(v snapshot) bool { return true }); v.Jobs[0].MaxLabel != 2 {
 		t.Fatal("label limit", v.Jobs[0].MaxLabel)
 	}
-	for _, bad := range [][]string{{"--job", "99", "--max", "1"}, {"--label", "no:such", "--max-label", "1"}} {
-		if out := check(t, 1, append([]string{"set"}, bad...)...); !strings.Contains(out, "unknown or finished job 99") && !strings.Contains(out, "no outstanding job") {
-			t.Fatal(out)
-		}
+	if out := check(t, 1, "set", "--job", "99", "--max", "1"); !strings.Contains(out, "unknown or finished job 99") {
+		t.Fatal(out)
 	}
 	for _, bad := range [][]string{{"--job", "1"}, {"--job", "1", "--max", "2", "--cpus", "2"}, {"--max", "none"}, {"--max-label", "2"}, {"--job", "1", "--max", "-1"}} {
 		check(t, 2, append([]string{"set"}, bad...)...)
@@ -106,6 +104,60 @@ func TestSetJobMax(t *testing.T) {
 		releaseTask(t, i)
 	}
 	if r := readResult(t, strings.TrimSpace(out.String())); r["max"] != 2.0 || r["code"] != 0.0 {
+		t.Fatal(r)
+	}
+}
+
+// A set --label limit stays after the jobs it was set on finish, applies
+// to later batches, can be set before any job exists, and ends with none.
+// A cancelled job once took its limit along and the next batch of 56
+// memory-heavy tasks started at once.
+func TestSetLabelLimitPersists(t *testing.T) {
+	startPool(t, 4)
+	home := os.Getenv("RIPSAW_HOME")
+	const label = "app:heavy"
+	out := check(t, 0, "set", "--label", label, "--max-label", "1")
+	if !strings.Contains(out, "--max-label for app:heavy is now 1; no outstanding job has this label, so it applies to later submissions") ||
+		!strings.Contains(out, "Label limits  app:heavy 1") {
+		t.Fatal(out)
+	}
+	if v := until(t, func(v snapshot) bool { return true }); v.LabelLimits[label] != 1 {
+		t.Fatal(v.LabelLimits)
+	}
+	// Each batch: two tasks that wait for their own release files, with
+	// no --max-label of their own. Detached, so result.json is written.
+	batch := func(live int) map[string]any {
+		t.Helper()
+		for i := 1; i <= 2; i++ {
+			os.Remove(filepath.Join(home, "go."+strconv.Itoa(i)))
+		}
+		var receipt bytes.Buffer
+		d := command("run", "--detach", "-l", label, "-n", "2", "--", "sh", "-c", gated)
+		d.Stdout = &receipt
+		if err := d.Run(); err != nil {
+			t.Fatal(err)
+		}
+		until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && len(v.Tasks) == live })
+		time.Sleep(200 * time.Millisecond)
+		if v := until(t, func(v snapshot) bool { return true }); len(v.Tasks) != live || live == 1 && v.Jobs[0].Held != "label limit" {
+			t.Fatalf("%d live, want %d: %+v", len(v.Tasks), live, v.Jobs)
+		}
+		releaseTask(t, 1)
+		releaseTask(t, 2)
+		return readResult(t, strings.TrimSpace(receipt.String()))
+	}
+	for range 2 {
+		if r := batch(1); r["max_label"] != 1.0 {
+			t.Fatal(r)
+		}
+		until(t, func(v snapshot) bool { return len(v.Jobs) == 0 && v.LabelLimits[label] == 1 })
+	}
+	// none ends it for later batches.
+	check(t, 0, "set", "--label", label, "--max-label", "none")
+	if out := check(t, 0, "status"); strings.Contains(out, "Label limits") {
+		t.Fatal(out)
+	}
+	if r := batch(2); r["max_label"] != nil {
 		t.Fatal(r)
 	}
 }

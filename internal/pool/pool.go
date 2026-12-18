@@ -3,6 +3,7 @@
 package pool
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -102,7 +103,8 @@ type Pool struct {
 	Live            map[*Task]struct{}
 	guarded         bool
 	projects        map[string]*project
-	labelLimits     map[string]int
+	labelLimits     map[string]int // smallest --max-label among outstanding submissions
+	standing        map[string]int // set --label limits, kept until removed
 	solo            *Job
 	turn            map[*Job]bool // ordinary jobs still owed a start after a solo
 	nextID          int
@@ -751,26 +753,32 @@ func (p *Pool) Withdraw(j *Job) int {
 // lower limit only holds new starts; running attempts continue.
 func (j *Job) SetMax(n int) { j.Max = n }
 
-// SetLabelLimit replaces the --max-label of every outstanding submission
-// with this exact label. Zero removes the limit. It reports false if no
-// submission has the label.
-func (p *Pool) SetLabelLimit(label string, n int) bool {
-	found := false
+// SetLabelLimit records a standing limit for this exact label and
+// replaces the --max-label of every outstanding submission with it. The
+// standing limit also applies to later submissions. Zero removes both. It
+// reports how many outstanding submissions have the label.
+func (p *Pool) SetLabelLimit(label string, n int) int {
+	if n == 0 {
+		delete(p.standing, label)
+	} else {
+		if p.standing == nil {
+			p.standing = make(map[string]int)
+		}
+		p.standing[label] = n
+	}
+	found := 0
 	for _, j := range p.Jobs {
 		if j.Label == label {
-			j.MaxLabel, found = n, true
+			j.MaxLabel = n
+			found++
 		}
 	}
-	if found {
-		delete(p.labelLimits, label)
-		for _, j := range p.Jobs {
-			if j.Label == label {
-				p.includeLimit(j)
-			}
-		}
-	}
+	p.relimit(label)
 	return found
 }
+
+// StandingLimits are the limits set with SetLabelLimit, by label.
+func (p *Pool) StandingLimits() map[string]int { return maps.Clone(p.standing) }
 
 func (p *Pool) Cancel(j *Job) {
 	j.Cancelled = true
@@ -780,9 +788,23 @@ func (p *Pool) Cancel(j *Job) {
 	}
 }
 
-// LabelLimit is the smallest limit requested by an outstanding submission.
-// The cap counts live commands only. It never sets aside CPU for a label.
-func (p *Pool) LabelLimit(label string) int { return p.labelLimits[label] }
+// LabelLimit is the smallest of the label's standing limit and the limits
+// requested by its outstanding submissions. The cap counts live commands
+// only. It never sets aside CPU for a label.
+func (p *Pool) LabelLimit(label string) int {
+	return positiveMin(p.standing[label], p.labelLimits[label])
+}
+
+// JobLabelLimit is the limit that applies to this job by its own
+// --max-label and the standing limit, leaving out other submissions.
+func (p *Pool) JobLabelLimit(j *Job) int { return positiveMin(j.MaxLabel, p.standing[j.Label]) }
+
+func positiveMin(a, b int) int {
+	if a == 0 || b > 0 && b < a {
+		return b
+	}
+	return a
+}
 
 func (p *Pool) includeLimit(j *Job) {
 	if j.MaxLabel == 0 {
@@ -791,8 +813,16 @@ func (p *Pool) includeLimit(j *Job) {
 	if p.labelLimits == nil {
 		p.labelLimits = make(map[string]int)
 	}
-	if prev := p.labelLimits[j.Label]; prev == 0 || prev > j.MaxLabel {
-		p.labelLimits[j.Label] = j.MaxLabel
+	p.labelLimits[j.Label] = positiveMin(p.labelLimits[j.Label], j.MaxLabel)
+}
+
+// relimit recomputes the label's smallest limit among outstanding submissions.
+func (p *Pool) relimit(label string) {
+	delete(p.labelLimits, label)
+	for _, j := range p.Jobs {
+		if j.Label == label {
+			p.includeLimit(j)
+		}
 	}
 }
 
@@ -804,13 +834,8 @@ func (p *Pool) remove(j *Job) {
 	p.Jobs = slices.Delete(p.Jobs, i, i+1)
 	j.removed = true
 	delete(p.turn, j)
-	if j.MaxLabel > 0 && p.LabelLimit(j.Label) == j.MaxLabel {
-		delete(p.labelLimits, j.Label)
-		for _, other := range p.Jobs {
-			if other.Label == j.Label {
-				p.includeLimit(other)
-			}
-		}
+	if j.MaxLabel > 0 && p.labelLimits[j.Label] == j.MaxLabel {
+		p.relimit(j.Label)
 	}
 	if p.solo == j {
 		p.solo = nil

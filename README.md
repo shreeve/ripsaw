@@ -235,7 +235,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. Running tasks are stopped. With a label, only if the ID still names that job. |
 | `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. |
 | `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
-| `set --label L --max-label N` | Change `--max-label` for every outstanding job with that exact label. |
+| `set --label L --max-label N` | Set a standing `--max-label` for that exact label. It applies to outstanding and later jobs until set to `none`. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
@@ -250,7 +250,11 @@ ripsaw set --label app:test --max-label 2
 ripsaw cancel --waiting 704 app:test  # drop what has not started; let the rest finish
 ```
 
-`set --job` changes one job's `--max` in place. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. `set --label` does the same for `--max-label` on every outstanding job with that exact label. Both are refused for an unknown or finished job or label. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+`set --job` changes one job's `--max` in place. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. It is refused for an unknown or finished job. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
+
+`set --label` sets a standing limit for that exact label. It replaces `--max-label` on every outstanding job with the label and also holds later submissions, after those jobs finish. A later submission can ask a lower `--max-label` while it is outstanding; a higher one is capped. `--max-label none` removes the standing limit and the outstanding jobs' values. A label with no outstanding job is accepted, and the reply says the limit applies to later submissions, so check the spelling. Status lists standing limits (`label_limits`, and a `Label limits` line).
+
+Standing limits survive `ripsaw update`, but not the end of the pool. An idle pool exits after one minute by default, and a reboot or crash also ends it. The next pool starts with none. Check `ripsaw status` and set them again, or use `set --idle 0` to keep the pool running.
 
 `cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command and the job's attached client print, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
 

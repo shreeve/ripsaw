@@ -229,7 +229,7 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | Option on `run` | When to use it |
 | --- | --- |
 | `--max 3` | At most three live commands in this job, for example for three test devices. The default `0` adds no job limit. Each command can still use multiple CPUs. |
-| `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. Other labels can keep running. |
+| `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. A limit from `set --label` stays after its jobs finish. Other labels can keep running. |
 | `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Needs a delegated Linux pool with the memory controller, or macOS, where the pool checks each attempt's footprint every sample and kills it when it passes the limit. Omit it for ordinary jobs. |
 | `--memory-need 6G` | For tasks that each use gigabytes. Declare the most one task is expected to use; each start then waits until that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, and raises the need if one grows past it. Submit everything at once with this instead of guessing a `--max-label`. An empty pool always starts one task. Pair it with `--memory-max` at or above the need for a hard stop. |
 | `--on 6` or `--on timing` | Linux only. Start each attempt on an exact CPU list or a [named group](PLATFORMS.md#linux-cpu-placement). Ordinary jobs need no placement. |
@@ -242,10 +242,16 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `--after 41` | Start only after job 41 has exited, whatever its outcome. See [above](#a-stage-that-must-follow-another-job). |
 
 To change a limit after submission, use `"$RS" set --job ID --max N` (or `none`)
-or `"$RS" set --label LABEL --max-label N` on **your own** job. Raising takes
+or `"$RS" set --label LABEL --max-label N` on **your own** label. Raising takes
 effect on the next scheduling pass. Lowering never stops a task; new starts
 wait until the live count is below the limit. An unknown or finished job is
 refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
+A `set --label` limit is standing: it also holds later submissions with that
+exact label, and can be set before any of them exist, until
+`--max-label none` removes it. Remove it when your work is done. Status shows
+standing limits in `label_limits`. They survive `"$RS" update` but not the
+pool's exit, idle exit after one minute included; set them again after a
+restart, or keep the pool with `"$RS" set --idle 0`.
 
 Solo requests take turns in arrival order. After each solo, every ordinary job
 already waiting gets one start under the usual rules before the next solo.
@@ -348,7 +354,7 @@ inconclusive. These estimates never change a task's charge. The
 | `measuring launch` | The first or a parallel launch needs a reading or completion before more work from this batch starts. |
 | `job limit` | An attempt in this job finishes, freeing a place under `run --max`. |
 | `disk I/O` | A live task in this label took part in repeated I/O stalls. A lower or missing reading, the last contributor's exit or the next one-second trial can release the wait. |
-| `label limit` | The live count for this label must fall below `max_label`, or the submission imposing the ceiling must finish. |
+| `label limit` | The live count for this label must fall below `max_label`, or the submission imposing the ceiling must finish. A standing limit in `label_limits` lasts until `set --label L --max-label none`. |
 | `live limit` | A live command exits or enough sleepers in other jobs qualify for extra places under automatic limits. |
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory need` | The job's `memory_need_bytes` does not fit in `memory_free_bytes` beyond `memory_reserved_bytes` and a 1 GiB margin, or another job with a need is first in line for memory. Running tasks finishing or reaching their need releases it. |

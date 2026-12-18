@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,7 +236,7 @@ func TestHandoverCheckRejectsBadState(t *testing.T) {
 }
 
 // Controls added in v0.2.2 change a job after submission. A handover must
-// keep each one: a lowered --max and --max-label, an --after hold, inputs
+// keep each one: a lowered --max and --max-label, standing label limits, an --after hold, inputs
 // dropped by cancel --waiting, the command and failure history, and the
 // outcomes a late --after reports.
 func TestHandoverKeepsLaterControls(t *testing.T) {
@@ -275,6 +276,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	}
 	check(t, 0, "set", "--job", ids["ctl:first"], "--max", "1")
 	check(t, 0, "set", "--label", "ctl:label", "--max-label", "1")
+	check(t, 0, "set", "--label", "ctl:later", "--max-label", "2")
 	check(t, 0, "cancel", "--waiting", ids["ctl:waiting"], "ctl:waiting")
 	after := background(t, new(bytes.Buffer), &afterErr, "run", "--after", ids["ctl:first"], "-l", "ctl:after", "--", "true")
 	before := until(t, func(v snapshot) bool { return byLabel(v)["ctl:after"].Held != "" })
@@ -294,8 +296,8 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	}
 	if m["ctl:first"].Max != 1 || m["ctl:label"].MaxLabel != 1 || m["ctl:waiting"].Cancelled != 5 ||
 		!strings.HasPrefix(m["ctl:after"].Held, "after job") || len(m["ctl:fail"].Failures) != 1 || m["ctl:fail"].Failures[0].Code != 4 ||
-		len(m["ctl:first"].Command) != 3 {
-		t.Fatalf("controls lost: %+v", v.Jobs)
+		len(m["ctl:first"].Command) != 3 || !maps.Equal(v.LabelLimits, map[string]int{"ctl:label": 1, "ctl:later": 2}) {
+		t.Fatalf("controls lost: %+v %v", v.Jobs, v.LabelLimits)
 	}
 	// The history of finished jobs moved too.
 	if out := check(t, 0, "run", "--after", done, "--", "true"); !strings.Contains(out, "job "+done+" already succeeded") {

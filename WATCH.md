@@ -67,7 +67,7 @@ a solo release from a gap or disconnect.
   `cpus` sums the latest rates and is null while a live reading is incomplete
   or pending. While it is null, `cpus_measured` can give what the measured
   tasks use, a lower bound. Zero can describe a live sleeper. `max_label`
-  is the live `--max-label` limit shared by the label's jobs, when set. The admission charge uses
+  is the live `--max-label` limit shared by the label's jobs, including a standing `set --label` limit, when set. The admission charge uses
   two aggregate windows. `holds` maps reasons to waiting input counts.
   `held` is present when one reason accounts for the entire waiting group.
 - `solo` is null for shared use. Otherwise it gives `id`, `label`, optional

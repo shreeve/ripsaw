@@ -820,7 +820,7 @@ func (s *server) complete(j *pool.Job) {
 			}
 			b.result.Error = fmt.Sprintf("cancelled: %d done, %d failed, %d cancelled", j.Done, j.Failed, withdrawn(j))
 		}
-		b.result.Max, b.result.MaxLabel, b.result.Cancelled = j.Max, j.MaxLabel, withdrawn(j)
+		b.result.Max, b.result.MaxLabel, b.result.Cancelled = j.Max, s.pool.JobLabelLimit(j), withdrawn(j)
 		s.watch.finished(j, b)
 	}
 	if j.Solo || s.pool.Solo() != nil {
