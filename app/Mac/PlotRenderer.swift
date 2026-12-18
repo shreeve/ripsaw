@@ -143,8 +143,23 @@ private struct MetalPlot: NSViewRepresentable {
     let scale: ChartTimeScale
     let delay: Double
     private final class Surface: MTKView, MTKViewDelegate {
-        var render: ((MTKView) -> Void)?
-        func draw(in view:MTKView) { render?(view) }
+        var render: ((Surface) -> Void)?
+        private var tintKey: ([Color],ColorScheme,ColorSchemeContrast)?
+        private var tintCache: [SIMD4<Float>] = []
+        func draw(in view:MTKView) { render?(self) }
+
+        /// Resolving a theme color goes through AppKit on every call. Keep the
+        /// tints until the colors or the appearance change, not per frame.
+        func tints(_ colors:[Color], in environment:EnvironmentValues) -> [SIMD4<Float>] {
+            let key = (colors,environment.colorScheme,environment.colorSchemeContrast)
+            if let tintKey, tintKey == key { return tintCache }
+            tintCache = colors.map { color in
+                let c = color.resolve(in:environment)
+                return SIMD4<Float>(c.red,c.green,c.blue,1)
+            }
+            tintKey = key
+            return tintCache
+        }
         func mtkView(_ view:MTKView,drawableSizeWillChange size:CGSize) { needsDisplay = true }
         override var isOpaque: Bool { false }
         override func hitTest(_ point:NSPoint) -> NSView? { nil }
@@ -167,7 +182,7 @@ private struct MetalPlot: NSViewRepresentable {
         if !view.bounds.isEmpty { view.draw() }
     }
 
-    private func render(_ view:MTKView,environment:EnvironmentValues) {
+    private func render(_ view:Surface,environment:EnvironmentValues) {
         let size = view.bounds.size
         guard size.width > 0, size.height > 0,
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
@@ -195,9 +210,8 @@ private struct MetalPlot: NSViewRepresentable {
             }
             guard let buffer else { encoder.endEncoding(); return }
             encoder.setVertexBuffer(buffer,offset:0,index:0)
-            for (track,span) in zip(mesh.tracks,spans) {
-                let c = track.color.resolve(in:environment)
-                let tint = SIMD4<Float>(c.red,c.green,c.blue,1)
+            let tints = view.tints(mesh.tracks.map(\.color),in:environment)
+            for ((track,span),tint) in zip(zip(mesh.tracks,spans),tints) {
                 func draw(_ range:Range<Int>,_ radius:Float,_ opacity:(Float,Float),color:SIMD4<Float>? = nil) {
                     guard !range.isEmpty else { return }
                     encoder.setVertexBufferOffset(range.lowerBound * MemoryLayout<PlotSegment>.stride,index:0)
