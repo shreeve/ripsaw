@@ -1,0 +1,111 @@
+# Changelog
+
+The main changes in each Ripsaw release, newest first.
+
+## v0.3.2 — 2026-12-17
+
+- Small, Medium and Large sizes scale the whole Mac window, not just job rows. ⌘0 returns to Medium, the default.
+- The header is one row, so the host switcher no longer overlaps the theme menu.
+- Overview is an icon beside the host switcher and opens with ⌘O.
+- New Job keeps Apple's blue in every theme.
+- The chart's time scale moves in 5% steps and defaults to 50%.
+
+## v0.3.1 — 2026-12-17
+
+- A theme switch recolors everything at once, including the New Job button and the window background.
+- ⌘T moves to the next theme.
+- Vibrant has a brighter purple and green, shows red among the first three label colors, and keeps its yellow clean.
+
+## v0.3.0 — 2026-12-17
+
+- Five color themes in light and dark: Apple, Vibrant, Forest, Winter and Pastel, chosen from a menu in the header.
+- The CPU chart shows its scale on the right again.
+
+## v0.2.12 — 2026-12-17
+
+- The status bar says what the green dot means: connected, the pool's release and how long it has run.
+
+## v0.2.11 — 2026-12-17
+
+- A busy label keeps its area in the CPU chart while one of its tasks is not yet measured.
+
+## v0.2.10 — 2026-12-17
+
+- Nested job rows line up under their label, and a redundant label count is gone.
+
+## v0.2.9 — 2026-12-17
+
+- Overview cards match the host panel and say "free" for spare CPU.
+
+## v0.2.8 — 2026-12-17
+
+- `--memory-max` is enforced on macOS by a memory watchdog.
+
+## v0.2.7 — 2026-12-17
+
+- An Overview popover with a card for every host.
+- Brown, mustard and rust colors replaced.
+
+## v0.2.6 — 2026-12-17
+
+- The Mac app updates itself in place with Sparkle.
+
+## v0.2.5 — 2026-12-17
+
+- New work waits during a one-minute memory stall or after an out-of-memory kill.
+
+## v0.2.4 — 2026-12-17
+
+- The side panel shows disk load and stall averages, with its charts on cards.
+
+## v0.2.3 — 2026-12-17
+
+- Job rows say what each job is and name jobs "Job N".
+- Fair-share waits say whose turn it is.
+- Every count adds up, says each number once and drops zeros; tallies come from Ripsaw's own totals.
+- Labels get their own palette, and "available" never exceeds the host's idle CPU.
+- Gaps in the live feed are shaded, and disk pacing's automatic mode is called Auto everywhere.
+
+## v0.2.2 — 2026-12-17
+
+- `run --after` holds a job until named jobs finish; a solo can take a share of the CPUs instead of all of them.
+- `set --job`, `set --label` and `cancel --waiting` change a running job's limits or drop its waiting tasks.
+- A busy pool hands over to a new release at once, keeping stop signals.
+- Disk-heavy labels are paced by default on shared pools.
+- Job rows open in place, holds are explained in plain words, and the CPU axis counts up in round steps.
+- A failed cgroup cleanup fails only that attempt, and Ripsaw says why a job ended early.
+
+## v0.2.1 — 2026-12-16
+
+- The Ripsaw website, an interactive CPU demo and a developer guide.
+- New submissions wait during a short pool upgrade instead of failing.
+- The host panel shows Ripsaw, Other and Idle CPU, with spare CPU capped by the host's idle time.
+- Each job's progress reads as one plain line.
+- Linux compaction stalls no longer count as memory pressure.
+
+## v0.2.0 — 2026-12-16
+
+- Per-CPU heatmaps stay continuous when the dashboard stalls.
+
+## v0.1.3 — 2026-12-16
+
+- The SwiftUI Mac dashboard, installed and updated by `ripsaw update`.
+
+## v0.1.2 — 2026-12-16
+
+- Live job progress and Linux host rates in the watch feed.
+- A double-counting bug in session CPU scans is fixed.
+
+## v0.1.1 — 2026-12-16
+
+- `ripsaw update` replaces Ripsaw in place at the next idle moment.
+
+## v0.1.0 — 2026-12-16
+
+- First release: one shared pool per user runs command batches within a CPU budget, sized from the host's CPUs, cgroups and quotas.
+- Fair sharing across projects, label limits, `--solo` for timing-sensitive jobs, and optional memory ceilings per attempt on Linux.
+- Fills free CPU between samples and follows CPU changes without restarting jobs.
+- Holds new work on disk and memory pressure while ordinary work keeps moving.
+- Delegated Linux cgroups, installs to `~/.local/bin`, and a checked one-command installer.
+- Read-only status and watch streams for observers, with queue and launch timing.
+- Key scheduling and quota rules proved in Lean and checked against the Go scheduler.
