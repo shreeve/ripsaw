@@ -1120,6 +1120,7 @@ extension TelemetryTests {
         let need = Group(label:"a:e",jobs:1,live:2,queued:4,holds:["memory need":4]).holdWords().first
         XCTAssertEqual(need?.setting,"Its submitter set --memory-need or --memory-max.")
         XCTAssertEqual(waitWords("memory need"),"waiting for room in memory")
+        XCTAssertEqual(waitWords("memory turn"),"waiting while a larger task gets room in memory")
         // The feed's max_label reaches the group and its job rows.
         let row = try JSONDecoder().decode(WatchFrame.Row.self,from:Data(#"{"label":"emdb:disk","jobs":2,"running":1,"waiting":2,"cpus":1,"holds":{"label limit":2},"max_label":1,"progress":{"total":4,"done":1,"failed":0,"withdrawn":0,"jobs":[{"total":2,"done":1,"failed":0,"withdrawn":0,"job_id":4,"running":1,"waiting":0},{"total":2,"done":0,"failed":0,"withdrawn":0,"job_id":5,"running":0,"waiting":2,"held":"label limit"}]}}"#.utf8)).group()
         XCTAssertEqual(row.members.last?.holdWords(label:row,running:[4]).first?.text,

@@ -607,6 +607,7 @@ func waitWords(_ reason: String) -> String {
     case "live limit": return "waiting: host's running-task limit reached"
     case "memory pressure", "memory warning": return "waiting for memory"
     case "memory need": return "waiting for room in memory"
+    case "memory turn": return "waiting while a larger task gets room in memory"
     case "memory reading unavailable": return "waiting for a memory reading"
     case "incomplete CPU reading": return "waiting for a full CPU reading"
     case "disk I/O": return "waiting for disk"
@@ -735,6 +736,8 @@ struct HoldWords: Equatable {
         case "memory need":
             return HoldWords(why:"Waiting for room in memory: each task may need more than is free after running tasks grow into theirs.",
                              setting:"Its submitter set --memory-need or --memory-max.")
+        case "memory turn":
+            return HoldWords(why:"Waiting its turn for memory: an earlier task needs more room than is free, so it starts first and no one takes the memory it waits for.")
         case "memory reading unavailable":
             return HoldWords(why:"Waiting for a memory reading before starting more tasks.")
         case "incomplete CPU reading":

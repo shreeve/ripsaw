@@ -41,8 +41,7 @@ func TestMemoryNeedReservesGrowth(t *testing.T) {
 	launch(t, p, start)
 }
 
-// Jobs without a need, pools without a reading, and pools where no
-// running task has a need are not held.
+// Jobs without a need, and pools without a reading, are not held.
 func TestMemoryNeedOptional(t *testing.T) {
 	p := New(16, 0, tick)
 	plain := p.Add(Spec{Project: "a", Count: 3})
@@ -53,10 +52,6 @@ func TestMemoryNeedOptional(t *testing.T) {
 		t.Fatal(p.JobBlocked(plain))
 	}
 	j := p.Add(Spec{Project: "b", Count: 2, MemoryNeed: 4 * gib})
-	if p.JobBlocked(j) != "" {
-		t.Fatal("held while no running task has a need")
-	}
-	startMeasured(t, p, start.Add(2*tick))
 	if p.JobBlocked(j) != MemoryNeed {
 		t.Fatal("a need did not fit and was not held")
 	}
@@ -103,7 +98,7 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 	big := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 10 * gib})
 	other := p.Add(Spec{Project: "c", Count: 1})
 	p.SetMemory(12*gib, true, nil) // big: 2G set aside + 10G + 1G > 12G
-	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryNeed || p.JobBlocked(other) != "" {
+	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.JobBlocked(other) != "" {
 		t.Fatal(p.JobBlocked(big), p.JobBlocked(small), p.JobBlocked(other))
 	}
 	p.SetMemory(13*gib, true, nil)
@@ -112,29 +107,42 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 	}
 }
 
-// A job too large for free memory holds later jobs with a need, and
-// starts once no running task has one, whatever else still runs.
-func TestMemoryNeedOversizedStartsAfterNeedsDrain(t *testing.T) {
+// A job that would not fit even once the running tasks with a need exit
+// holds every other job behind it, so a stream of plain work cannot starve
+// it, and starts when the pool empties.
+func TestMemoryNeedOversizedDrainsThePool(t *testing.T) {
 	p := New(16, 0, tick)
-	plain := p.Add(Spec{Project: "c", Count: 2})
-	startMeasured(t, p, start)
+	plain := p.Add(Spec{Project: "c", Count: 4})
+	y := startMeasured(t, p, start)
 	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 1 * gib})
 	x := startMeasured(t, p, start.Add(tick))
 	huge := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 100 * gib})
 	p.SetMemory(60*gib, true, map[*Task]uint64{x: gib})
-	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != MemoryNeed || p.JobBlocked(plain) != "" {
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.JobBlocked(plain) != MemoryTurn {
 		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small), p.JobBlocked(plain))
 	}
 	p.Finish(x, 0, 0)
 	p.SetMemory(60*gib, true, nil)
-	if p.JobBlocked(huge) != "" {
-		t.Fatal("still held with no task with a need running:", p.JobBlocked(huge))
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(plain) != MemoryTurn {
+		t.Fatal("plain work took the turn:", p.JobBlocked(huge), p.JobBlocked(plain))
 	}
-	if y := p.Next(start.Add(2 * tick)); y == nil || y.Job != huge {
-		t.Fatal("the oversized job did not start next:", y)
+	p.Finish(y, 0, 0)
+	if z := p.Next(start.Add(2 * tick)); z == nil || z.Job != huge {
+		t.Fatal("the oversized job did not start in the empty pool:", z)
 	}
-	if p.JobBlocked(small) != MemoryNeed {
-		t.Fatal("a small job started beside the oversized one")
+}
+
+// One that would fit once the tasks with a need exit holds only them.
+func TestMemoryNeedFirstHeldLetsPlainWorkRun(t *testing.T) {
+	p := New(16, 0, tick)
+	plain := p.Add(Spec{Project: "c", Count: 4})
+	startMeasured(t, p, start)
+	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 4 * gib})
+	x := startMeasured(t, p, start.Add(tick))
+	big := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 8 * gib})
+	p.SetMemory(6*gib, true, map[*Task]uint64{x: 4 * gib}) // 8G + 1G fits in 6G + 4G
+	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.JobBlocked(plain) != "" {
+		t.Fatal(p.JobBlocked(big), p.JobBlocked(small), p.JobBlocked(plain))
 	}
 }
 
@@ -203,5 +211,21 @@ func TestMemoryPeakStopsAtCap(t *testing.T) {
 	p.SetMemory(20*gib, true, map[*Task]uint64{x: 9 * gib})
 	if j.Need() != 4*gib || x.Memory != 9*gib {
 		t.Fatal(j.Need(), x.Memory)
+	}
+}
+
+// A job with a task running is making progress: it holds no one behind it,
+// even when its next task does not fit.
+func TestMemoryNeedRunningJobHoldsNoOne(t *testing.T) {
+	p := New(16, 0, tick)
+	huge := p.Add(Spec{Project: "a", Count: 2, MemoryNeed: 100 * gib})
+	x := startMeasured(t, p, start)
+	plain := p.Add(Spec{Project: "c", Count: 1})
+	small := p.Add(Spec{Project: "b", Count: 1, MemoryNeed: 1 * gib})
+	p.SetMemory(60*gib, true, map[*Task]uint64{x: gib})
+	// The small job, with nothing running, is first in line instead: it
+	// would fit once the huge task exits, so plain work still starts.
+	if p.JobBlocked(small) != MemoryNeed || p.JobBlocked(huge) != MemoryTurn || p.JobBlocked(plain) != "" {
+		t.Fatal(p.JobBlocked(small), p.JobBlocked(huge), p.JobBlocked(plain))
 	}
 }

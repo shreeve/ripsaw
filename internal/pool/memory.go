@@ -10,17 +10,22 @@ package pool
 // raises the job's need to the largest use seen.
 //
 // Jobs with a need start in the usual fair order. While the first of them
-// does not fit, other jobs with a need wait behind it, so a stream of
-// smaller tasks cannot take every freed gigabyte and starve a larger one.
-// A need never holds a start while no running task has one: a job too
-// large for the free memory still runs once the tasks with a need drain,
-// rather than wait for every unrelated task to end.
+// with no task running does not fit, other jobs with a need wait behind
+// it, so a stream of smaller tasks cannot take every freed gigabyte and
+// starve a larger one. A job with a task running is making progress, and
+// holds no one.
+// If it would not fit even once the running tasks with a need exit, every
+// other job waits behind it too, until it fits or the pool is empty: an
+// empty pool always starts a task, so no job waits forever.
 //
-// Jobs with neither are unaffected: their memory shows up in the free
-// reading, and the memory pressure guard still applies.
+// Otherwise jobs with neither option are unaffected: their memory shows up
+// in the free reading, and the memory pressure guard still applies.
 
 // MemoryNeed is the hold reason while a declared need does not fit.
 const MemoryNeed = "memory need"
+
+// MemoryTurn is the hold reason behind the first job held for memory.
+const MemoryTurn = "memory turn"
 
 // MaxMemoryNeed bounds a declared need, so sums over live tasks cannot
 // overflow.
@@ -47,21 +52,24 @@ func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 	p.firstHeld = nil
 	var first *Job
 	for _, j := range p.Jobs {
-		if j.Need() > 0 && j.Waiting() > 0 && (first == nil || j.less(first)) && p.JobBlocked(j) == MemoryNeed {
+		if j.Need() > 0 && j.Running == 0 && j.Waiting() > 0 && (first == nil || j.less(first)) && p.JobBlocked(j) == MemoryNeed {
 			first = j
 		}
 	}
 	p.firstHeld = first
+	p.drainHeld = first != nil && first.Need()+MemoryMargin > p.free+p.needUse()
 }
 
-// needLive reports whether a running task has a need.
-func (p *Pool) needLive() bool {
+// needUse is the memory that running tasks with a need hold now, which
+// returns when they exit.
+func (p *Pool) needUse() uint64 {
+	var total uint64
 	for t := range p.Live {
 		if t.Job.Need() > 0 {
-			return true
+			total += t.Memory
 		}
 	}
-	return false
+	return total
 }
 
 // FreeMemory is the latest reading of memory new work can use, if any.
@@ -92,18 +100,19 @@ func (p *Pool) ReservedMemory() uint64 {
 	return total
 }
 
-// memoryBlock holds a start whose need does not fit. Without a reading it
-// never holds, nor while no running task has a need: work must make
-// progress, and the memory pressure guard still applies.
+// memoryBlock holds a start whose need does not fit, and starts behind the
+// first job held for memory. Without a reading it never holds, and an empty
+// pool always starts: work must make progress, and the memory pressure
+// guard still applies.
 func (p *Pool) memoryBlock(j *Job) string {
 	need := j.Need()
-	if need == 0 || j.Waiting() == 0 || !p.freeKnown || !p.needLive() {
+	if j.Waiting() == 0 || !p.freeKnown || len(p.Live) == 0 {
 		return ""
 	}
-	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 {
-		return MemoryNeed
+	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && (need > 0 || p.drainHeld) {
+		return MemoryTurn
 	}
-	if p.free < p.ReservedMemory()+need+MemoryMargin {
+	if need > 0 && p.free < p.ReservedMemory()+need+MemoryMargin {
 		return MemoryNeed
 	}
 	return ""

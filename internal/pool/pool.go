@@ -117,6 +117,7 @@ type Pool struct {
 	free            uint64 // memory new work can use, from the latest reading
 	freeKnown       bool
 	firstHeld       *Job // the first job held for memory, from the latest reading
+	drainHeld       bool // it needs more than tasks with a need can release
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
@@ -641,7 +642,7 @@ func (p *Pool) Next(now time.Time) *Task {
 	p.Live[x] = struct{}{}
 	delete(p.turn, j)
 	if j == p.firstHeld {
-		p.firstHeld = nil // its task now reserves its need
+		p.firstHeld, p.drainHeld = nil, false // its task now reserves its need
 	}
 	if group := p.paced[j.Label]; group != nil {
 		group.next = now.Add(DiskTrial)
