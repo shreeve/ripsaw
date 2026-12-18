@@ -2,10 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## Unreleased
+## v0.4.2 — 2026-12-18
 
 - The Mac app's charts redraw 10 times a second while Ripsaw is the active app and 4 times a second behind another app, instead of 30, which cut its GPU time from about 16% busy to about 2%. Redraws were nearly all of it, and macOS had flagged the app for heavy GPU use.
-- ⌘` opens and closes the Overview (⌘O still works), and ⌘G switches the CPU chart between Stacked and Heatmap. Both are in the View menu.
+- ⌘A opens and closes the Overview, in reach of ⌘1–⌘9 with one hand, and replaces ⌘O. In a text field ⌘A stays Select All. ⌘G switches the CPU chart between Stacked and Heatmap. Both are in the View menu.
 - The window opens with no control focused, so the theme menu no longer shows a focus ring until Tab moves into the window. The disk writes and flushes line no longer touches the divider below it.
 
 ## v0.4.1 — 2026-12-18

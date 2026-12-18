@@ -36,7 +36,7 @@ a config file the list contains only This Mac. A minimal example follows.
 }
 ```
 
-The Overview icon beside the switcher (⌘`, or ⌘O) opens a card for every host. Open
+The Overview icon beside the switcher (⌘A, outside a text field) opens a card for every host. Open
 the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
 returns to the local Mac. The Telemetry switch beside each host pauses or
 resumes its observers without changing any jobs. New hosts collect by default.

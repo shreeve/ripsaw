@@ -21,7 +21,7 @@ struct RipsawApp: App {
                     // control (the theme menu) and rings it. Start with no
                     // focus: Tab still moves into the window.
                     DispatchQueue.main.async {
-                        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeFirstResponder(nil)
+                        NSApp.windows.first { $0.canBecomeMain }?.makeFirstResponder(nil)
                     }
                 }
 
@@ -65,7 +65,7 @@ struct RipsawApp: App {
                     Button("Medium") { model.viewSize = 1 }.keyboardShortcut("0")
                 }
                 Button("Overview") { NotificationCenter.default.post(name:.toggleOverview,object:nil) }
-                    .keyboardShortcut("`")
+                    .keyboardShortcut("a")
                 Button(cpuStyle == .heatmap ? "Show Stacked CPU Chart" : "Show CPU Heatmap") {
                     cpuStyle = cpuStyle == .heatmap ? .stacked : .heatmap
                 }.keyboardShortcut("g")

@@ -1,24 +1,42 @@
 import SwiftUI
 
-/// The header button beside the host picker. ⌘` (View → Overview) and ⌘O
-/// toggle the popover.
+/// The header button beside the host picker. ⌘A (View → Overview) toggles
+/// the popover: one hand reaches it with ⌘1–⌘9. In a text field ⌘A stays
+/// Select All.
 struct HostsOverviewButton: View {
     @Bindable var m: Monitor
     var narrow = false
     @State private var open = false
+    @State private var monitor: Any?
+    @State private var window: NSWindow?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Button { open.toggle() } label: { label }
-            .keyboardShortcut("o")
-            .help("Overview of all hosts  ⌘`")
+            .help("Overview of all hosts  ⌘A")
             .accessibilityLabel("Overview of all hosts")
             .popover(isPresented:$open,arrowEdge:.bottom) {
                 HostsOverview(m:m) { open = false }
             }
             .onReceive(NotificationCenter.default.publisher(for:.toggleOverview)) { _ in open.toggle() }
-            .onAppear(perform:openAtLaunch)
+            .onAppear {
+                openAtLaunch()
+                // Ahead of the menu, so Edit → Select All keeps ⌘A only while typing.
+                monitor = monitor ?? NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
+                    let key = NSApp.keyWindow
+                    guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                          event.charactersIgnoringModifiers == "a", !editing(key?.firstResponder),
+                          open || (key != nil && key === window), m.sheet == nil else { return event }
+                    open.toggle()
+                    return nil
+                }
+            }
+            .onDisappear {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+            }
+            .background(WindowReader { window = $0 })
             .onChange(of:open) { if !open { openAtLaunch() } }
     }
 
@@ -46,6 +64,24 @@ struct HostsOverviewButton: View {
             open = true
         }
         #endif
+    }
+}
+
+/// A text view, or a SwiftUI field that takes keys itself, is being edited.
+private func editing(_ responder: NSResponder?) -> Bool {
+    responder is NSText || (responder as? NSTextField)?.isEditable == true
+}
+
+/// Reports the window a view sits in.
+private struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow?) -> Void
+    func makeNSView(context:Context) -> NSView { Probe(found:found) }
+    func updateNSView(_ view:NSView,context:Context) {}
+    private final class Probe: NSView {
+        let found: (NSWindow?) -> Void
+        init(found: @escaping (NSWindow?) -> Void) { self.found = found; super.init(frame:.zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() { found(window) }
     }
 }
 
