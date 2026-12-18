@@ -20,7 +20,7 @@ func freeSpace(dir string) (free, device uint64, ok bool) {
 	if syscall.Stat(dir, &st) != nil || syscall.Statfs(dir, &fs) != nil {
 		return 0, 0, false
 	}
-	return fs.Bavail * uint64(fs.Bsize), uint64(st.Dev), true
+	return fs.Bavail * spaceUnit(&fs), uint64(st.Dev), true
 }
 
 // diskDevice names the filesystem of a job with a disk need at submission.
