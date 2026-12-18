@@ -60,9 +60,10 @@ type reply struct {
 	// Prerequisites of a final reply as they finished, for result.json.
 	After []afterResult `json:"after,omitempty"`
 	// A final reply's limits as they ended, and inputs that never started.
-	Max       int `json:"max,omitempty"`
-	MaxLabel  int `json:"max_label,omitempty"`
-	Cancelled int `json:"cancelled,omitempty"`
+	Max        int    `json:"max,omitempty"`
+	MaxLabel   int    `json:"max_label,omitempty"`
+	MemoryNeed uint64 `json:"memory_need_bytes,omitempty"`
+	Cancelled  int    `json:"cancelled,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }
@@ -147,6 +148,10 @@ func send(c *net.UnixConn, r request) error {
 	// A plain "set" could silently ignore a new JSON field.
 	if r.Op == "set" && r.Changes.Disk != nil {
 		r.Op = "set-disk"
+	}
+	// An older pool would apply a --max beside the need and ignore the need.
+	if r.Op == "set" && r.Changes.JobNeed != nil {
+		r.Op = "set-need"
 	}
 	if r.Op == "set" && (r.Changes.JobMax != nil || r.Changes.LabelMax != nil) {
 		r.Op = "set-job"

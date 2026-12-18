@@ -48,6 +48,22 @@ func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 		}
 		t.Job.memoryPeak = max(t.Job.memoryPeak, bytes)
 	}
+	p.chooseFirstHeld()
+}
+
+// SetMemoryNeed changes a job's declared need (set --job --memory-need).
+// Zero removes it, so the hard limit is the need again. Running tasks of
+// the job reserve by the new need at once, and the largest use seen still
+// raises it. The first job held for memory is chosen again, so the next
+// dispatch judges every job by the new need.
+func (p *Pool) SetMemoryNeed(j *Job, need uint64) {
+	j.MemoryNeed = need
+	p.chooseFirstHeld()
+}
+
+// chooseFirstHeld picks the first job held for memory that would fit once
+// the running tasks with a need exit.
+func (p *Pool) chooseFirstHeld() {
 	// Judge each job on its own fit, not behind the previous first.
 	p.firstHeld = nil
 	var first *Job

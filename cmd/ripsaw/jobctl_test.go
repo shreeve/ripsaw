@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 // Each task waits for its own release file.
@@ -105,6 +107,76 @@ func TestSetJobMax(t *testing.T) {
 	}
 	if r := readResult(t, strings.TrimSpace(out.String())); r["max"] != 2.0 || r["code"] != 0.0 {
 		t.Fatal(r)
+	}
+}
+
+// set --job --memory-need corrects a job's need in place. Agents once gave
+// --memory-max 8G to tasks that used 0.5G: the cap counted as the need,
+// hundreds of waiting tasks held memory they never used, and CPUs sat idle
+// until the jobs were cancelled and resubmitted.
+func TestSetJobMemoryNeed(t *testing.T) {
+	startPool(t, 4)
+	var stderr bytes.Buffer
+	c := background(t, new(bytes.Buffer), &stderr, "run", "-l", "app:big", "-n", "3", "--memory-need", "4T", "--", "sh", "-c", gated)
+	v := until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.MemoryNeed
+	})
+	id := strconv.Itoa(v.Jobs[0].ID)
+	// Both changes in one call. The lowered need starts held work at once.
+	check(t, 0, "set", "--job", id, "--memory-need", "64M", "--max", "2")
+	until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 2 && v.Jobs[0].MemoryNeed == 64<<20 && v.Jobs[0].Max == 2
+	})
+	check(t, 0, "set", "--job", id, "--memory-need", "none")
+	until(t, func(v snapshot) bool { return v.Jobs[0].MemoryNeed == 0 })
+
+	if out := check(t, 1, "set", "--job", "99", "--memory-need", "1G"); !strings.Contains(out, "unknown or finished job 99") {
+		t.Fatal(out)
+	}
+	for _, bad := range [][]string{{"--memory-need", "1G"}, {"--job", id, "--memory-need", "1025T"}, {"--job", id, "--memory-need", "-1"},
+		{"--job", id, "--memory-need", "1G", "--cpus", "2"}, {"--label", "app:big", "--memory-need", "1G"}} {
+		check(t, 2, append([]string{"set"}, bad...)...)
+	}
+	for i := 1; i <= 3; i++ {
+		releaseTask(t, i)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err, stderr.String())
+	}
+	for _, notice := range []string{"job 1 --memory-need is now 64 MiB", "job 1 --max is now 2", "job 1 --memory-need is now none"} {
+		if !strings.Contains(stderr.String(), notice) {
+			t.Fatal(stderr.String())
+		}
+	}
+
+	// result.json carries the final need.
+	os.Remove(filepath.Join(os.Getenv("RIPSAW_HOME"), "go.1"))
+	var out bytes.Buffer
+	d := command("run", "--detach", "-l", "app:late", "--memory-need", "4T", "--", "sh", "-c", gated)
+	d.Stdout = &out
+	if err := d.Run(); err != nil {
+		t.Fatal(err)
+	}
+	v = until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && len(v.Tasks) == 1 })
+	check(t, 0, "set", "--job", strconv.Itoa(v.Jobs[0].ID), "--memory-need", "32M")
+	releaseTask(t, 1)
+	if r := readResult(t, strings.TrimSpace(out.String())); r["memory_need_bytes"] != float64(32<<20) || r["code"] != 0.0 {
+		t.Fatal(r)
+	}
+}
+
+// A need above the job's --memory-max could never be used, so it is
+// refused and the job keeps its need.
+func TestSetJobMemoryNeedAboveCap(t *testing.T) {
+	s := &server{pool: pool.New(4, 0, 100*time.Millisecond)}
+	j := s.pool.Add(pool.Spec{Project: "app", Label: "app:x", Count: 2, MemoryCap: 1 << 30})
+	set := func(need uint64) reply {
+		c := &client{request: request{Op: "set-need", ID: j.ID, Changes: changes{JobNeed: &need}}, out: make(chan reply, 1)}
+		s.setJob(c)
+		return <-c.out
+	}
+	if r := set(2 << 30); r.Code != 2 || r.Error != "--memory-need cannot exceed job 1's --memory-max of 1.0 GiB" || j.Need() != 1<<30 {
+		t.Fatal(r.Error, j.Need())
 	}
 }
 

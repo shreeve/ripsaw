@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- `set --job ID --memory-need SIZE` changes a submitted job's memory need in place, and `none` falls back to its `--memory-max`. A job whose `--memory-max` was far above its real use no longer has to be cancelled and resubmitted to stop its waiting tasks holding memory they never use: a lower need starts them at once if they fit.
+
 ## v0.4.0 — 2026-12-18
 
 - `run --memory-need 6G` starts each task only when that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, so memory-heavy batches can be submitted at once instead of throttled with a guessed `--max-label`. Status shows each job's need, each task's memory, and free and reserved memory, and a job waiting for memory tells its submitter once.

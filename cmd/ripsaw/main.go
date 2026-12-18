@@ -32,7 +32,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw update [--app | --cli-only] [--drain DURATION]
   ripsaw cancel [--waiting] ID [LABEL]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
-  ripsaw set --job ID --max n|none   or   ripsaw set --label project:job --max-label n|none
+  ripsaw set --job ID [--max n|none] [--memory-need size|none]
+  ripsaw set --label project:job --max-label n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--host-idle=false] [--cgroup auto|required|off] [--cpu-max CPUs]
                [--memory-high bytes]
@@ -431,7 +432,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
 			}
-			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
+			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.JobNeed != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
 			if len(r.Spec.After) > 0 && msg.Code == 2 && msg.Error == "unknown operation" {

@@ -230,8 +230,8 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | --- | --- |
 | `--max 3` | At most three live commands in this job, for example for three test devices. The default `0` adds no job limit. Each command can still use multiple CPUs. |
 | `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. A limit from `set --label` stays after its jobs finish. Other labels can keep running. |
-| `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Needs a delegated Linux pool with the memory controller, or macOS, where the pool checks each attempt's footprint every sample and kills it when it passes the limit. Without `--memory-need` it is also the need: each start waits until a task could grow that far. Omit it for ordinary jobs. |
-| `--memory-need 6G` | For tasks that each use gigabytes. Declare the most one task is expected to use; each start then waits until that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, and raises the need if one grows past it. Submit everything at once with this instead of guessing a `--max-label`. Jobs with a need wait behind the first of them that does not fit yet (`memory turn`). A need larger than can come free starts only in an empty pool, and the submitter is told; give a `--memory-need` below a `--memory-max` that is only a safety ceiling. The need is a reservation, not a stop: pair it with `--memory-max` at or above the need for a hard stop. |
+| `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Needs a delegated Linux pool with the memory controller, or macOS, where the pool checks each attempt's footprint every sample and kills it when it passes the limit. Without `--memory-need` it is also the need: each start waits until a task could grow that far, so a cap far above real use leaves CPUs idle. Fix a submitted job with `set --job ID --memory-need SIZE`, not cancel and resubmit. Omit it for ordinary jobs. |
+| `--memory-need 6G` | For tasks that each use gigabytes. Declare the most one task is expected to use; each start then waits until that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, and raises the need if one grows past it. Submit everything at once with this instead of guessing a `--max-label`. Jobs with a need wait behind the first of them that does not fit yet (`memory turn`). A need larger than can come free starts only in an empty pool, and the submitter is told; give a `--memory-need` below a `--memory-max` that is only a safety ceiling. Change it after submission with `set --job ID --memory-need SIZE`. The need is a reservation, not a stop: pair it with `--memory-max` at or above the need for a hard stop. |
 | `--on 6` or `--on timing` | Linux only. Start each attempt on an exact CPU list or a [named group](PLATFORMS.md#linux-cpu-placement). Ordinary jobs need no placement. |
 | `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
@@ -246,6 +246,12 @@ or `"$RS" set --label LABEL --max-label N` on **your own** label. Raising takes
 effect on the next scheduling pass. Lowering never stops a task; new starts
 wait until the live count is below the limit. An unknown or finished job is
 refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
+`"$RS" set --job ID --memory-need SIZE` (or `none`, to fall back to
+`--memory-max`) corrects a job's need the same way, alone or with `--max`. A
+lower need starts waiting tasks on the next pass if they fit; the job's running
+tasks set aside memory by the new need at once. A need above the job's
+`--memory-max` is refused (exit 2), and a need below a task's largest measured
+use stays at that use. `jobs[].memory_need_bytes` shows the need in force.
 A `set --label` limit is standing: it also holds later submissions with that
 exact label, and can be set before any of them exist, until
 `--max-label none` removes it. Remove it when your work is done. Status shows

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cgroup"
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 // A plain number is bytes. Optional suffixes are binary multiples.
@@ -39,8 +40,9 @@ type changes struct {
 	Sample, Idle *time.Duration
 	Disk         *string
 	// One outstanding job (request ID) or label (request Spec.Label).
-	JobMax   *int `json:",omitempty"`
-	LabelMax *int `json:",omitempty"`
+	JobMax   *int    `json:",omitempty"`
+	JobNeed  *uint64 `json:",omitempty"` // bytes, zero removes it
+	LabelMax *int    `json:",omitempty"`
 }
 
 func defaults() config {
@@ -149,8 +151,18 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	f.Func("max", maxHelp, limit(&values.limit))
 	var job, labelLimit int
 	var label string
+	var need uint64
 	if r.Op == "set" {
-		f.IntVar(&job, "job", 0, "change --max of this running job")
+		f.IntVar(&job, "job", 0, "change --max or --memory-need of this running job")
+		f.Func("memory-need", "with --job, that job's --memory-need, e.g. 2G (0 or none removes it)", func(raw string) error {
+			if raw == "none" || raw == "0" {
+				need = 0
+				return nil
+			}
+			n, err := memorySize(raw)
+			need = uint64(n)
+			return err
+		})
 		f.StringVar(&label, "label", "", "set a standing --max-label for this exact label, kept for later jobs")
 		f.Func("max-label", "with --label, the new limit (0 or none removes it)", limit(&labelLimit))
 	}
@@ -198,21 +210,33 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	// One job or one label at a time, never mixed with pool settings.
 	switch {
 	case job != 0 || label != "":
-		want := []string{"job", "max"}
+		want := []string{"job", "max", "memory-need"}
 		if label != "" {
 			want = []string{"label", "max-label"}
 		}
-		if job < 0 || len(seen) != 2 || !slices.Contains(seen, want[0]) || !slices.Contains(seen, want[1]) {
-			return cfg, fail(2, "use set --job ID --max N or set --label L --max-label N")
+		other := slices.ContainsFunc(seen, func(name string) bool { return !slices.Contains(want, name) })
+		if job < 0 || other || len(seen) < 2 || !slices.Contains(seen, want[0]) {
+			return cfg, fail(2, "use set --job ID with --max N, --memory-need SIZE or both, or set --label L --max-label N")
 		}
-		if job > 0 {
-			r.ID, r.Changes = job, changes{JobMax: &values.limit}
-		} else {
+		if job == 0 {
 			r.Spec.Label, r.Changes = label, changes{LabelMax: &labelLimit}
+			return cfg, -1
+		}
+		r.ID, r.Changes = job, changes{}
+		if slices.Contains(seen, "max") {
+			r.Changes.JobMax = &values.limit
+		}
+		if slices.Contains(seen, "memory-need") {
+			if need > pool.MaxMemoryNeed {
+				return cfg, fail(2, "--memory-need is at most 1024T")
+			}
+			r.Changes.JobNeed = &need
 		}
 		return cfg, -1
 	case none || slices.Contains(seen, "max-label"):
 		return cfg, fail(2, "none and --max-label need --job or --label")
+	case slices.Contains(seen, "memory-need"):
+		return cfg, fail(2, "--memory-need needs --job")
 	}
 	if r.Op == "set" && r.Changes == (changes{}) {
 		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --idle, --job or --label")
