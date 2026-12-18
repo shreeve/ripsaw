@@ -76,17 +76,18 @@ type server struct {
 	history      map[int]string // outcomes of recently finished jobs
 }
 type batch struct {
-	submittedMS  int64
-	firstStartMS int64
-	diskNotified bool
-	sums         finishedSums
-	failures     []failure // latest tasks that failed for good
-	solo         *soloView
-	client       *client
-	result       reply
-	cleanup      string        // the latest attempt cleanup failure, if any
-	after        []afterResult // prerequisites as they finished
-	hostWide     string        // why a solo given --on still has the whole pool
+	submittedMS    int64
+	firstStartMS   int64
+	diskNotified   bool
+	memoryNotified bool // told its submitter that it waits for memory
+	sums           finishedSums
+	failures       []failure // latest tasks that failed for good
+	solo           *soloView
+	client         *client
+	result         reply
+	cleanup        string        // the latest attempt cleanup failure, if any
+	after          []afterResult // prerequisites as they finished
+	hostWide       string        // why a solo given --on still has the whole pool
 }
 type process struct {
 	pid        int

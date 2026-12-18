@@ -97,6 +97,21 @@ func (s *server) measureMemory(reading meter.Reading, now time.Time) {
 		free, ok = room, true
 	}
 	s.pool.SetMemory(free, ok, use)
+	s.noticeMemoryWait(free)
+}
+
+// noticeMemoryWait tells a submitter once why its job waits for memory: it
+// may wait long, and the need may come only from its --memory-max.
+func (s *server) noticeMemoryWait(free uint64) {
+	for _, j := range s.pool.Jobs {
+		b := s.jobs[j]
+		if b == nil || b.memoryNotified || j.Need() == 0 || j.Waiting() == 0 || s.pool.JobBlocked(j) != pool.MemoryNeed {
+			continue
+		}
+		b.memoryNotified = true
+		s.tell(j, fmt.Sprintf("job %d waits for memory: a task may need %s (--memory-need, else --memory-max), and %s is free with %s set aside for running tasks. Running tasks continue.",
+			j.ID, bytesText(j.Need()), bytesText(free), bytesText(s.pool.ReservedMemory())))
+	}
 }
 
 // freshMemory reads free memory again before a start that depends on it,

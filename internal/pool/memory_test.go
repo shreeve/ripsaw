@@ -108,9 +108,9 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 }
 
 // A job that would not fit even once the running tasks with a need exit
-// holds every other job behind it, so a stream of plain work cannot starve
-// it, and starts when the pool empties.
-func TestMemoryNeedOversizedDrainsThePool(t *testing.T) {
+// holds no one: it would hold them as long as unrelated work runs. It
+// starts when the pool is empty.
+func TestMemoryNeedOversizedHoldsNoOne(t *testing.T) {
 	p := New(16, 0, tick)
 	plain := p.Add(Spec{Project: "c", Count: 4})
 	y := startMeasured(t, p, start)
@@ -118,14 +118,10 @@ func TestMemoryNeedOversizedDrainsThePool(t *testing.T) {
 	x := startMeasured(t, p, start.Add(tick))
 	huge := p.Add(Spec{Project: "a", Count: 1, MemoryNeed: 100 * gib})
 	p.SetMemory(60*gib, true, map[*Task]uint64{x: gib})
-	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.JobBlocked(plain) != MemoryTurn {
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != "" || p.JobBlocked(plain) != "" {
 		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small), p.JobBlocked(plain))
 	}
 	p.Finish(x, 0, 0)
-	p.SetMemory(60*gib, true, nil)
-	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(plain) != MemoryTurn {
-		t.Fatal("plain work took the turn:", p.JobBlocked(huge), p.JobBlocked(plain))
-	}
 	p.Finish(y, 0, 0)
 	if z := p.Next(start.Add(2 * tick)); z == nil || z.Job != huge {
 		t.Fatal("the oversized job did not start in the empty pool:", z)

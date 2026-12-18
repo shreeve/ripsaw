@@ -13,13 +13,13 @@ package pool
 // with no task running does not fit, other jobs with a need wait behind
 // it, so a stream of smaller tasks cannot take every freed gigabyte and
 // starve a larger one. A job with a task running is making progress, and
-// holds no one.
-// If it would not fit even once the running tasks with a need exit, every
-// other job waits behind it too, until it fits or the pool is empty: an
-// empty pool always starts a task, so no job waits forever.
+// holds no one; nor does one that would not fit even once the running
+// tasks with a need exit, or it would hold them for as long as unrelated
+// work runs. Such a job starts when enough memory comes free, or in an
+// empty pool.
 //
-// Otherwise jobs with neither option are unaffected: their memory shows up
-// in the free reading, and the memory pressure guard still applies.
+// Jobs with neither option are never held for memory: their memory shows
+// up in the free reading, and the memory pressure guard still applies.
 
 // MemoryNeed is the hold reason while a declared need does not fit.
 const MemoryNeed = "memory need"
@@ -51,13 +51,14 @@ func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 	// Judge each job on its own fit, not behind the previous first.
 	p.firstHeld = nil
 	var first *Job
+	room := p.free + p.needUse()
 	for _, j := range p.Jobs {
-		if j.Need() > 0 && j.Running == 0 && j.Waiting() > 0 && (first == nil || j.less(first)) && p.JobBlocked(j) == MemoryNeed {
+		if j.Need() > 0 && j.Need()+MemoryMargin <= room && j.Running == 0 && j.Waiting() > 0 &&
+			(first == nil || j.less(first)) && p.JobBlocked(j) == MemoryNeed {
 			first = j
 		}
 	}
 	p.firstHeld = first
-	p.drainHeld = first != nil && first.Need()+MemoryMargin > p.free+p.needUse()
 }
 
 // needUse is the memory that running tasks with a need hold now, which
@@ -100,19 +101,19 @@ func (p *Pool) ReservedMemory() uint64 {
 	return total
 }
 
-// memoryBlock holds a start whose need does not fit, and starts behind the
-// first job held for memory. Without a reading it never holds, and an empty
-// pool always starts: work must make progress, and the memory pressure
-// guard still applies.
+// memoryBlock holds a start whose need does not fit, and starts with a need
+// behind the first job held for memory. Without a reading it never holds,
+// and an empty pool always starts: work must make progress, and the memory
+// pressure guard still applies.
 func (p *Pool) memoryBlock(j *Job) string {
 	need := j.Need()
-	if j.Waiting() == 0 || !p.freeKnown || len(p.Live) == 0 {
+	if need == 0 || j.Waiting() == 0 || !p.freeKnown || len(p.Live) == 0 {
 		return ""
 	}
-	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && (need > 0 || p.drainHeld) {
+	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 {
 		return MemoryTurn
 	}
-	if need > 0 && p.free < p.ReservedMemory()+need+MemoryMargin {
+	if p.free < p.ReservedMemory()+need+MemoryMargin {
 		return MemoryNeed
 	}
 	return ""

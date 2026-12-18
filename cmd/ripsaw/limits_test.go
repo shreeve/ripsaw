@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,8 @@ func TestMemoryNeed(t *testing.T) {
 	check(t, 2, "run", "--memory-need", "1025T", "--", "true")
 	job := command("run", "-l", "app:big", "-n", "2", "--memory-need", "4T", "--", "sh", "-c",
 		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+	var notices bytes.Buffer
+	job.Stderr = &notices
 	if err := job.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +67,10 @@ func TestMemoryNeed(t *testing.T) {
 	}
 	if err := job.Wait(); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(notices.String(), "waits for memory: a task may need 4096.0 GiB") ||
+		strings.Count(notices.String(), "waits for memory") != 1 {
+		t.Fatal(notices.String())
 	}
 }
 
