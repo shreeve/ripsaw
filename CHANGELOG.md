@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## Unreleased
+## v0.4.1 — 2026-12-18
 
 - `set --job ID --memory-need SIZE` changes a submitted job's memory need in place, and `none` falls back to its `--memory-max`. A job whose `--memory-max` was far above its real use no longer has to be cancelled and resubmitted to stop its waiting tasks holding memory they never use: a lower need starts them at once if they fit.
 - `run --disk-need 5G` starts each task only when the filesystem of its working directory has that much free, beyond the full need of every running task with a need there and a 2 GiB margin. Several builds submitted at once then start as space allows, instead of each checking `df` and all starting together. Status shows each job's need, free space and space set aside, and a job waiting for disk space tells its submitter once. Even an empty pool starts a task only if its need fits in free space.
