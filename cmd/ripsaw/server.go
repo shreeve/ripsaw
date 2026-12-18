@@ -64,10 +64,12 @@ type server struct {
 	memory        pressure.Reading
 	memorySince   time.Time
 	memoryAt      time.Time // the latest free memory reading
-	// The last out-of-memory count and when it last rose.
+	// The last out-of-memory count, when a kill last held new work and
+	// what ran out then: pressure.OOMPool or OOMHost.
 	oomCount     uint64
 	oomKnown     bool
 	oomAt        time.Time
+	oomScope     string
 	starts       uint64
 	done, failed uint64 // terminal outcomes since this process started
 	part         partition
@@ -754,7 +756,14 @@ func (s *server) finished(e exit) {
 	j := t.Job
 	b := s.jobs[j]
 	cleanup := e.cleanup
+	memory := "" // why the attempt was killed for memory, if it was
+	if r.overMemory {
+		memory = memoryLimit
+	}
 	if r.group != nil {
+		if e.code != 0 {
+			memory = s.memoryKill(t, s.groups.Killed(r.group))
+		}
 		if total, ok := r.group.CPU(); ok {
 			// The group already includes CPU time reported by Wait.
 			e.cpu = max(e.cpu, total)
@@ -782,24 +791,31 @@ func (s *server) finished(e exit) {
 	if s.cfg.trace {
 		// Finish applies a service floor to sub-millisecond commands. Keep
 		// that fairness charge separate from actual CPU in the trace.
-		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d service_us=%d drain_us=%d exit_post_us=%d",
-			measured.Microseconds(), t.CPU.Microseconds(), e.posted.Sub(e.waited).Microseconds(), postDelay.Microseconds()))
+		killed := ""
+		if memory != "" {
+			killed = " killed=" + strconv.Quote(memory)
+		}
+		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d service_us=%d drain_us=%d exit_post_us=%d%s",
+			measured.Microseconds(), t.CPU.Microseconds(), e.posted.Sub(e.waited).Microseconds(), postDelay.Microseconds(), killed))
 	}
-	if !j.Cancelled && e.code != 0 && t.Try > j.Retries {
-		b.fail(t.Index, e.code)
+	final := !j.Cancelled && e.code != 0 && t.Try > j.Retries
+	if final {
+		// A program can itself exit 124. Only the pool's final
+		// deadline should produce a timeout diagnostic.
+		why := memory
+		if cleanup != nil {
+			why = b.cleanup
+		} else if why == "" && r.stopped == 124 {
+			why = "timeout"
+		}
+		b.fail(t.Index, e.code, why)
 		b.result.Code = 1
 		if j.Count == 1 {
-			b.result.Code = e.code
-			// A program can itself exit 124. Only the pool's final
-			// deadline should produce a timeout diagnostic.
-			if cleanup != nil {
-				b.result.Error = b.cleanup
-			} else if r.overMemory {
-				b.result.Error = "memory limit"
-			} else if r.stopped == 124 {
-				b.result.Error = "timeout"
-			}
+			b.result.Code, b.result.Error = e.code, why
 		}
+	}
+	if memory != "" && !(final && j.Count == 1) {
+		s.tell(j, fmt.Sprintf("job %d task %d try %d killed: %s", j.ID, t.Index, t.Try, memory))
 	}
 	s.complete(j)
 }
@@ -854,31 +870,58 @@ func (s *server) complete(j *pool.Job) {
 
 // outOfMemory reads the pool cgroup's own limit kills, or the host's kills
 // when the pool has no cgroup that can carry a memory limit.
-func (s *server) outOfMemory() (uint64, bool) {
+func (s *server) outOfMemory() (uint64, string, bool) {
 	if n, ok := s.groups.OutOfMemory(); ok {
-		return n, true
+		return n, pressure.OOMPool, true
 	}
-	return meter.OOMKills()
+	n, ok := meter.OOMKills()
+	return n, pressure.OOMHost, ok
 }
 
 // Hold new work for a minute after an out-of-memory kill. The first reading
 // only sets the baseline: kills before the pool started are history.
-func (s *server) afterKills(reading pressure.Reading, now time.Time, n uint64, ok bool) pressure.Reading {
+func (s *server) afterKills(reading pressure.Reading, now time.Time, n uint64, scope string, ok bool) pressure.Reading {
 	if ok {
 		if s.oomKnown && n > s.oomCount {
-			s.oomAt = now
+			s.oomAt, s.oomScope = now, scope
 		}
 		s.oomCount, s.oomKnown = n, true
 	}
 	if !s.oomAt.IsZero() && now.Sub(s.oomAt) < pressure.OOMHold {
-		return reading.AfterOOM()
+		return reading.AfterOOM(s.oomScope)
 	}
 	return reading
 }
 
+// memoryLimit is the error of an attempt killed at its own --memory-max.
+const memoryLimit = "memory limit"
+
+// memoryKill names a Linux attempt's memory kill and logs it. A kill from
+// above its own limit also holds new work, as the pool's out-of-memory
+// count does: that count misses the host's kills, and a pool kill can
+// reach the attempt's exit before the next sample.
+func (s *server) memoryKill(t *pool.Task, k cgroup.Kill) string {
+	var why, scope string
+	switch k {
+	case cgroup.LimitKill:
+		why = memoryLimit
+	case cgroup.PoolKill:
+		why, scope = "pool out of memory", pressure.OOMPool
+	case cgroup.HostKill:
+		why, scope = "host out of memory", pressure.OOMHost
+	default:
+		return ""
+	}
+	if scope != "" {
+		s.oomAt, s.oomScope = time.Now(), scope
+	}
+	fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: killed by the kernel, %s\n", t.Job.ID, t.Job.Label, t.Index, t.Try, why)
+	return why
+}
+
 func (s *server) observeMemory(reading pressure.Reading) {
-	n, ok := s.outOfMemory()
-	reading = s.afterKills(reading, time.Now(), n, ok)
+	n, scope, ok := s.outOfMemory()
+	reading = s.afterKills(reading, time.Now(), n, scope, ok)
 	s.pool.SetPressure(reading.State)
 	if s.memory.State != reading.State {
 		s.memorySince = time.Now()

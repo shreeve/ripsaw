@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -158,6 +159,16 @@ func TestDelegatedPool(t *testing.T) {
 		t.Fatal("adopted attempt's child survived its timeout")
 	}
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && len(v.Jobs) == 0 && v.Balance == 1 })
+
+	// A task past its own limit fails as its own. tail holds one endless
+	// line; with swap the kernel would page it out rather than kill it.
+	eat := func(n int64) string {
+		return fmt.Sprintf(`{ echo 0 > /sys/fs/cgroup$(cut -c4- /proc/self/cgroup)/memory.swap.max; } 2>/dev/null
+			head -c %d /dev/zero | tail > /dev/null`, n)
+	}
+	if msg := check(t, 137, "run", "--memory-max", "32M", "--", "sh", "-c", eat(128<<20)); !strings.Contains(msg, "ripsaw: memory limit") {
+		t.Fatal("own limit:", msg)
+	}
 	check(t, 0, "run", "--memory-max", "32M", "--", "true")
 	check(t, 0, "stop")
 	if err := srv.Wait(); err != nil {
@@ -165,6 +176,32 @@ func TestDelegatedPool(t *testing.T) {
 	}
 	if _, err := os.Stat(work); !os.IsNotExist(err) {
 		t.Fatal("leaked work group", err)
+	}
+
+	// A task the pool's limit takes is told apart from its own limit, and
+	// holds new work. This needs a pool unit with a MemoryMax of at most
+	// 1 GiB and OOMPolicy=continue, as the CI unit has, and a pool without
+	// --memory-high, which would throttle the task instead.
+	raw, _ := os.ReadFile(filepath.Join(filepath.Dir(work), "memory.max"))
+	if limit, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && limit <= 1<<30 {
+		srv = command("serve", "--cgroup=required", "--sample=40ms", "--host-idle=false")
+		srv.Stderr = os.Stderr
+		if err := srv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		until(t, func(v snapshot) bool { return v.PID == srv.Process.Pid })
+		if msg := check(t, 137, "run", "--memory-max", "2G", "--", "sh", "-c", eat(limit+64<<20)); !strings.Contains(msg, "ripsaw: pool out of memory") {
+			t.Fatal("pool limit:", msg)
+		}
+		if v := until(t, func(v snapshot) bool { return v.Memory.OOMScope != "" }); v.Memory.OOMScope != "pool" || !v.Pressure {
+			t.Fatal("pool guard:", v.Memory)
+		}
+		check(t, 0, "stop")
+		if err := srv.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Log("no pool memory limit; skipped the pool kill")
 	}
 	// With explicit opt-out the same service works using process sessions.
 	fallback := command("serve", "--cgroup=off", "--idle", "1m")

@@ -109,11 +109,11 @@ func TestLinuxMinuteAverageHoldsThroughTroughs(t *testing.T) {
 func TestAfterOOMRaisesButKeepsCritical(t *testing.T) {
 	v := 1.0
 	for _, in := range []Reading{{State: Normal, Value: &v}, {State: Warning}, {State: Unknown}, {State: High}} {
-		if r := in.AfterOOM(); r.State != High || r.Cause != CauseOOM || r.Value != in.Value {
+		if r := in.AfterOOM(OOMHost); r.State != High || r.Cause != CauseOOM || r.OOMScope != OOMHost || r.Value != in.Value {
 			t.Errorf("%+v: got %+v", in, r)
 		}
 	}
-	if r := (Reading{State: Critical}).AfterOOM(); r.State != Critical {
+	if r := (Reading{State: Critical}).AfterOOM(OOMPool); r.State != Critical {
 		t.Error("critical lowered")
 	}
 }

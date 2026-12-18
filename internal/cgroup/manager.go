@@ -57,6 +57,7 @@ type project struct {
 type Attempt struct {
 	dir     string
 	project *project
+	poolOOM uint64 // the pool cgroup's OutOfMemory count at the start
 }
 
 func (t Tree) Open(o Options) (*Manager, error) {
@@ -103,6 +104,44 @@ func (m *Manager) OutOfMemory() (uint64, bool) {
 		return 0, false
 	}
 	return counter(data, "oom")
+}
+
+// Kill is why the kernel's OOM killer took a process of an attempt.
+type Kill int
+
+const (
+	NoKill    Kill = iota
+	LimitKill      // the attempt reached its own memory.max
+	PoolKill       // the pool's cgroup reached its memory.max
+	HostKill       // the host, or a group above the pool, ran out
+)
+
+// Killed reads an attempt's memory.events before its group is removed.
+// Both counters are hierarchical: "oom" counts the times this group or one
+// below it reached its own memory.max, and "oom_kill" counts processes in it
+// killed by any OOM killer. A kill with no "oom" of its own came from above:
+// the pool's limit if the pool's local count rose during the attempt, else
+// the host. Without the memory controller nothing is known.
+func (m *Manager) Killed(a *Attempt) Kill {
+	if a == nil || !m.CanLimitMemory() {
+		return NoKill
+	}
+	data, err := read(a.dir, "memory.events")
+	if err != nil {
+		return NoKill
+	}
+	kills, _ := counter(data, "oom_kill")
+	own, _ := counter(data, "oom")
+	switch {
+	case kills == 0:
+		return NoKill
+	case own > 0:
+		return LimitKill
+	}
+	if n, ok := m.OutOfMemory(); ok && n > a.poolOOM {
+		return PoolKill
+	}
+	return HostKill
 }
 
 // Only write existing kernel control files. Missing facilities must stay missing.
@@ -240,6 +279,9 @@ func (m *Manager) Start(cmd *exec.Cmd, name string, weight int, memoryMax int64)
 	// A killed cgroup must never be reused for a retry.
 	dir, err := os.MkdirTemp(p.dir, "attempt-")
 	a := &Attempt{dir: dir, project: p}
+	if m.memory {
+		a.poolOOM, _ = m.OutOfMemory()
+	}
 	// Apply a requested ceiling before any code runs, including on retries.
 	// Fail the whole attempt if only one child runs out of memory.
 	if err == nil && memoryMax > 0 {
@@ -461,5 +503,10 @@ func (m *Manager) Resume(dir, name string) (*Attempt, error) {
 	if !m.Enabled() || p == nil || !within(dir, p.dir, "attempt-") {
 		return nil, fmt.Errorf("unexpected attempt group %q", dir)
 	}
-	return &Attempt{dir: dir, project: p}, nil
+	// A kill during the handover itself would be counted as the host's.
+	a := &Attempt{dir: dir, project: p}
+	if m.memory {
+		a.poolOOM, _ = m.OutOfMemory()
+	}
+	return a, nil
 }

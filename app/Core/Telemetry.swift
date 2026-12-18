@@ -117,6 +117,8 @@ struct Share: Codable, Equatable {
 
 struct Failure: Codable, Equatable {
     let index, code: Int
+    /// Why, when the pool knows: "memory limit", "pool out of memory", "host out of memory", "timeout".
+    let error: String?
 }
 
 struct Attempt: Decodable, Identifiable {
@@ -660,7 +662,7 @@ struct JobDetail {
         }
         if let list = job?.failures ?? p?.failures, !list.isEmpty {
             let latest = list.suffix(JobDetail.shownFailures).reversed()
-            failures = latest.map { "Task \($0.index.formatted()) · exit \($0.code)" }
+            failures = latest.map { "Task \($0.index.formatted()) · exit \($0.code)" + ($0.error.map { " · \($0)" } ?? "") }
             moreFailures = Swift.max(0,(p?.failed ?? job?.failed ?? 0) - failures.count)
         }
     }
