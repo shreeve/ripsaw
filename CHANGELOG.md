@@ -9,6 +9,7 @@ The main changes in each Ripsaw release, newest first.
 - `set --label L --max-label N` now sets a standing limit. It holds later submissions with that label after the current jobs finish, until `--max-label none` removes it, and it can be set before any job exists. Before, the limit ended with the jobs it was set on, so a cancelled job could release a whole batch at once. Standing limits appear in status as `label_limits` and survive `update` and keep an idle pool running, but not a reboot or crash.
 - A task killed for memory says why: `memory limit` (its own `--memory-max`), or on delegated Linux `pool out of memory` or `host out of memory` when the kernel took it although it was within its limit. The reason appears as the job's error, in a notice to the submitting client, in status and watch `failures[].error`, in the pool log and the trace. A pool or host kill holds new work for a minute, and status says which ran out (`memory.oom_scope`).
 - On Linux `--memory-max` also turns off swap for the attempt, so a task over its limit is stopped instead of paged out. Before, a host with swap let it run on, slowly.
+- A solo that cannot bound its wait names the job without a time limit, and status adds `solo.no_limit_job`.
 
 ## v0.3.3 — 2026-12-17
 
