@@ -114,9 +114,9 @@ struct Overview: View {
         .padding(.horizontal,14).frame(height:34)
         .foregroundStyle(m.session.stale ? Ink.warn : locked ? Color.white : r.pool.solo == nil ? Ink.good : Ink.warn)
         .background {
-            if m.session.stale { Color("RSWarnbg") }
+            if m.session.stale { themed("RSWarnbg") }
             else if locked { Ink.red }
-            else { (r.pool.solo == nil ? Color("RSP0") : Ink.warn).opacity(0.11) }
+            else { (r.pool.solo == nil ? themed("RSP0") : Ink.warn).opacity(0.11) }
         }.clipShape(RoundedRectangle(cornerRadius:9))
         .font(.system(size:12)).lineLimit(1)
     }
@@ -279,7 +279,7 @@ private struct WorkloadRow: View {
             HStack(spacing:10) {
                 if !member {
                     Image(systemName:finished ? "checkmark" : "terminal")
-                        .font(.system(size:14,weight:.semibold)).foregroundStyle(color)
+                        .font(.system(size:14,weight:.semibold)).foregroundStyle(workloadInk(group.band))
                         .frame(width:32,height:32).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
                 }
                 VStack(alignment:.leading,spacing:5) {
@@ -346,7 +346,7 @@ private struct WorkloadRow: View {
                     }
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
-                .background(Color("RSEdge").opacity(0.5))
+                .background(themed("RSEdge").opacity(0.5))
                 .clipShape(Capsule())
         }
         .frame(height:compact ? 6 : 8)
@@ -412,8 +412,8 @@ struct Machine: View {
         VStack(alignment:.leading,spacing:0) {
             Text("Exclusive access").font(.system(size:14,weight:.semibold)).frame(height:24).padding(.top,23)
             HStack(spacing:13) {
-                Image(systemName:"lock").font(.system(size:19)).foregroundStyle(Color("RST3"))
-                    .frame(width:41,height:41).background(Color("RSP3").opacity(0.13),in:RoundedRectangle(cornerRadius:11))
+                Image(systemName:"lock").font(.system(size:19)).foregroundStyle(themed("RST3"))
+                    .frame(width:41,height:41).background(themed("RSP3").opacity(0.13),in:RoundedRectangle(cornerRadius:11))
                 VStack(alignment:.leading,spacing:6) {
                     Text(m.endpoint.name).font(.system(size:19,weight:.semibold))
                     Text("Solo job \(String(s.id))").foregroundStyle(Ink.muted)
@@ -425,7 +425,7 @@ struct Machine: View {
                     Text(r.pool.queued > 0 ? "Other jobs are waiting" : "Exclusive access").foregroundStyle(Ink.bad).bold()
                     Text("Only this job starts tasks until its last task ends. Other programs can still use the CPU.").lineSpacing(3).fixedSize(horizontal:false,vertical:true)
                 }
-            }.padding(15).frame(maxWidth:.infinity,minHeight:105,alignment:.leading).background(Color("RSBadbg"),in:RoundedRectangle(cornerRadius:12))
+            }.padding(15).frame(maxWidth:.infinity,minHeight:105,alignment:.leading).background(themed("RSBadbg"),in:RoundedRectangle(cornerRadius:12))
             rule.padding(.vertical,15)
             Pair("Solo job",String(s.id)).frame(height:30)
             Pair("Label",s.label).frame(height:30)
@@ -489,11 +489,11 @@ struct Machine: View {
                 let motion: Animation? = continuous && !reduceMotion ? .smooth(duration:0.30) : nil
                 GeometryReader { geo in
                     ZStack(alignment:.leading) {
-                        Color("RSEdge")
-                        Color("RSP1").frame(width:geo.size.width*min(1,max(0,usage)))
+                        themed("RSEdge")
+                        themed("RSP1").frame(width:geo.size.width*min(1,max(0,usage)))
                             .animation(motion,value:usage)
                         if let used = ripsaw {
-                            Color("RSP0").frame(width:geo.size.width*min(1,max(0,used/Double(h.cpus))))
+                            themed("RSP0").frame(width:geo.size.width*min(1,max(0,used/Double(h.cpus))))
                                 .overlay(alignment:.trailing) { Ink.panel.frame(width:2) }
                                 .animation(motion,value:used)
                         }
@@ -539,7 +539,7 @@ struct Machine: View {
     func key(_ i: Int?,_ label: String,_ value: String,
              labelTemplate: String? = nil, valueTemplate: String? = nil) -> some View {
         HStack(spacing:5) {
-            Dot(i.map { Color("RSP\($0)") } ?? Color("RSEdge"))
+            Dot(i.map { themed("RSP\($0)") } ?? themed("RSEdge"))
             ZStack(alignment:.leading) {
                 if let labelTemplate { Text(labelTemplate).hidden() }
                 Text(label).fixedSize()
@@ -716,7 +716,7 @@ private struct CPUChartSwitch: View {
                 .font(.system(size:13,weight:.medium))
                 .foregroundStyle(selected ? Color.white : Ink.main)
                 .frame(width:81,height:24)
-                .background(selected ? Color.accentColor : .clear,in:RoundedRectangle(cornerRadius:6))
+                .background(selected ? themed("RSButtonEnd") : .clear,in:RoundedRectangle(cornerRadius:6))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -778,7 +778,7 @@ private struct TimeScaleSlider: View {
             // reversals. Render both from the same position in one pass.
             ZStack(alignment:.leading) {
                 Capsule().fill(Ink.muted.opacity(0.2)).frame(height:6)
-                Capsule().fill(Color.accentColor).frame(width:center,height:6)
+                Capsule().fill(themed("RSButtonEnd")).frame(width:center,height:6)
                 Capsule().fill(.white)
                     .overlay(Capsule().strokeBorder(.black.opacity(0.12)))
                     .shadow(color:.black.opacity(0.20),radius:2,y:1)

@@ -80,11 +80,11 @@ struct RipsawApp: App {
 extension Notification.Name { static let findJob = Notification.Name("Ripsaw.FindJob") }
 
 enum Ink {
-    static let paper = Color("RSPaper"), panel = Color("RSPanel"), shade = Color("RSShade")
-    static let main = Color("RSInk"), muted = Color("RSMuted"), line = Color("RSLine")
-    static let link = Color("RSAccent"), selected = Color("RSSelect")
-    static let good = Color("RSGood"), warn = Color("RSWarn"), bad = Color("RSBad")
-    static let bar = LinearGradient(colors:[Color("RSTop"),Color("RSBottom")],startPoint:.top,endPoint:.bottom)
+    static let paper = themed("RSPaper"), panel = themed("RSPanel"), shade = themed("RSShade")
+    static let main = themed("RSInk"), muted = themed("RSMuted"), line = themed("RSLine")
+    static let link = themed("RSAccent"), selected = themed("RSSelect")
+    static let good = themed("RSGood"), warn = themed("RSWarn"), bad = themed("RSBad")
+    static let bar = LinearGradient(colors:[themed("RSTop"),themed("RSBottom")],startPoint:.top,endPoint:.bottom)
     static let red = LinearGradient(colors:[Color(red:0.67,green:0.08,blue:0.18),Color(red:0.76,green:0.18,blue:0.25)],startPoint:.leading,endPoint:.trailing)
     static func index(_ label: String) -> Int {
         let root = String(label.prefix(while:{ $0 != ":" }))
@@ -94,7 +94,7 @@ enum Ink {
         return Int(((hash ^ (hash >> 15)) &+ 1) & 3)
     }
     static func project(_ label: String) -> Color {
-        Color("RSP\(index(label))")
+        themed("RSP\(index(label))")
     }
 }
 
@@ -116,7 +116,7 @@ struct Mark: View {
     var label: String
     var side: CGFloat = 28
     var body: some View {
-        let c = Color("RST\(Ink.index(label))")
+        let c = themed("RST\(Ink.index(label))")
         let icons = ["test":"flask","fixtures":"chevron.left.forwardslash.chevron.right","bundle":"shippingbox","lean":"square.3.layers.3d","docs":"doc.text","verify":"checkmark","watch":"eye"]
         let symbol = icons[String(label.split(separator:":").last ?? "")] ?? "terminal"
         SwiftUI.Group {
@@ -164,8 +164,8 @@ struct Pill: ButtonStyle {
             .foregroundStyle(primary ? Color.white : (destructive ? Ink.bad : Ink.main))
             .background {
                 if primary {
-                    Capsule().fill(LinearGradient(colors:[Color("RSButtonStart"),Color("RSButtonEnd")],startPoint:.top,endPoint:.bottom))
-                } else { Capsule().fill(Color("RSGlass")).overlay(Capsule().strokeBorder(Color("RSEdge").opacity(0.7))) }
+                    Capsule().fill(LinearGradient(colors:[themed("RSButtonStart"),themed("RSButtonEnd")],startPoint:.top,endPoint:.bottom))
+                } else { Capsule().fill(themed("RSGlass")).overlay(Capsule().strokeBorder(themed("RSEdge").opacity(0.7))) }
             }
             .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.5)
     }
@@ -177,7 +177,7 @@ struct Tool: View {
     init(_ icon: String,_ title: String,action:@escaping () -> Void) { self.icon = icon; self.title = title; self.action = action }
     var body: some View {
         Button(action:action) { Image(systemName:icon).font(.system(size:15)).frame(width:35,height:35)
-            .background(Color("RSGlass"),in:Circle()).overlay(Circle().strokeBorder(Color("RSEdge").opacity(0.7))).shadow(color:.black.opacity(0.07),radius:1,y:1) }
+            .background(themed("RSGlass"),in:Circle()).overlay(Circle().strokeBorder(themed("RSEdge").opacity(0.7))).shadow(color:.black.opacity(0.07),radius:1,y:1) }
             .help(title).accessibilityLabel(title)
     }
 }
@@ -235,6 +235,7 @@ struct Dashboard: View {
                 Image(nsImage:NSApp.applicationIconImage).resizable().interpolation(.high).frame(width:39,height:39).frame(width:32)
                 if !narrow { Text("Ripsaw").font(.system(size:18,weight:.bold)) }
                 Spacer()
+                ThemeMenu(m:m,narrow:narrow)
                 Tool(scheme == .dark ? "sun.max" : "moon","Toggle appearance") {
                     let dark = NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
                     m.appearance = dark ? "Light" : "Dark"
@@ -267,7 +268,7 @@ struct Dashboard: View {
             .padding(3)
             .background {
                 Capsule().fill(scheme == .dark ? Color.white.opacity(0.075) : Color(red:0.876,green:0.9,blue:0.93))
-                    .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : Color("RSEdge").opacity(0.9)) }
+                    .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : themed("RSEdge").opacity(0.9)) }
             }
     }
 
@@ -300,7 +301,7 @@ struct Dashboard: View {
         .background {
             if selected {
                 Capsule().fill(fill)
-                    .overlay { Capsule().strokeBorder(Color("RSEdge").opacity(0.85)) }
+                    .overlay { Capsule().strokeBorder(themed("RSEdge").opacity(0.85)) }
                     .shadow(color:.black.opacity(0.12),radius:1,y:1)
             }
         }
@@ -343,3 +344,84 @@ struct Dashboard: View {
         }.lineLimit(1).font(.system(size:12)).foregroundStyle(Ink.muted).padding(.horizontal,22).frame(height:42).background(Ink.bar)
     }
 }
+
+// MARK: - Themes
+
+/// Five color themes, each with a light and a dark set. A theme replaces
+/// every asset color the app draws with; Glass and the danger gradient stay.
+enum Theme: String, CaseIterable, Identifiable {
+    case apple, vibrant, forest, winter, pastel
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    static var current = Theme(rawValue:UserDefaults.standard.string(forKey:"theme") ?? "") ?? .apple
+    /// Stacked-chart band opacity at the bottom and top of each band's gradient.
+    /// Vibrant draws solid: translucent yellow over a dark page reads as mustard.
+    var bands: (Float,Float) { self == .vibrant ? (0.94,1.0) : (0.36,0.78) }
+
+    func rgb(_ role: String, dark: Bool) -> UInt32? { Theme.table["\(rawValue).\(dark ? "dark" : "light")"]?[role] }
+
+    private static let table: [String:[String:UInt32]] = {
+        var out: [String:[String:UInt32]] = [:]
+        for line in themeRoles.split(separator:"\n") {
+            let parts = line.split(separator:" ")
+            guard let key = parts.first else { continue }
+            var roles: [String:UInt32] = [:]
+            for pair in parts.dropFirst() {
+                let kv = pair.split(separator:"=")
+                if kv.count == 2, let v = UInt32(kv[1],radix:16) { roles[String(kv[0])] = v }
+            }
+            out[String(key)] = roles
+        }
+        return out
+    }()
+}
+
+/// A role color ("RSPaper", "RSL3", …) from the current theme, resolved for
+/// the light or dark appearance it is drawn in. Unknown roles use the asset catalog.
+func themed(_ role: String) -> Color {
+    Color(nsColor:NSColor(name:nil) { look in
+        let dark = look.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+        if let v = Theme.current.rgb(role,dark:dark) {
+            return NSColor(srgbRed:CGFloat(v >> 16 & 255)/255,green:CGFloat(v >> 8 & 255)/255,blue:CGFloat(v & 255)/255,alpha:1)
+        }
+        return NSColor(named:role) ?? .gray
+    })
+}
+
+/// The theme dropdown beside the appearance button.
+struct ThemeMenu: View {
+    @Bindable var m: Monitor
+    var narrow: Bool
+    var body: some View {
+        Menu {
+            Picker("Theme",selection:$m.theme) {
+                ForEach(Theme.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing:6) {
+                Image(systemName:"paintpalette")
+                if !narrow { Text(m.theme.title) }
+            }.font(.system(size:13,weight:.medium))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+        .padding(.horizontal,12).frame(height:35)
+        .background(themed("RSGlass"),in:Capsule())
+        .overlay(Capsule().strokeBorder(themed("RSEdge").opacity(0.7)))
+        .shadow(color:.black.opacity(0.07),radius:1,y:1)
+        .help("Color theme").accessibilityLabel("Color theme, " + m.theme.title)
+    }
+}
+
+// Generated from ~/Documents/Ripsaw-tests/critic/themes (roles.py): role=RRGGBB.
+private let themeRoles = """
+apple.light RSPaper=FFFFFF RSPanel=F5F5F7 RSShade=EEEEF1 RSTop=FAFAFB RSBottom=EFEFF2 RSLine=E5E5EA RSEdge=C1C1C6 RSInk=1D1D1F RSMuted=6E6E73 RSAccent=006EE6 RSSelect=DBECFF RSGood=22833A RSWarn=C93400 RSBad=D70015 RSGoodbg=E5F1E8 RSWarnbg=F9E7E0 RSBadbg=FAE0E3 RSButtonStart=268EFF RSButtonEnd=007AFF RSP0=34C759 RSP1=8E8E93 RSP2=AF52DE RSP3=FF9500 RSL0=5856D6 RSLI0=5856D6 RSL1=FF9500 RSLI1=CF7A00 RSL2=AF52DE RSLI2=AF52DE RSL3=30B0C7 RSLI3=2C9FB4 RSL4=00C7BE RSLI4=00A29A RSL5=FFCC00 RSLI5=B28E00 RST0=2BA249 RST1=8E8E93 RST2=AF52DE RST3=CF7A00
+apple.dark RSPaper=1E1E1E RSPanel=2A2A2C RSShade=313133 RSTop=323234 RSBottom=262628 RSLine=3A3A3C RSEdge=565659 RSInk=F5F5F7 RSMuted=98989D RSAccent=0A84FF RSSelect=183D62 RSGood=30D158 RSWarn=FF9F0A RSBad=FF453A RSGoodbg=22422A RSWarnbg=4B381A RSBadbg=4B2624 RSButtonStart=268EFF RSButtonEnd=007AFF RSP0=30D158 RSP1=8E8E93 RSP2=BF5AF2 RSP3=FF9F0A RSL0=5E5CE6 RSLI0=5E5CE6 RSL1=FF9F0A RSLI1=FF9F0A RSL2=BF5AF2 RSLI2=BF5AF2 RSL3=40C8E0 RSLI3=40C8E0 RSL4=63E6E2 RSLI4=63E6E2 RSL5=FFD60A RSLI5=FFD60A RST0=30D158 RST1=8E8E93 RST2=BF5AF2 RST3=FF9F0A
+vibrant.light RSPaper=FFFFFF RSPanel=F6F7FB RSShade=EDEFF6 RSTop=FAFBFD RSBottom=EFF1F7 RSLine=E3E6EF RSEdge=BABFCA RSInk=0F172A RSMuted=5B6475 RSAccent=1D4ED8 RSSelect=DFE6FA RSGood=008437 RSWarn=B56000 RSBad=DC2626 RSGoodbg=E0F4E8 RSWarnbg=F9EDE0 RSBadbg=FBE5E5 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00C853 RSP1=64748B RSP2=9333EA RSP3=FFE500 RSL0=2563EB RSLI0=2563EB RSL1=FFE500 RSLI1=A19100 RSL2=9333EA RSLI2=9333EA RSL3=00C853 RSLI3=00AB47 RSL4=FF7A00 RSLI4=E66E00 RSL5=E8202A RSLI5=E8202A RST0=00AB47 RST1=64748B RST2=9333EA RST3=A19100
+vibrant.dark RSPaper=0B0F1A RSPanel=121826 RSShade=18202E RSTop=18202E RSBottom=101522 RSLine=1F2937 RSEdge=444E5B RSInk=F9FAFB RSMuted=9CA3AF RSAccent=3B82F6 RSSelect=19325C RSGood=00E676 RSWarn=FFE500 RSBad=EF4444 RSGoodbg=093A2C RSWarnbg=3C3A15 RSBadbg=391A22 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00E676 RSP1=94A3B8 RSP2=A855F7 RSP3=FFEA00 RSL0=3B82F6 RSLI0=3B82F6 RSL1=FFEA00 RSLI1=FFEA00 RSL2=A855F7 RSLI2=A855F7 RSL3=00E676 RSLI3=00E676 RSL4=FF8A1A RSLI4=FF8A1A RSL5=FF3B3B RSLI5=FF3B3B RST0=00E676 RST1=94A3B8 RST2=A855F7 RST3=FFEA00
+forest.light RSPaper=F6F8F4 RSPanel=FFFFFF RSShade=F0F3EE RSTop=FFFFFF RSBottom=F3F6F2 RSLine=DDE5D9 RSEdge=B6C1B5 RSInk=1B2A20 RSMuted=5C6E60 RSAccent=2F6B3A RSSelect=DAE4DA RSGood=2F6B3A RSWarn=9E650A RSBad=D1343F RSGoodbg=DEE7DE RSWarnbg=F0E9D8 RSBadbg=F2E0DE RSButtonStart=4E8158 RSButtonEnd=2F6B3A RSP0=3F8F4E RSP1=9AAEA0 RSP2=B9D33F RSP3=7DB548 RSL0=2F6B3A RSLI0=2F6B3A RSL1=7DB548 RSLI1=6B9B3E RSL2=B9D33F RSLI2=81922C RSL3=2A8C82 RSLI3=2A8C82 RSL4=86C2AC RSLI4=689685 RSL5=4A7FA6 RSLI5=4A7FA6 RST0=3F8F4E RST1=7D8E82 RST2=81922C RST3=6B9B3E
+forest.dark RSPaper=1A2424 RSPanel=223030 RSShade=2A3937 RSTop=2B3A38 RSBottom=202C2C RSLine=34443F RSEdge=54645E RSInk=EEF2EC RSMuted=9DB0A8 RSAccent=A8CC00 RSSelect=455619 RSGood=A8CC00 RSWarn=F2C94C RSBad=FF5A5F RSGoodbg=36461D RSWarnbg=45452C RSBadbg=482F30 RSButtonStart=4E8158 RSButtonEnd=2F6B3A RSP0=A8CC00 RSP1=6F857D RSP2=24A89C RSP3=86D8D2 RSL0=F2F862 RSLI0=F2F862 RSL1=86D8D2 RSLI1=86D8D2 RSL2=24A89C RSLI2=24A89C RSL3=A8CC00 RSLI3=A8CC00 RSL4=6FD08C RSLI4=6FD08C RSL5=5CA8C8 RSLI5=5CA8C8 RST0=A8CC00 RST1=6F857D RST2=24A89C RST3=86D8D2
+winter.light RSPaper=F5F8FB RSPanel=FFFFFF RSShade=EFF3F7 RSTop=FFFFFF RSBottom=F3F6F9 RSLine=DCE5EE RSEdge=B5C0CC RSInk=14202E RSMuted=5A6B7D RSAccent=1D63C7 RSSelect=D7E3F4 RSGood=2F7D6B RSWarn=95631A RSBad=D1343F RSGoodbg=DDE9EA RSWarnbg=EEE9E1 RSBadbg=F1E0E4 RSButtonStart=3F7ACF RSButtonEnd=1D63C7 RSP0=3E8EDE RSP1=8DACBF RSP2=0B3D91 RSP3=74B9F0 RSL0=1D63C7 RSLI0=1D63C7 RSL1=74B9F0 RSLI1=598FBA RSL2=0B3D91 RSLI2=0B3D91 RSL3=45A1BF RSLI3=4299B5 RSL4=B3DAF7 RSLI4=7791A3 RSL5=5C7FA3 RSLI5=5C7FA3 RST0=3E8EDE RST1=7993A3 RST2=0B3D91 RST3=598FBA
+winter.dark RSPaper=0E1621 RSPanel=152131 RSShade=1B2A3C RSTop=1C2A3E RSBottom=131E2C RSLine=22344A RSEdge=42556B RSInk=E6EEF7 RSMuted=8EA3B8 RSAccent=5B9BF0 RSSelect=253E5F RSGood=5FB39E RSWarn=E8B04B RSBad=F05A64 RSGoodbg=1E353A RSWarnbg=3A3529 RSBadbg=3B242E RSButtonStart=3F7ACF RSButtonEnd=1D63C7 RSP0=5B9BF0 RSP1=6F8BA3 RSP2=2F62C4 RSP3=A9D2F8 RSL0=5B9BF0 RSLI0=5B9BF0 RSL1=A9D2F8 RSLI1=A9D2F8 RSL2=2F62C4 RSLI2=2F62C4 RSL3=6EC3DD RSLI3=6EC3DD RSL4=D9ECFC RSLI4=D9ECFC RSL5=7F9FC4 RSLI5=7F9FC4 RST0=5B9BF0 RST1=6F8BA3 RST2=2F62C4 RST3=A9D2F8
+pastel.light RSPaper=FFFDFB RSPanel=FFFFFF RSShade=F7F5F9 RSTop=FFFFFF RSBottom=F9F7FA RSLine=EEE9F2 RSEdge=C8C2CD RSInk=2A2633 RSMuted=6E6878 RSAccent=6C5CE7 RSSelect=EAE6F8 RSGood=337F5E RSWarn=97670D RSBad=CE445A RSGoodbg=E8F1EB RSWarnbg=F6EDDF RSBadbg=FAE7E8 RSButtonStart=8274EB RSButtonEnd=6C5CE7 RSP0=7CCBA8 RSP1=C9C3D6 RSP2=CDB5EF RSP3=F7D57E RSL0=9DBFE6 RSLI0=7A93B2 RSL1=F7D57E RSLI1=A38D54 RSL2=CDB5EF RSLI2=9785B0 RSL3=A6DBB4 RSLI3=749A7D RSL4=F8B9A3 RSLI4=B68878 RSL5=9BD9D7 RSLI5=6C9896 RST0=609D82 RST1=938F9D RST2=9785B0 RST3=A38D54
+pastel.dark RSPaper=1C1B22 RSPanel=24232C RSShade=2B2A35 RSTop=2C2A36 RSBottom=222129 RSLine=34323F RSEdge=565462 RSInk=F1EFF6 RSMuted=A6A2B3 RSAccent=A99BFF RSSelect=464164 RSGood=8FD1B5 RSWarn=F6DC92 RSBad=FF7A8A RSGoodbg=333F3F RSWarnbg=484238 RSBadbg=492E37 RSButtonStart=8274EB RSButtonEnd=6C5CE7 RSP0=8FD1B5 RSP1=6E6A7C RSP2=CBB4F0 RSP3=F6DC92 RSL0=9EC1EA RSLI0=9EC1EA RSL1=F6DC92 RSLI1=F6DC92 RSL2=CBB4F0 RSLI2=CBB4F0 RSL3=A9DDB6 RSLI3=A9DDB6 RSL4=F7B9A5 RSLI4=F7B9A5 RSL5=9FDAD9 RSLI5=9FDAD9 RST0=8FD1B5 RST1=6E6A7C RST2=CBB4F0 RST3=F6DC92
+"""

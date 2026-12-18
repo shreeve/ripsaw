@@ -4,7 +4,12 @@ import SwiftUI
 /// and blue, or gray (other programs, Idle and the overflow band).
 func workloadColor(_ band: Int?) -> Color {
     guard let band, (0..<6).contains(band) else { return Ink.muted }
-    return Color("RSL\(band)")
+    return themed("RSL\(band)")
+}
+/// The same label color, darkened or lightened enough to draw a glyph or text on the page.
+func workloadInk(_ band: Int?) -> Color {
+    guard let band, (0..<6).contains(band) else { return Ink.muted }
+    return themed("RSLI\(band)")
 }
 
 // A drag changes the time projection only. Keep it out of the sample and
@@ -49,6 +54,7 @@ struct ScrollingChart<Content: View>: View {
 
 struct Plot: View {
     static let leftAxisWidth: CGFloat = 38
+    static let rightAxisWidth: CGFloat = 22
 
     let history: History
     let mode: Trace
@@ -106,6 +112,8 @@ struct Plot: View {
                     }.frame(height:31)
                 }
             }
+            // The live end is on the right, so the scale repeats there.
+            if cpu { cpuAxis(ticks,ceiling:ceiling,alignment:.leading).frame(width:Self.rightAxisWidth) }
         }.font(.system(size:11)).foregroundStyle(Ink.muted)
             .focusable(cpu)
             .focused($focused)
@@ -232,8 +240,8 @@ struct Plot: View {
         }
         switch mode {
         case .cpu: return []
-        case .disk: return [trace(Color("RSP0")) { $0.system.read_bytes_per_sec },trace(Color("RSP1")) { $0.system.write_bytes_per_sec }]
-        case .network: return [trace(Color("RSP2")) { $0.system.rx_bytes_per_sec },trace(Color("RSP3")) { $0.system.tx_bytes_per_sec }]
+        case .disk: return [trace(themed("RSP0")) { $0.system.read_bytes_per_sec },trace(themed("RSP1")) { $0.system.write_bytes_per_sec }]
+        case .network: return [trace(themed("RSP2")) { $0.system.rx_bytes_per_sec },trace(themed("RSP3")) { $0.system.tx_bytes_per_sec }]
         }
     }
 
@@ -361,7 +369,7 @@ extension Plot {
         if cpu {
             for (prev,next) in bands {
                 if let s = prev.pool.solo {
-                    let c = s.exclusive ? Color("RSP2") : Color("RSP3")
+                    let c = s.exclusive ? themed("RSP2") : themed("RSP3")
                     ctx.fill(Path(CGRect(x:x(prev),y:0,width:x(next)-x(prev),height:baseline)),with:.color(c.opacity(0.16)))
                 }
             }
@@ -392,8 +400,8 @@ extension Plot {
             if center > 52 && center < size.width-52 {
                 let badge = Path(roundedRect:CGRect(x:center-51,y:4,width:102,height:22.5),cornerRadius:12)
                 ctx.fill(badge,with:.color(Ink.panel))
-                ctx.stroke(badge,with:.color(Color("RSP2")),lineWidth:1)
-                ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(Color("RST2")),at:CGPoint(x:center,y:15))
+                ctx.stroke(badge,with:.color(themed("RSP2")),lineWidth:1)
+                ctx.draw(Text("Solo · " + duration(span/1000)).font(.system(size:11,weight:.bold)).foregroundStyle(themed("RST2")),at:CGPoint(x:center,y:15))
             }
         }
         if let marker { ctx.fill(Path(CGRect(x:marker,y:0,width:1,height:baseline)),with:.color(Ink.muted)) }

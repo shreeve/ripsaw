@@ -29,7 +29,7 @@ struct HostsOverviewButton: View {
         .padding(.horizontal,narrow ? 0 : 15).frame(width:narrow ? 38 : nil,height:38)
         .background {
             Capsule().fill(scheme == .dark ? Color.white.opacity(open ? 0.14 : 0.075) : Color(red:0.876,green:0.9,blue:0.93).opacity(open ? 1 : 0.85))
-                .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : Color("RSEdge").opacity(0.9)) }
+                .overlay { Capsule().strokeBorder(contrast == .increased ? Ink.muted : themed("RSEdge").opacity(0.9)) }
         }
         .contentShape(Capsule())
     }
@@ -233,7 +233,7 @@ struct HostCardView: View {
         case .exclusive(let label)?:
             pill("lock.fill","Exclusive",white:true).background(Ink.red,in:Capsule()).help("Exclusive solo run: " + label)
         case .next(let label)?:
-            pill("clock","Solo next",white:false).background(Color("RSWarnbg"),in:Capsule()).help("Draining for a solo run: " + label)
+            pill("clock","Solo next",white:false).background(themed("RSWarnbg"),in:Capsule()).help("Draining for a solo run: " + label)
         case nil:
             EmptyView()
         }
@@ -302,7 +302,7 @@ struct HostCardView: View {
 
     private func part(_ color: String,_ name: String,_ value: Double?) -> some View {
         HStack(spacing:4) {
-            Circle().fill(Color(color)).frame(width:7,height:7)
+            Circle().fill(themed(color)).frame(width:7,height:7)
             Text(name).foregroundStyle(Ink.muted)
             Text(decimal(value)).fontWeight(.semibold).monospacedDigit()
         }
@@ -422,7 +422,7 @@ private struct CPUBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment:.leading) {
-                Color("RSEdge")
+                themed("RSEdge")
                 if let cpu { fills(cpu,width:geo.size.width) }
             }.clipShape(Capsule())
         }
@@ -431,10 +431,10 @@ private struct CPUBar: View {
     @ViewBuilder private func fills(_ cpu: CPUNow, width: CGFloat) -> some View {
         let total = Double(cpu.cpus)
         let used = min(1,max(0,(total - cpu.idle)/total))
-        Color("RSP1").frame(width:width*used).animation(motion,value:used)
+        themed("RSP1").frame(width:width*used).animation(motion,value:used)
         if let jobs = cpu.jobs, jobs > 0 {
             let share = min(1,max(0,jobs/total))
-            Color("RSP0").frame(width:width*share)
+            themed("RSP0").frame(width:width*share)
                 .overlay(alignment:.trailing) { Ink.paper.frame(width:2) }
                 .animation(motion,value:share)
         }
@@ -474,7 +474,7 @@ private struct CPUSpark: View {
         dashed(ctx,size,y:y(top))
         if let budget, let cpus, budget < cpus { dashed(ctx,size,y:y(Double(budget))) }
         let dark = scheme == .dark
-        let jobsColor = gray ? Ink.muted : Color("RSP0"), otherColor = gray ? Ink.muted : Color("RSP1")
+        let jobsColor = gray ? Ink.muted : themed("RSP0"), otherColor = gray ? Ink.muted : themed("RSP1")
         let w = size.width - 3
         for run in spark.runs {
             let xs = run.map { CGFloat($0.x)*w }
@@ -582,8 +582,8 @@ private struct ChipView: View {
     private var fill: Color {
         switch chip.tone {
         case .calm, .quiet: return Ink.shade
-        case .warn: return Color("RSWarnbg")
-        case .bad: return Color("RSBadbg")
+        case .warn: return themed("RSWarnbg")
+        case .bad: return themed("RSBadbg")
         }
     }
 }

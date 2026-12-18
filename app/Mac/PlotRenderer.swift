@@ -42,7 +42,7 @@ final class PlotMesh {
     var rangeOpacity: Float { cpu ? 0.63 : 0.19 }
 
     func opacity(_ track:PlotTrack) -> (Float,Float) {
-        return track.isBand ? (0.36,0.78) : cpu ? (0.14,0.30) : (0.13,0.13)
+        return track.isBand ? Theme.current.bands : cpu ? (0.14,0.30) : (0.13,0.13)
     }
 }
 

@@ -241,7 +241,7 @@ struct Tray: View {
                     else if let n = s.ordinary_turns { Text(taskCount(n,"turn") + " for other jobs first") }
                 }.padding(.horizontal,13).frame(height:38)
                     .foregroundStyle(s.exclusive ? Color.white : Ink.warn)
-                    .background { if s.exclusive { Ink.red } else { Color("RSWarnbg") } }
+                    .background { if s.exclusive { Ink.red } else { themed("RSWarnbg") } }
                     .clipShape(RoundedRectangle(cornerRadius:9))
                 HStack(alignment:.firstTextBaseline,spacing:10) {
                     Text(s.label).font(.system(size:19,weight:.bold)).lineLimit(1)

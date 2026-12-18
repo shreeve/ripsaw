@@ -53,6 +53,7 @@ final class Monitor {
     var viewSize: Int { didSet { UserDefaults.standard.set(viewSize, forKey:"size") } }
     var appearance: String { didSet { UserDefaults.standard.set(appearance, forKey:"appearance"); applyAppearance() } }
     var network: Bool { didSet { UserDefaults.standard.set(network, forKey:"network") } }
+    var theme: Theme { didSet { UserDefaults.standard.set(theme.rawValue, forKey:"theme"); Theme.current = theme } }
 
     var current: Reading? { session.current }
     var active: Bool { pending == nil && session.connected && !endpoint.remote && !busy }
@@ -68,6 +69,7 @@ final class Monitor {
         viewSize = max(0,min(2,d.object(forKey:"size") as? Int ?? 2))
         appearance = d.string(forKey:"appearance") ?? "System"
         network = d.object(forKey:"network") as? Bool ?? true
+        theme = Theme.current
         do {
             try config.load()
             displayed.endpoint.displayName = targets.first?.name
