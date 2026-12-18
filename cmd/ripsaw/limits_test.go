@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,51 +92,85 @@ func TestMemoryNeedFreshReading(t *testing.T) {
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 })
 }
 
-// A disk need bigger than any filesystem lets an empty pool start one task
-// and holds the next. A smaller need waits only while the big task runs,
-// and a job without a need never waits for disk space.
+// A need that never fits waits even in an empty pool, and says why once.
+// A running task sets aside its whole need: a smaller need waits behind it
+// until it exits, a job without a need does not, and an empty pool starts
+// a need that fits without the margin.
 func TestDiskNeed(t *testing.T) {
 	startPool(t, 4)
 	check(t, 2, "run", "--disk-need", "1025T", "--", "true")
-	big := command("run", "-l", "app:big", "-n", "2", "--disk-need", "1000T", "--", "sh", "-c",
-		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
-	if err := big.Start(); err != nil {
+	huge := command("run", "-l", "app:huge", "--disk-need", "1000T", "--", "true")
+	var notices bytes.Buffer
+	huge.Stderr = &notices
+	if err := huge.Start(); err != nil {
 		t.Fatal(err)
 	}
-	until(t, func(v snapshot) bool {
-		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.DiskSpace &&
-			v.Jobs[0].DiskNeed == 1000<<40 && v.Jobs[0].DiskFree != nil && v.Jobs[0].DiskReserved == 1000<<40
+	v := until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 1 && len(v.Tasks) == 0 && v.Jobs[0].Held == pool.DiskSpace &&
+			v.Jobs[0].DiskNeed == 1000<<40 && v.Jobs[0].DiskFree != nil
 	})
-	if out := check(t, 0, "status"); !strings.Contains(out, "disk space (1024000.0 GiB each") {
+	free := *v.Jobs[0].DiskFree
+	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
+	huge.Wait()
+	if !strings.Contains(notices.String(), "waits for disk space: a task may write 1024000.0 GiB") ||
+		strings.Count(notices.String(), "waits for disk space") != 1 {
+		t.Fatal(notices.String())
+	}
+	if free < 4<<30 {
+		t.Skip("less than 4 GiB free here")
+	}
+	// Leave 1 GiB of slack for other writers on this disk.
+	need := strconv.FormatUint(free-1<<30, 10)
+	big := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:big", "-n", "2", "--disk-need", need, "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool {
+		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.DiskSpace
+	})
+	if out := check(t, 0, "status"); !strings.Contains(out, "disk space (") {
 		t.Fatal(out)
 	}
-	// The first reading with it waiting holds the big job behind it, and
-	// tells its submitter why it waits.
-	small := command("run", "-l", "app:small", "--disk-need", "1M", "--", "true")
-	var notices bytes.Buffer
-	small.Stderr = &notices
-	if err := small.Start(); err != nil {
-		t.Fatal(err)
-	}
+	small := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:small", "--disk-need", "1M", "--", "true")
 	until(t, func(v snapshot) bool {
 		return len(v.Jobs) == 2 && v.Jobs[1].Held == pool.DiskSpace && v.Jobs[0].Held == pool.DiskTurn
 	})
 	check(t, 0, "run", "-l", "app:plain", "--", "true")
-	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	releaseTask(t, 1)
 	if err := small.Wait(); err != nil {
 		t.Fatal(err)
 	}
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && v.Tasks[0].Index == 2 })
+	releaseTask(t, 2)
 	if err := big.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notices.String(), "waits for disk space: a task may write 1 MiB") ||
-		strings.Count(notices.String(), "waits for disk space") != 1 {
-		t.Fatal(notices.String())
-	}
 	t.Setenv("RIPSAW_ACTIVE", "1")
-	check(t, 2, "run", "--disk-need", "1G", "--", "true")
+	if out := check(t, 2, "run", "--disk-need", "1G", "--", "true"); !strings.Contains(out, "outermost run") {
+		t.Fatal(out)
+	}
+}
+
+// A job on a filesystem the pool has not read yet is checked before its
+// first start, even less than a sample after another filesystem's reading
+// (the v0.4.1 review's repro). macOS /dev is a filesystem with no free space.
+func TestDiskNeedNewFilesystem(t *testing.T) {
+	_, here, _ := freeSpace(".")
+	if free, dev, ok := freeSpace("/dev"); !ok || free >= 1<<20 || dev == here {
+		t.Skip("needs /dev as a separate filesystem with no free space")
+	}
+	startPool(t, 4, "--sample", "1s")
+	a := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:a", "--disk-need", "1M", "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	b := command("run", "-l", "app:b", "--disk-need", "1M", "--", "true")
+	b.Dir = "/dev"
+	if err := b.Start(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && v.Jobs[1].Held == pool.DiskSpace })
+	check(t, 0, "cancel", "2")
+	b.Wait()
+	releaseTask(t, 1)
+	if err := a.Wait(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRefuseUnsupportedLimit(t *testing.T) {

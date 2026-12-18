@@ -126,7 +126,7 @@ A solo now says at submission what it waits for and the worst case from each tas
 
 On the Mac on 2026-12-18 several agents built Rig worktrees at once, and free disk fell to 118 MiB. One build failed for lack of space. Each agent had checked `df` before starting, and all saw room for one build. A check outside the pool races: five builds see 16G free and all start.
 
-`run --disk-need` moves the check into the pool, where starts are decided one at a time. Unlike CPU or memory, the pool cannot measure what a task has written, and writes outlast the task, so a running task holds its whole declared need until it exits. That is the reservation warned about above, so it stays opt-in per job and holds no job without a need, and an empty pool always starts one. The tests are `TestDiskNeed` and the `TestDiskNeed*` pool tests.
+`run --disk-need` moves the check into the pool, where starts are decided one at a time. Unlike CPU or memory, the pool cannot measure what a task has written, and writes outlast the task, so a running task holds its whole declared need until it exits. That is the reservation warned about above, so it stays opt-in per job and holds no job without a need. Unlike memory, no pressure guard backs it up, so even an empty pool waits until the need fits; only the margin is dropped. A review found that a job with both a memory and a disk need could be starved by two streams taking turns, each holding it for one resource; it now keeps its turn on both. The tests are `TestDiskNeed`, `TestDiskNeedNewFilesystem`, `TestMemoryAndDiskTurnDoNotStarve` and the `TestDiskNeed*` pool tests.
 
 ## Pending updates under continuous submissions
 

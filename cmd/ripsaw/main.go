@@ -512,7 +512,10 @@ func nested(r request) int {
 	if len(r.Spec.After) > 0 {
 		return fail(2, "request --after on the outermost run")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Spec.MemoryNeed != 0 || r.Spec.DiskNeed != 0 || r.Detach {
+	if r.Spec.MemoryNeed != 0 || r.Spec.DiskNeed != 0 {
+		return fail(2, "--memory-need and --disk-need apply only to the outermost run, which already admitted this task. Drop them inside a Ripsaw task")
+	}
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

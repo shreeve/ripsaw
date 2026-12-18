@@ -108,22 +108,24 @@ type handoverState struct {
 }
 
 type savedJob struct {
-	ID           int           `json:"id"`
-	Request      request       `json:"request"`
-	OutputDir    string        `json:"output_dir,omitempty"`
-	Conn         int           `json:"conn"` // -1 for detached, or a connection lost in transit
-	Files        []int         `json:"files"`
-	SubmittedMS  int64         `json:"submitted_ms"`
-	FirstStartMS int64         `json:"first_start_ms,omitempty"`
-	DiskNotified bool          `json:"disk_notified,omitempty"`
-	Sums         savedSums     `json:"sums"`
-	Solo         *soloView     `json:"solo,omitempty"`
-	Code         int           `json:"code,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Cleanup      string        `json:"cleanup,omitempty"`
-	Failures     []failure     `json:"failures,omitempty"`  // latest tasks that failed for good
-	After        []afterResult `json:"after,omitempty"`     // prerequisites as they finished
-	HostWide     string        `json:"host_wide,omitempty"` // why a solo given --on has the whole pool
+	ID             int           `json:"id"`
+	Request        request       `json:"request"`
+	OutputDir      string        `json:"output_dir,omitempty"`
+	Conn           int           `json:"conn"` // -1 for detached, or a connection lost in transit
+	Files          []int         `json:"files"`
+	SubmittedMS    int64         `json:"submitted_ms"`
+	FirstStartMS   int64         `json:"first_start_ms,omitempty"`
+	DiskNotified   bool          `json:"disk_notified,omitempty"`
+	MemoryNotified bool          `json:"memory_notified,omitempty"` // told it waits for memory
+	SpaceNotified  bool          `json:"space_notified,omitempty"`  // told it waits for disk space
+	Sums           savedSums     `json:"sums"`
+	Solo           *soloView     `json:"solo,omitempty"`
+	Code           int           `json:"code,omitempty"`
+	Error          string        `json:"error,omitempty"`
+	Cleanup        string        `json:"cleanup,omitempty"`
+	Failures       []failure     `json:"failures,omitempty"`  // latest tasks that failed for good
+	After          []afterResult `json:"after,omitempty"`     // prerequisites as they finished
+	HostWide       string        `json:"host_wide,omitempty"` // why a solo given --on has the whole pool
 }
 
 type savedSums struct {
@@ -190,7 +192,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		}
 		c := b.client
 		v := savedJob{ID: j.ID, Request: c.request, OutputDir: c.outputDir, Conn: -1, SubmittedMS: b.submittedMS,
-			FirstStartMS: b.firstStartMS, DiskNotified: b.diskNotified, Solo: b.solo, Code: b.result.Code,
+			FirstStartMS: b.firstStartMS, DiskNotified: b.diskNotified, MemoryNotified: b.memoryNotified, SpaceNotified: b.spaceNotified, Solo: b.solo, Code: b.result.Code,
 			Error: b.result.Error, Cleanup: b.cleanup, Failures: b.failures, After: b.after, HostWide: b.hostWide, Files: []int{},
 			Sums: savedSums{b.sums.n, b.sums.fast, b.sums.wall, b.sums.cpu, b.sums.belowSince}}
 		if !c.Detach && c.conn != nil {
@@ -414,7 +416,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		for _, fd := range v.Files {
 			c.files = append(c.files, open(fd))
 		}
-		s.jobs[j] = &batch{client: c, submittedMS: v.SubmittedMS, firstStartMS: v.FirstStartMS, diskNotified: v.DiskNotified,
+		s.jobs[j] = &batch{client: c, submittedMS: v.SubmittedMS, firstStartMS: v.FirstStartMS, diskNotified: v.DiskNotified, memoryNotified: v.MemoryNotified, spaceNotified: v.SpaceNotified,
 			solo: v.Solo, result: reply{Code: v.Code, Error: v.Error}, cleanup: v.Cleanup, failures: v.Failures,
 			after: v.After, hostWide: v.HostWide,
 			sums: finishedSums{v.Sums.N, v.Sums.Fast, v.Sums.Wall, v.Sums.CPU, v.Sums.BelowSince}}

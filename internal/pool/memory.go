@@ -61,20 +61,49 @@ func (p *Pool) SetMemoryNeed(j *Job, need uint64) {
 	p.chooseFirstHeld()
 }
 
-// chooseFirstHeld picks the first job held for memory that would fit once
-// the running tasks with a need exit.
+// chooseFirstHeld picks, in fair order, the first job held for memory and
+// on each filesystem the first held for disk space (space.go). Candidates
+// have no task running, are held by a need, and would fit every need they
+// declare once the running tasks with a need exit. A job with both needs
+// keeps its turn on both while either holds it: otherwise streams of
+// memory-only and disk-only jobs could take turns and starve it.
 func (p *Pool) chooseFirstHeld() {
 	// Judge each job on its own fit, not behind the previous first.
-	p.firstHeld = nil
+	p.firstHeld, p.spaceFirst = nil, nil
 	var first *Job
+	space := make(map[uint64]*Job)
 	room := p.free + p.needUse()
 	for _, j := range p.Jobs {
-		if j.Need() > 0 && j.Need()+MemoryMargin <= room && j.Running == 0 && j.Waiting() > 0 &&
-			(first == nil || j.less(first)) && p.JobBlocked(j) == MemoryNeed {
+		if j.Running != 0 || j.Waiting() == 0 || !p.fitsLater(j, room) {
+			continue
+		}
+		if why := p.JobBlocked(j); why != MemoryNeed && why != DiskSpace {
+			continue
+		}
+		if j.Need() > 0 && (first == nil || j.less(first)) {
 			first = j
 		}
+		if k := space[j.DiskDevice]; j.DiskNeed > 0 && (k == nil || j.less(k)) {
+			space[j.DiskDevice] = j
+		}
 	}
-	p.firstHeld = first
+	p.firstHeld, p.spaceFirst = first, space
+}
+
+// fitsLater means a job with a need would fit each need it declares once
+// the running tasks with a need exit. room is free memory plus what those
+// tasks use. Memory without a reading never holds, so it always fits.
+func (p *Pool) fitsLater(j *Job, room uint64) bool {
+	if need := j.Need(); need > 0 && p.freeKnown && need+MemoryMargin > room {
+		return false
+	}
+	if j.DiskNeed > 0 {
+		free, ok := p.space[j.DiskDevice]
+		if !ok || j.DiskNeed+SpaceMargin > free+p.SetAside(j.DiskDevice) {
+			return false
+		}
+	}
+	return j.Need() > 0 || j.DiskNeed > 0
 }
 
 // needUse is the memory that running tasks with a need hold now, which

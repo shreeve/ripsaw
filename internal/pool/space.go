@@ -12,11 +12,13 @@ package pool
 // the first of them with no task running does not fit, the others wait
 // behind it, as for memory: a stream of small builds cannot take every
 // freed gigabyte from a larger one. It holds no one if it would not fit even
-// once the running tasks with a need exit.
+// once the running tasks with a need exit. A job with a memory need too
+// keeps both turns while either need holds it (chooseFirstHeld).
 //
 // This is not the disk I/O guard (disk.go), which paces starts after I/O
-// stalls. Jobs without a need are never held for disk space. Without a
-// reading for the filesystem, or in an empty pool, a start never waits.
+// stalls. Jobs without a need are never held for disk space. The server
+// reads a new job's filesystem when the job arrives; without a reading a
+// start never waits. An empty pool waits only until the need itself fits.
 
 // DiskSpace is the hold reason while a declared disk need does not fit.
 const DiskSpace = "disk space"
@@ -38,17 +40,7 @@ const SpaceMargin = 2 << 30
 // A device missing from free has no reading.
 func (p *Pool) SetSpace(free map[uint64]uint64) {
 	p.space = free
-	p.spaceFirst = nil
-	first := make(map[uint64]*Job)
-	for _, j := range p.Jobs {
-		room, ok := free[j.DiskDevice]
-		k := first[j.DiskDevice]
-		if ok && j.DiskNeed > 0 && j.DiskNeed+SpaceMargin <= room+p.SetAside(j.DiskDevice) && j.Running == 0 &&
-			j.Waiting() > 0 && (k == nil || j.less(k)) && p.JobBlocked(j) == DiskSpace {
-			first[j.DiskDevice] = j
-		}
-	}
-	p.spaceFirst = first
+	p.chooseFirstHeld()
 }
 
 // FreeSpace is the latest reading of free space on the job's filesystem,
@@ -70,16 +62,22 @@ func (p *Pool) SetAside(device uint64) uint64 {
 }
 
 // spaceBlock holds a start whose disk need does not fit, and starts with a
-// need on the same filesystem behind the first job held there.
+// need on the same filesystem behind the first job held there. An empty
+// pool drops only the margin: a need that does not fit in free space would
+// fail its task, and nothing else guards the disk.
 func (p *Pool) spaceBlock(j *Job) string {
 	free, ok := p.space[j.DiskDevice]
-	if j.DiskNeed == 0 || j.Waiting() == 0 || !ok || len(p.Live) == 0 {
+	if j.DiskNeed == 0 || j.Waiting() == 0 || !ok {
 		return ""
 	}
 	if first := p.spaceFirst[j.DiskDevice]; first != nil && first != j && first.Waiting() > 0 {
 		return DiskTurn
 	}
-	if free < p.SetAside(j.DiskDevice)+j.DiskNeed+SpaceMargin {
+	margin := uint64(SpaceMargin)
+	if len(p.Live) == 0 {
+		margin = 0
+	}
+	if free < p.SetAside(j.DiskDevice)+j.DiskNeed+margin {
 		return DiskSpace
 	}
 	return ""

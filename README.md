@@ -261,7 +261,7 @@ A new `--memory-need` takes effect on the next scheduling pass too: a lower need
 
 Standing limits survive `ripsaw update`, and an idle pool with one does not exit. A reboot or crash still ends the pool, and the next one starts with none: check `ripsaw status` and set them again.
 
-`cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command and the job's attached client print, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
+`cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command prints, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`, and the job's attached client prints the same line as a notice, `ripsaw: note: 12 waiting tasks…`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
 
 ## Adjust a running pool
 

@@ -21,8 +21,8 @@ func TestDiskNeedSetsAsideRunningTasks(t *testing.T) {
 	launch(t, p, start.Add(3*tick))
 }
 
-// Jobs without a need, pools without a reading for the filesystem and an
-// empty pool never wait for disk space.
+// Jobs without a need and pools without a reading for the filesystem never
+// wait for disk space.
 func TestDiskNeedOptional(t *testing.T) {
 	p := New(16, 0, tick)
 	plain := p.Add(Spec{Project: "a", Count: 3})
@@ -43,11 +43,19 @@ func TestDiskNeedOptional(t *testing.T) {
 	if p.JobBlocked(j) != "" {
 		t.Fatal("held without a reading")
 	}
+}
 
-	empty := New(16, 0, tick)
-	k := empty.Add(Spec{Project: "b", Count: 2, DiskNeed: gib, DiskDevice: 1})
-	empty.SetSpace(map[uint64]uint64{1: 0})
-	if x := startMeasured(t, empty, start); x.Job != k || empty.JobBlocked(k) != DiskSpace {
+// An empty pool drops only the margin: a need that does not fit in free
+// space waits there too, and one that fits without the margin starts.
+func TestDiskNeedEmptyPool(t *testing.T) {
+	p := New(16, 0, tick)
+	j := p.Add(Spec{Project: "b", Count: 2, DiskNeed: 5 * gib, DiskDevice: 1})
+	p.SetSpace(map[uint64]uint64{1: 4 * gib})
+	if p.Next(start) != nil || p.JobBlocked(j) != DiskSpace {
+		t.Fatal("an empty pool started a need larger than free space")
+	}
+	p.SetSpace(map[uint64]uint64{1: 6 * gib}) // 5G fits, 5G + 2G margin does not
+	if x := startMeasured(t, p, start); x.Job != j || p.JobBlocked(j) != DiskSpace {
 		t.Fatal("an empty pool did not start one task, or started a second")
 	}
 }
@@ -106,5 +114,57 @@ func TestDiskNeedSurvivesRestore(t *testing.T) {
 	restored, jobs, live := roundTrip(t, p, []*Task{x})
 	if r := jobs[j.ID]; r.DiskNeed != 5*gib || r.DiskDevice != 7 || len(live) != 1 || restored.SetAside(7) != 5*gib {
 		t.Fatalf("%+v", r.Spec)
+	}
+}
+
+// A job with both needs keeps its turn on both while either holds it. A
+// memory-only stream and a disk-only stream on its filesystem that take
+// turns cannot starve it (the v0.4.1 review's repro).
+func TestMemoryAndDiskTurnDoNotStarve(t *testing.T) {
+	p := New(16, 0, tick)
+	now := start
+	b := p.Add(Spec{Project: "b", Count: 100, MemoryNeed: 4 * gib})
+	c := p.Add(Spec{Project: "c", Count: 100, DiskNeed: 10 * gib, DiskDevice: 1})
+	p.SetMemory(64*gib, true, nil)
+	p.SetSpace(map[uint64]uint64{1: 100 * gib})
+	bTask := launch(t, p, now)
+	now = now.Add(tick)
+	settle(p, now, true)
+	cTask := launch(t, p, now)
+	now = now.Add(tick)
+	settle(p, now, true)
+	if bTask.Job != b || cTask.Job != c {
+		t.Fatal("setup", bTask.Job.Project, cTask.Job.Project)
+	}
+	f := p.Add(Spec{Project: "f", Count: 1, MemoryNeed: 4 * gib, DiskNeed: 10 * gib, DiskDevice: 1})
+	// Memory is tight and disk loose: f waits for memory, and holds its
+	// disk turn, so c cannot take the disk.
+	p.SetMemory(2*gib, true, map[*Task]uint64{bTask: 4 * gib})
+	p.SetSpace(map[uint64]uint64{1: 30 * gib})
+	if p.JobBlocked(f) != MemoryNeed || p.JobBlocked(b) != MemoryTurn || p.JobBlocked(c) != DiskTurn || p.Next(now) != nil {
+		t.Fatalf("f=%q b=%q c=%q", p.JobBlocked(f), p.JobBlocked(b), p.JobBlocked(c))
+	}
+	// b's task exits: memory and disk both fit, and f starts first.
+	p.Finish(bTask, 0, 0)
+	p.SetMemory(6*gib, true, nil)
+	if x := launch(t, p, now); x.Job != f {
+		t.Fatal("started", x.Job.Project)
+	}
+
+	// While disk holds a job with both needs, it keeps its memory turn too.
+	q := New(16, 0, tick)
+	c = q.Add(Spec{Project: "c", Count: 100, DiskNeed: 10 * gib, DiskDevice: 1})
+	q.SetMemory(64*gib, true, nil)
+	q.SetSpace(map[uint64]uint64{1: 30 * gib})
+	startMeasured(t, q, start)
+	f = q.Add(Spec{Project: "f", Count: 1, MemoryNeed: 4 * gib, DiskNeed: 20 * gib, DiskDevice: 1})
+	b = q.Add(Spec{Project: "b", Count: 100, MemoryNeed: 4 * gib})
+	q.SetSpace(map[uint64]uint64{1: 25 * gib}) // f: 10G set aside + 20G + 2G > 25G
+	if q.JobBlocked(f) != DiskSpace || q.JobBlocked(b) != MemoryTurn || q.JobBlocked(c) != DiskTurn {
+		t.Fatalf("f=%q b=%q c=%q", q.JobBlocked(f), q.JobBlocked(b), q.JobBlocked(c))
+	}
+	// f holds the first turn for memory and for disk.
+	if q.spaceFirst[1] != f || q.firstHeld != f {
+		t.Fatal("turns", q.spaceFirst[1], q.firstHeld)
 	}
 }

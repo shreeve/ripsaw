@@ -519,6 +519,9 @@ func (s *server) request(c *client) (stop bool) {
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
 		}
 		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli(), hostWide: hostWide}
+		if j.DiskNeed > 0 {
+			s.measureSpace(dequeued) // its filesystem may have no reading yet
+		}
 		s.syncPartition(dequeued)
 		if note := afterNote(j); note != "" {
 			notes = append(notes, note)

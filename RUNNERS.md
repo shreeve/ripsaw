@@ -136,7 +136,9 @@ Builds that write gigabytes, such as several agents building their own
 worktrees, should declare what one build may write: `--disk-need 5G`. Each
 start then waits until the filesystem of the working directory has room for
 it beside the other builds already running there, instead of each agent
-checking `df`, which races. See [disk need](PLATFORMS.md#disk-need).
+checking `df`, which races. Give it on the outermost `run`, as the agent
+submits the build; a `run` nested inside a Ripsaw task refuses it. See
+[disk need](PLATFORMS.md#disk-need).
 
 ### One command per independent input
 
@@ -199,7 +201,8 @@ that already finished is not waited for. IDs restart with the pool, so use
   process group or, with delegated Linux accounting, the attempt's entire cgroup.
 - Submit batches at the top level. Inside a task, a nested single `run` executes
   directly in the current session. Submit batches, retries, timeouts, solo
-  requests, detached jobs, label limits and hard memory limits at the top level.
+  requests, detached jobs, label limits, hard memory limits and memory or disk
+  needs at the top level.
 - Capture the exit status and both output streams. Only a single task inherits
   stdin by default. Concurrent output can interleave. Progress and solo notices go to stderr.
   Use per-input result files when you need a complete failure list.
@@ -238,7 +241,7 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `--max-label 3` | Share a ceiling across independent submissions with the exact same `-l project:job`. The lowest positive request applies until its owner finishes. A limit from `set --label` stays after its jobs finish. Other labels can keep running. |
 | `--memory-max 8G` | Enforce a hard memory ceiling for each attempt and its descendants. Needs a delegated Linux pool with the memory controller, or macOS, where the pool checks each attempt's footprint every sample and kills it when it passes the limit. Without `--memory-need` it is also the need: each start waits until a task could grow that far, so a cap far above real use leaves CPUs idle. Fix a submitted job with `set --job ID --memory-need SIZE`, not cancel and resubmit. Omit it for ordinary jobs. |
 | `--memory-need 6G` | For tasks that each use gigabytes. Declare the most one task is expected to use; each start then waits until that much memory is free, after setting aside what running tasks may still grow into. The pool measures every task, and raises the need if one grows past it. Submit everything at once with this instead of guessing a `--max-label`. Jobs with a need wait behind the first of them that does not fit yet (`memory turn`). A need larger than can come free starts only in an empty pool, and the submitter is told; give a `--memory-need` below a `--memory-max` that is only a safety ceiling. Change it after submission with `set --job ID --memory-need SIZE`. The need is a reservation, not a stop: pair it with `--memory-max` at or above the need for a hard stop. |
-| `--disk-need 5G` | For tasks that each write gigabytes to the filesystem of the working directory, such as builds. Each start waits until that filesystem has the need free, beyond the full need of every running task with a need there and a 2 GiB margin. A running task holds its whole need until it exits. Jobs on other filesystems are not held. Jobs with a need wait behind the first of them that does not fit yet (`disk turn`). See [disk need](PLATFORMS.md#disk-need). |
+| `--disk-need 5G` | For tasks that each write gigabytes to the filesystem of the working directory, such as builds. Each start waits until that filesystem has the need free, beyond the full need of every running task with a need there and a 2 GiB margin. A running task holds its whole need until it exits. Jobs on other filesystems are not held. Jobs with a need wait behind the first of them that does not fit yet (`disk turn`). An empty pool drops only the margin, so a need that never fits waits until space is freed. Put it on the outermost run: a nested `run` inside a task refuses it. See [disk need](PLATFORMS.md#disk-need). |
 | `--on 6` or `--on timing` | Linux only. Start each attempt on an exact CPU list or a [named group](PLATFORMS.md#linux-cpu-placement). Ordinary jobs need no placement. |
 | `-t 5m` | Give each attempt five minutes starting at launch. Queue time is excluded. Default off. |
 | `-r 2` | Up to two additional attempts per failed input, behind fresh inputs. Only for work safe to repeat. Default off. |
@@ -372,7 +375,7 @@ inconclusive. These estimates never change a task's charge. The
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory need` | The job's `memory_need_bytes` (its `--memory-need`, else its `--memory-max`) does not fit in `memory_free_bytes` beyond `memory_reserved_bytes` and a 1 GiB margin. Running tasks finishing or reaching their need releases it. |
 | `memory turn` | An earlier job with a need and no task running is first in line for memory, and will fit once running tasks with a need exit. Its start releases the wait. |
-| `disk space` | The job's `disk_need_bytes` does not fit in `disk_free_bytes` beyond `disk_reserved_bytes` and a 2 GiB margin, on the filesystem of its working directory. A running task with a need exiting, or space freed by anyone, releases it. The submitter is told once. |
+| `disk space` | The job's `disk_need_bytes` does not fit in `disk_free_bytes` beyond `disk_reserved_bytes` and a 2 GiB margin (no margin in an empty pool), on the filesystem of its working directory. A running task with a need exiting, or space freed by anyone, releases it. The submitter is told once. |
 | `disk turn` | An earlier job with a disk need on the same filesystem and no task running is first in line, and will fit once running tasks with a need there exit. Its start releases the wait. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |
 | `memory warning` or `memory reading unavailable` | Only extra places are blocked by this check. A normal reading or a free ordinary place can help. |

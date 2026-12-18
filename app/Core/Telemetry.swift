@@ -612,7 +612,7 @@ func waitWords(_ reason: String) -> String {
     case "incomplete CPU reading": return "waiting for a full CPU reading"
     case "disk I/O": return "waiting for disk"
     case "disk space": return "waiting for disk space"
-    case "disk turn": return "waiting while a larger task gets disk space"
+    case "disk turn": return "waiting while an earlier task gets disk space"
     case "measuring launch": return "waiting while its first tasks are measured"
     case "draining other tasks": return "waiting for other jobs' tasks to end"
     case "waiting for ordinary jobs": return "letting other jobs take a turn first"
