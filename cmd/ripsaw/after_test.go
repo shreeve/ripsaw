@@ -167,11 +167,11 @@ func TestSoloSubmitWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(detachErr.String(), "solo waits for 2 running tasks; oldest is a:limit job 3, running ") ||
-		!strings.Contains(detachErr.String(), ", limit 60m (no bound: 1 task without a time limit)") {
+		!strings.Contains(detachErr.String(), ", limit 60m (no bound: b:open job 4 has no time limit)") {
 		t.Fatal(detachErr.String())
 	}
 	v = until(t, func(v snapshot) bool { return v.Solo != nil && v.Solo.State == "draining" })
-	if v.Solo.WaitUpToMS != nil || v.Solo.NoLimit != 1 {
+	if v.Solo.WaitUpToMS != nil || v.Solo.NoLimit != 1 || v.Solo.NoLimitJob != 4 {
 		t.Fatalf("%+v", v.Solo)
 	}
 	if err := os.WriteFile(filepath.Join(home, "go"), nil, 0600); err != nil {

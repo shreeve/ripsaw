@@ -257,7 +257,7 @@ affect timings.
 When a solo must wait for running work, it prints one line at once, such as
 `ripsaw: solo waits for 2 running tasks; oldest is emdb:test job 525, running 34m,
 limit 150m (may wait up to 1h56m)`. The bound comes from each task's `-t`; a task
-without one gives `no time limit`. If the wait is too long, cancel your solo and
+without one gives `no time limit`, and the line names its job. If the wait is too long, cancel your solo and
 ask the owner rather than cancelling someone else's job. `solo.wait` in
 `status --json` repeats the line.
 

@@ -37,7 +37,8 @@ type drainInfo struct {
 	OldestTimeoutMS int64  `json:"oldest_timeout_ms,omitempty"`
 	WaitUpToMS      *int64 `json:"wait_up_to_ms,omitempty"`
 	NoLimit         int    `json:"no_limit_tasks,omitempty"`
-	Wait            string `json:"wait,omitempty"` // the same as the submit-time warning
+	NoLimitJob      int    `json:"no_limit_job,omitempty"` // the oldest such task's job
+	Wait            string `json:"wait,omitempty"`         // the same as the submit-time warning
 }
 
 func (s *server) soloStatus() *soloView {
@@ -88,10 +89,13 @@ func (s *server) drainInfo(tasks []*pool.Task, cpus string, now time.Time) drain
 	oldest := tasks[0]
 	d := drainInfo{OldestLabel: oldest.Job.Label, OldestTimeoutMS: s.timeout(oldest).Milliseconds()}
 	var bound time.Duration
+	var unlimited *pool.Task
 	for _, t := range tasks {
 		limit := s.timeout(t)
 		if limit == 0 {
-			d.NoLimit++
+			if d.NoLimit++; unlimited == nil {
+				unlimited, d.NoLimitJob = t, t.Job.ID
+			}
 		} else {
 			bound = max(bound, limit-now.Sub(t.Started))
 		}
@@ -109,8 +113,12 @@ func (s *server) drainInfo(tasks []*pool.Task, cpus string, now time.Time) drain
 	switch limit := s.timeout(oldest); {
 	case limit == 0:
 		d.Wait += ", no time limit"
-	case d.NoLimit > 0:
-		d.Wait += fmt.Sprintf(", limit %s (no bound: %s without a time limit)", minutes(limit), count(d.NoLimit, "task"))
+	case d.NoLimit == 1:
+		d.Wait += fmt.Sprintf(", limit %s (no bound: %s job %d has no time limit)", minutes(limit),
+			unlimited.Job.Label, unlimited.Job.ID)
+	case d.NoLimit > 1:
+		d.Wait += fmt.Sprintf(", limit %s (no bound: %d tasks have no time limit, the oldest %s job %d)", minutes(limit),
+			d.NoLimit, unlimited.Job.Label, unlimited.Job.ID)
 	default:
 		d.Wait += fmt.Sprintf(", limit %s (may wait up to %s)", minutes(limit), upTo(bound))
 	}

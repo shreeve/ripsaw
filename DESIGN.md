@@ -144,7 +144,7 @@ Keep ownership through retries, cancellation and timeout until the owner's last 
 
 With a second solo pending, status shows `waiting` and `ordinary_turns` until those turns clear. CPU, label, concurrency and pressure rules apply to each start. The last turn begins the drain. A running attempt, including a sleeping one, can still delay that drain indefinitely. No process is suspended or restarted. A nested request for solo access is rejected because it would have to wait for its own outer command.
 
-A solo that must drain says so at submission, in one line on stderr: how many tasks it waits for, the oldest one's label, job, age and `-t` limit, and the longest it may wait, the largest of `limit − age` over those tasks. A task without a limit removes the bound. The line is computed when the request arrives and is not repeated; `solo.wait` in status keeps it current, with `oldest_label`, `oldest_timeout_ms`, `wait_up_to_ms` and `no_limit_tasks`. A solo queued behind another says whom it waits behind instead. The bound ignores the half-second kill grace and any later turns.
+A solo that must drain says so at submission, in one line on stderr: how many tasks it waits for, the oldest one's label, job, age and `-t` limit, and the longest it may wait, the largest of `limit − age` over those tasks. A task without a limit removes the bound, and the line names its job (the oldest, if several). The line is computed when the request arrives and is not repeated; `solo.wait` in status keeps it current, with `oldest_label`, `oldest_timeout_ms`, `wait_up_to_ms`, `no_limit_tasks` and `no_limit_job`. A solo queued behind another says whom it waits behind instead. The bound ignores the half-second kill grace and any later turns.
 
 ### Partitioned solo
 

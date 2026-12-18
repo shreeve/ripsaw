@@ -77,7 +77,7 @@ a solo release from a gap or disconnect.
   cleanup finishes. While draining, `oldest_start_ms`, `oldest_job`,
   `oldest_label` and `oldest_timeout_ms` name the oldest task the solo waits
   for. `wait_up_to_ms` bounds the wait from those tasks' `-t` limits and is
-  absent when `no_limit_tasks` have none. `wait` is the same one-line summary
+  absent when `no_limit_tasks` have none; `no_limit_job` names the oldest such task's job. `wait` is the same one-line summary
   the submitter saw. With the `solo_cpus` capability, a partitioned solo adds
   `cpus` (reserved), `others_cpus`, `others_budget` and `moved_tasks`, and
   `draining` counts only tasks that cannot leave the reserved CPUs. A solo
