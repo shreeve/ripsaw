@@ -56,6 +56,8 @@ struct RipsawApp: App {
                     Button("Larger") { model.viewSize = min(2,model.viewSize+1) }.keyboardShortcut("=")
                     Button("Smaller") { model.viewSize = max(0,model.viewSize-1) }.keyboardShortcut("-")
                 }
+                Button("Next Theme") { model.theme = model.theme.next }
+                    .keyboardShortcut("t")
                 Button("Refresh") { model.start() }
                     .keyboardShortcut("r")
                 Button("Find…") {
@@ -80,11 +82,19 @@ struct RipsawApp: App {
 extension Notification.Name { static let findJob = Notification.Name("Ripsaw.FindJob") }
 
 enum Ink {
-    static let paper = themed("RSPaper"), panel = themed("RSPanel"), shade = themed("RSShade")
-    static let main = themed("RSInk"), muted = themed("RSMuted"), line = themed("RSLine")
-    static let link = themed("RSAccent"), selected = themed("RSSelect")
-    static let good = themed("RSGood"), warn = themed("RSWarn"), bad = themed("RSBad")
-    static let bar = LinearGradient(colors:[themed("RSTop"),themed("RSBottom")],startPoint:.top,endPoint:.bottom)
+    // Computed, so each read names the current theme's color.
+    static var paper: Color { themed("RSPaper") }
+    static var panel: Color { themed("RSPanel") }
+    static var shade: Color { themed("RSShade") }
+    static var main: Color { themed("RSInk") }
+    static var muted: Color { themed("RSMuted") }
+    static var line: Color { themed("RSLine") }
+    static var link: Color { themed("RSAccent") }
+    static var selected: Color { themed("RSSelect") }
+    static var good: Color { themed("RSGood") }
+    static var warn: Color { themed("RSWarn") }
+    static var bad: Color { themed("RSBad") }
+    static var bar: LinearGradient { LinearGradient(colors:[themed("RSTop"),themed("RSBottom")],startPoint:.top,endPoint:.bottom) }
     static let red = LinearGradient(colors:[Color(red:0.67,green:0.08,blue:0.18),Color(red:0.76,green:0.18,blue:0.25)],startPoint:.leading,endPoint:.trailing)
     static func index(_ label: String) -> Int {
         let root = String(label.prefix(while:{ $0 != ":" }))
@@ -355,8 +365,17 @@ enum Theme: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
     static var current = Theme(rawValue:UserDefaults.standard.string(forKey:"theme") ?? "") ?? .apple
     /// Stacked-chart band opacity at the bottom and top of each band's gradient.
-    /// Vibrant draws solid: translucent yellow over a dark page reads as mustard.
-    var bands: (Float,Float) { self == .vibrant ? (0.94,1.0) : (0.36,0.78) }
+    /// Vibrant fades only lightly toward each band's base and is solid at the
+    /// top; the others use the soft fill. Heavier transparency washes Vibrant's
+    /// lemon yellow toward mustard.
+    /// Over a dark page a faded yellow turns muddy, so dark Vibrant stays nearly solid.
+    var bands: (Float,Float) {
+        guard self == .vibrant else { return (0.36,0.78) }
+        let dark = NSApp?.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+        return dark ? (0.9,1) : (0.55,1)
+    }
+    /// The next theme, wrapping from the last to the first (Command-T).
+    var next: Theme { let all = Theme.allCases; return all[(all.firstIndex(of:self)! + 1) % all.count] }
 
     func rgb(_ role: String, dark: Bool) -> UInt32? { Theme.table["\(rawValue).\(dark ? "dark" : "light")"]?[role] }
 
@@ -379,7 +398,7 @@ enum Theme: String, CaseIterable, Identifiable {
 /// A role color ("RSPaper", "RSL3", …) from the current theme, resolved for
 /// the light or dark appearance it is drawn in. Unknown roles use the asset catalog.
 func themed(_ role: String) -> Color {
-    Color(nsColor:NSColor(name:nil) { look in
+    Color(nsColor:NSColor(name:NSColor.Name(Theme.current.rawValue + "." + role)) { look in
         let dark = look.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
         if let v = Theme.current.rgb(role,dark:dark) {
             return NSColor(srgbRed:CGFloat(v >> 16 & 255)/255,green:CGFloat(v >> 8 & 255)/255,blue:CGFloat(v & 255)/255,alpha:1)
@@ -408,7 +427,7 @@ struct ThemeMenu: View {
         .background(themed("RSGlass"),in:Capsule())
         .overlay(Capsule().strokeBorder(themed("RSEdge").opacity(0.7)))
         .shadow(color:.black.opacity(0.07),radius:1,y:1)
-        .help("Color theme").accessibilityLabel("Color theme, " + m.theme.title)
+        .help("Color theme (⌘T for the next one)").accessibilityLabel("Color theme, " + m.theme.title)
     }
 }
 
@@ -416,8 +435,8 @@ struct ThemeMenu: View {
 private let themeRoles = """
 apple.light RSPaper=FFFFFF RSPanel=F5F5F7 RSShade=EEEEF1 RSTop=FAFAFB RSBottom=EFEFF2 RSLine=E5E5EA RSEdge=C1C1C6 RSInk=1D1D1F RSMuted=6E6E73 RSAccent=006EE6 RSSelect=DBECFF RSGood=22833A RSWarn=C93400 RSBad=D70015 RSGoodbg=E5F1E8 RSWarnbg=F9E7E0 RSBadbg=FAE0E3 RSButtonStart=268EFF RSButtonEnd=007AFF RSP0=34C759 RSP1=8E8E93 RSP2=AF52DE RSP3=FF9500 RSL0=5856D6 RSLI0=5856D6 RSL1=FF9500 RSLI1=CF7A00 RSL2=AF52DE RSLI2=AF52DE RSL3=30B0C7 RSLI3=2C9FB4 RSL4=00C7BE RSLI4=00A29A RSL5=FFCC00 RSLI5=B28E00 RST0=2BA249 RST1=8E8E93 RST2=AF52DE RST3=CF7A00
 apple.dark RSPaper=1E1E1E RSPanel=2A2A2C RSShade=313133 RSTop=323234 RSBottom=262628 RSLine=3A3A3C RSEdge=565659 RSInk=F5F5F7 RSMuted=98989D RSAccent=0A84FF RSSelect=183D62 RSGood=30D158 RSWarn=FF9F0A RSBad=FF453A RSGoodbg=22422A RSWarnbg=4B381A RSBadbg=4B2624 RSButtonStart=268EFF RSButtonEnd=007AFF RSP0=30D158 RSP1=8E8E93 RSP2=BF5AF2 RSP3=FF9F0A RSL0=5E5CE6 RSLI0=5E5CE6 RSL1=FF9F0A RSLI1=FF9F0A RSL2=BF5AF2 RSLI2=BF5AF2 RSL3=40C8E0 RSLI3=40C8E0 RSL4=63E6E2 RSLI4=63E6E2 RSL5=FFD60A RSLI5=FFD60A RST0=30D158 RST1=8E8E93 RST2=BF5AF2 RST3=FF9F0A
-vibrant.light RSPaper=FFFFFF RSPanel=F6F7FB RSShade=EDEFF6 RSTop=FAFBFD RSBottom=EFF1F7 RSLine=E3E6EF RSEdge=BABFCA RSInk=0F172A RSMuted=5B6475 RSAccent=1D4ED8 RSSelect=DFE6FA RSGood=008437 RSWarn=B56000 RSBad=DC2626 RSGoodbg=E0F4E8 RSWarnbg=F9EDE0 RSBadbg=FBE5E5 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00C853 RSP1=64748B RSP2=9333EA RSP3=FFE500 RSL0=2563EB RSLI0=2563EB RSL1=FFE500 RSLI1=A19100 RSL2=9333EA RSLI2=9333EA RSL3=00C853 RSLI3=00AB47 RSL4=FF7A00 RSLI4=E66E00 RSL5=E8202A RSLI5=E8202A RST0=00AB47 RST1=64748B RST2=9333EA RST3=A19100
-vibrant.dark RSPaper=0B0F1A RSPanel=121826 RSShade=18202E RSTop=18202E RSBottom=101522 RSLine=1F2937 RSEdge=444E5B RSInk=F9FAFB RSMuted=9CA3AF RSAccent=3B82F6 RSSelect=19325C RSGood=00E676 RSWarn=FFE500 RSBad=EF4444 RSGoodbg=093A2C RSWarnbg=3C3A15 RSBadbg=391A22 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00E676 RSP1=94A3B8 RSP2=A855F7 RSP3=FFEA00 RSL0=3B82F6 RSLI0=3B82F6 RSL1=FFEA00 RSLI1=FFEA00 RSL2=A855F7 RSLI2=A855F7 RSL3=00E676 RSLI3=00E676 RSL4=FF8A1A RSLI4=FF8A1A RSL5=FF3B3B RSLI5=FF3B3B RST0=00E676 RST1=94A3B8 RST2=A855F7 RST3=FFEA00
+vibrant.light RSPaper=FFFFFF RSPanel=F6F7FB RSShade=EDEFF6 RSTop=FAFBFD RSBottom=EFF1F7 RSLine=E3E6EF RSEdge=BABFCA RSInk=0F172A RSMuted=5B6475 RSAccent=1D4ED8 RSSelect=DFE6FA RSGood=008437 RSWarn=B56000 RSBad=DC2626 RSGoodbg=E0F4E8 RSWarnbg=F9EDE0 RSBadbg=FBE5E5 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00D95A RSP1=64748B RSP2=A23BFF RSP3=FFE500 RSL0=2563EB RSLI0=2563EB RSL1=FFE500 RSLI1=A19100 RSL2=E8202A RSLI2=E8202A RSL3=00D95A RSLI3=00A846 RSL4=A23BFF RSLI4=A23BFF RSL5=FF7A00 RSLI5=E66E00 RST0=00A846 RST1=64748B RST2=A23BFF RST3=A19100
+vibrant.dark RSPaper=0B0F1A RSPanel=121826 RSShade=18202E RSTop=18202E RSBottom=101522 RSLine=1F2937 RSEdge=444E5B RSInk=F9FAFB RSMuted=9CA3AF RSAccent=3B82F6 RSSelect=19325C RSGood=00E676 RSWarn=FFE500 RSBad=EF4444 RSGoodbg=093A2C RSWarnbg=3C3A15 RSBadbg=391A22 RSButtonStart=3F69DE RSButtonEnd=1D4ED8 RSP0=00F062 RSP1=94A3B8 RSP2=B45CFF RSP3=FFEA00 RSL0=3B82F6 RSLI0=3B82F6 RSL1=FFEA00 RSLI1=FFEA00 RSL2=FF3B3B RSLI2=FF3B3B RSL3=00F062 RSLI3=00F062 RSL4=B45CFF RSLI4=B45CFF RSL5=FF8A1A RSLI5=FF8A1A RST0=00F062 RST1=94A3B8 RST2=B45CFF RST3=FFEA00
 forest.light RSPaper=F6F8F4 RSPanel=FFFFFF RSShade=F0F3EE RSTop=FFFFFF RSBottom=F3F6F2 RSLine=DDE5D9 RSEdge=B6C1B5 RSInk=1B2A20 RSMuted=5C6E60 RSAccent=2F6B3A RSSelect=DAE4DA RSGood=2F6B3A RSWarn=9E650A RSBad=D1343F RSGoodbg=DEE7DE RSWarnbg=F0E9D8 RSBadbg=F2E0DE RSButtonStart=4E8158 RSButtonEnd=2F6B3A RSP0=3F8F4E RSP1=9AAEA0 RSP2=B9D33F RSP3=7DB548 RSL0=2F6B3A RSLI0=2F6B3A RSL1=7DB548 RSLI1=6B9B3E RSL2=B9D33F RSLI2=81922C RSL3=2A8C82 RSLI3=2A8C82 RSL4=86C2AC RSLI4=689685 RSL5=4A7FA6 RSLI5=4A7FA6 RST0=3F8F4E RST1=7D8E82 RST2=81922C RST3=6B9B3E
 forest.dark RSPaper=1A2424 RSPanel=223030 RSShade=2A3937 RSTop=2B3A38 RSBottom=202C2C RSLine=34443F RSEdge=54645E RSInk=EEF2EC RSMuted=9DB0A8 RSAccent=A8CC00 RSSelect=455619 RSGood=A8CC00 RSWarn=F2C94C RSBad=FF5A5F RSGoodbg=36461D RSWarnbg=45452C RSBadbg=482F30 RSButtonStart=4E8158 RSButtonEnd=2F6B3A RSP0=A8CC00 RSP1=6F857D RSP2=24A89C RSP3=86D8D2 RSL0=F2F862 RSLI0=F2F862 RSL1=86D8D2 RSLI1=86D8D2 RSL2=24A89C RSLI2=24A89C RSL3=A8CC00 RSLI3=A8CC00 RSL4=6FD08C RSLI4=6FD08C RSL5=5CA8C8 RSLI5=5CA8C8 RST0=A8CC00 RST1=6F857D RST2=24A89C RST3=86D8D2
 winter.light RSPaper=F5F8FB RSPanel=FFFFFF RSShade=EFF3F7 RSTop=FFFFFF RSBottom=F3F6F9 RSLine=DCE5EE RSEdge=B5C0CC RSInk=14202E RSMuted=5A6B7D RSAccent=1D63C7 RSSelect=D7E3F4 RSGood=2F7D6B RSWarn=95631A RSBad=D1343F RSGoodbg=DDE9EA RSWarnbg=EEE9E1 RSBadbg=F1E0E4 RSButtonStart=3F7ACF RSButtonEnd=1D63C7 RSP0=3E8EDE RSP1=8DACBF RSP2=0B3D91 RSP3=74B9F0 RSL0=1D63C7 RSLI0=1D63C7 RSL1=74B9F0 RSLI1=598FBA RSL2=0B3D91 RSLI2=0B3D91 RSL3=45A1BF RSLI3=4299B5 RSL4=B3DAF7 RSLI4=7791A3 RSL5=5C7FA3 RSLI5=5C7FA3 RST0=3E8EDE RST1=7993A3 RST2=0B3D91 RST3=598FBA
