@@ -384,7 +384,9 @@ struct CPUTrend {
             host = reading.system.host?.busy
             for group in reading.groups {
                 let band = group.band ?? 6
-                if let rate = group.cpus { rates[band] += max(0,rate) }
+                // A label with a task too new to measure has no total. Its
+                // measured tasks still count: newer pools send them apart.
+                if let rate = group.cpus ?? group.cpus_measured { rates[band] += max(0,rate) }
                 else { support[band] = 0 }
             }
             // Several overflow workloads can share a band. Keep a measured
@@ -412,6 +414,10 @@ struct CPUTrend {
         }
         var first = 0
         while first < samples.count {
+            // A band with no measured sample in reach keeps its last height in
+            // this run. Dropping it to zero drew a hole that a wider kernel
+            // filled again as the chart scrolled. An absent label still is zero.
+            var held = SIMD8<Double>.zero
             var end = first + 1
             while end < samples.count && !history.breaks.contains(readings[end].id)
                     && (samples[end].host == nil) == (samples[first].host == nil) {
@@ -454,8 +460,9 @@ struct CPUTrend {
                 if weight > 0 {
                     // Normalize each band over its measured portion only.
                     var rates = SIMD8<Double>.zero
-                    for i in 0..<7 where support[i] > 0 {
-                        rates[i] = total[i] / support[i]
+                    for i in 0..<7 {
+                        if support[i] > 0 { rates[i] = total[i] / support[i]; held[i] = rates[i] }
+                        else { rates[i] = held[i] }
                     }
                     let host = samples[first].host == nil ? nil : busy/weight
                     points.append(Point(age:Float(age),host:host,bands:rates,

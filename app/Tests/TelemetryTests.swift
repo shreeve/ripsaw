@@ -873,6 +873,24 @@ extension TelemetryTests {
         XCTAssertEqual(history.values[1199].system.host?.busy,2)
     }
 
+    // A busy label whose newest task is not measured yet keeps its height:
+    // no hole at the live end that a wider kernel fills in later.
+    func testCPUTrendKeepsALabelWhileItsNewestTaskIsUnmeasured() throws {
+        let pool = Pool(pid:1,budget:96,balance:0,charge:0,max_live:96,sample_ms:100,jobs:1,live:32,queued:0,starts:nil)
+        func run(_ partial: Bool) -> [CPUTrend.Point] {
+            var history = History()
+            for i in 0..<40 {
+                var g = Group(label:"views",jobs:1,live:32,cpus:i >= 33 ? nil : 32)
+                if partial && g.cpus == nil { g.cpus_measured = 31 }
+                _ = history.add(Reading(stream:"t",seq:i,stamp:i*250,pool:pool,groups:[g],
+                                        system:Metrics(host:Host(cpus:96,busy:33,idle:63))),uptime:Double(i)/4)
+            }
+            return CPUTrend(history:history,width:765,scale:ChartTimeScale()).points
+        }
+        for p in run(false) { XCTAssertEqual(p.bands.sum(),32,accuracy:1e-6) }
+        for p in run(true) { XCTAssertGreaterThan(p.bands.sum(),30.9) }
+    }
+
     func testCPUTrendRespectsHostLossAndMixedOverflowBand() throws {
         let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:8,live:8,queued:0,starts:nil)
         var history = History()
