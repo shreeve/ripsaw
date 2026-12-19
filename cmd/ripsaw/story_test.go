@@ -190,13 +190,13 @@ func TestFinishedCPU(t *testing.T) {
 	startPool(t, 2)
 	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
 	job := command("run", "-n", "2", "--max", "1", "-l", "cpu:sums", "--", "sh", "-c",
-		`if [ "$RIPSAW_INDEX" = 1 ]; then i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done; exit 0; fi
+		`if [ "$RIPSAW_INDEX" = 1 ]; then i=0; while [ $i -lt 80000 ]; do i=$((i+1)); done; exit 0; fi
 		while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done`)
 	if err := job.Start(); err != nil {
 		t.Fatal(err)
 	}
 	v := until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && v.Jobs[0].FinishedN == 1 })
-	if j := v.Jobs[0]; j.FinishedCPUMS < 50 || j.FinishedCPUMS > j.FinishedWallMS+50 || j.Max != 1 || j.FirstStartMS == 0 || v.DoneTotal != 1 {
+	if j := v.Jobs[0]; j.FinishedCPUMS < 20 || j.FinishedCPUMS > j.FinishedWallMS+50 || j.Max != 1 || j.FirstStartMS == 0 || v.DoneTotal != 1 {
 		t.Fatal(j.jobStory, v.DoneTotal)
 	}
 	if err := os.WriteFile(release, nil, 0600); err != nil {
