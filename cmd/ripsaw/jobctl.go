@@ -106,6 +106,7 @@ func (s *server) cancelWaiting(c *client) {
 		c.finish(reply{Error: fmt.Sprintf("job %d is %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
 		return
 	}
+	s.jobs[j].cancelBy(c)
 	n := s.pool.Withdraw(j)
 	notice := fmt.Sprintf("%s of job %d cancelled; %d running continue", count(n, "waiting task"), j.ID, j.Running)
 	s.tell(j, notice)

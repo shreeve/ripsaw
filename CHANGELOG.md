@@ -5,6 +5,7 @@ The main changes in each Ripsaw release, newest first.
 ## Unreleased
 
 - `ripsaw set --disk-reserve 15G` keeps that much free beyond every `--disk-need` on the host, instead of the fixed 2 GiB margin, so a host shared with other work keeps room for it. It holds in an empty pool too, is saved for later pools (`disk-reserve` beside the disk policy file), and `none` restores the default. Status shows it.
+- `ripsaw history` says who ran what after the pool has forgotten it. Every job that ends leaves a line in `jobs.jsonl` beside the pool socket with its label, command, directory, times, counts, outcome and exit code, the submitting client's PID, and for a cancellation the PID and directory of the client that cancelled it. `history` lists the last 20, newest first, `history ID` shows one in full, and `--json` prints the records. It reads the file directly, so it works after an idle pool has exited. The file moves to `jobs.jsonl.1` past 4 MiB. Before, a cancelled job's submitter could not be traced once the job ended.
 
 ## v0.4.2 — 2026-12-18
 
