@@ -86,7 +86,9 @@ struct RipsawApp: App {
             if model.session.solo?.exclusive == true {
                 Label(model.session.stale ? "SOLO ?" : "SOLO",systemImage:"lock.fill").labelStyle(.titleAndIcon)
             } else {
-                Image(systemName:model.session.stale ? "waveform.slash" : "waveform.path.ecg").accessibilityLabel("Ripsaw")
+                // The app icon as a template: the rounded square with its R cut out.
+                // Dimmed while the connection is stale.
+                Image("MenuIcon").opacity(model.session.stale ? 0.4 : 1).accessibilityLabel("Ripsaw")
             }
         }.menuBarExtraStyle(.window)
     }
