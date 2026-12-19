@@ -490,7 +490,7 @@ struct CPUTrend {
                 }
                 if x >= endX { break }
                 if timed {
-                    // Knots at fixed times, an eighth of the radius apart, so
+                    // Knots at fixed times, an eighth to a quarter of the radius apart, so
                     // each is the same moment in the next reading's curve; a
                     // power of two of 50 ms keeps coarser knots on finer ones.
                     // The line and its dot both interpolate this eased curve.

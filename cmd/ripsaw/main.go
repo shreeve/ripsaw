@@ -447,11 +447,11 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if r.Changes.DiskReserve != nil && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --disk-reserve. Check ripsaw version")
+			}
 			if r.Changes.Disk != nil && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support --disk. Check ripsaw version")
-			}
-			if r.Changes.DiskReserve != nil && msg.Code == 2 && msg.Error == "no settings supplied" {
-				return fail(2, "the running pool does not support --disk-reserve. Check ripsaw version")
 			}
 			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")

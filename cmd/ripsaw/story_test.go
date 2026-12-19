@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -231,6 +232,11 @@ func TestDiskReserveSurvivesHandoff(t *testing.T) {
 	got, code := settings(flag.NewFlagSet("serve", flag.ContinueOnError), cfg.resumeArgs(), &request{Op: "serve"}, &asJSON)
 	if code >= 0 || got.diskReserve != 15<<30 {
 		t.Fatal(code, got.diskReserve, cfg.resumeArgs())
+	}
+	// No reserve travels too, so the next image does not read a saved one.
+	cfg.diskReserve = 0
+	if !slices.Contains(cfg.resumeArgs(), "--disk-reserve") {
+		t.Fatal(cfg.resumeArgs())
 	}
 }
 

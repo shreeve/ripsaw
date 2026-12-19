@@ -66,9 +66,8 @@ func (cfg config) resumeArgs() []string {
 	if !cfg.autoCPUs {
 		args = append(args, "--cpus", strconv.Itoa(cfg.budget))
 	}
-	if cfg.diskReserve > 0 {
-		args = append(args, "--disk-reserve", strconv.FormatUint(cfg.diskReserve, 10))
-	}
+	// Always, zero too: without it the next image would read the saved file.
+	args = append(args, "--disk-reserve", strconv.FormatUint(cfg.diskReserve, 10))
 	if cfg.trace {
 		args = append(args, "--trace")
 	}

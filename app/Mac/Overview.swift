@@ -667,7 +667,7 @@ struct Machine: View {
                     key(network ? 3 : 1,network ? "Out":"Write",bytes(b == nil ? nil : h.steady { network ? $0.system.tx_bytes_per_sec : $0.system.write_bytes_per_sec }))
                 }.frame(height:ui(22)).padding(.top,ui(8))
                 if !network, let ops = diskOperations {
-                    Text(ops).font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(2))
+                    Text(ops).font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(2)).padding(.bottom,ui(10))
                         .help("Completed disk writes and cache flushes per second. Many small synced writes can keep a disk busy at low MB/s.")
                 }
             } else if !network {
@@ -679,7 +679,9 @@ struct Machine: View {
                 Text("This host doesn’t report network rates.").foregroundStyle(Ink.muted).padding(.top,ui(19))
             }
             Spacer(minLength:0)
-        }.frame(height:ui(165 + (network ? 0 : diskExtraHeight)))
+        // A minimum, not a fixed height: the load figures keep their size at
+        // every view size, so a fixed height clipped the last line.
+        }.frame(minHeight:ui(165 + (network ? 0 : diskExtraHeight)),alignment:.top)
             .help(m.endpoint.remote && !m.session.supportsRates
                   ? "This version of the remote observer reports disk pressure and waits only."
                   : "Rates cover the whole machine, including programs outside Ripsaw.")

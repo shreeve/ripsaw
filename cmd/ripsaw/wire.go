@@ -149,6 +149,11 @@ func send(c *net.UnixConn, r request) error {
 	if r.Op == "set" && r.Changes.Disk != nil {
 		r.Op = "set-disk"
 	}
+	if r.Op == "set" || r.Op == "set-disk" {
+		if r.Changes.DiskReserve != nil {
+			r.Op = "set-reserve"
+		}
+	}
 	// An older pool would apply a --max beside the need and ignore the need.
 	if r.Op == "set" && r.Changes.JobNeed != nil {
 		r.Op = "set-need"
@@ -269,7 +274,7 @@ func (c *client) receive() error {
 	if err := json.NewDecoder(io.LimitReader(conn, 16<<20)).Decode(&c.request); err != nil {
 		return err
 	}
-	if c.Op == "set-disk" {
+	if c.Op == "set-disk" || c.Op == "set-reserve" {
 		c.Op = "set"
 	}
 	if c.Op == "need" || c.Op == "disk-need" {
