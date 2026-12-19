@@ -15,7 +15,7 @@ import (
 )
 
 // Each task waits for its own release file.
-const gated = `while [ ! -f "$RIPSAW_HOME/go.$RIPSAW_INDEX" ]; do sleep .02; done`
+const gated = `while [ ! -f "$RIPSAW_HOME/go.$RIPSAW_INDEX" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`
 
 func releaseTask(t *testing.T, index int) {
 	t.Helper()
@@ -326,7 +326,7 @@ func TestCancelWaiting(t *testing.T) {
 
 	// A job with nothing running ends at once.
 	var queued bytes.Buffer
-	block := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "-l", "hold:solo", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/end" ]; do sleep .02; done`)
+	block := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "-l", "hold:solo", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/end" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
 	q := background(t, new(bytes.Buffer), &queued, "run", "-l", "app:q", "-n", "3", "--", "true")
 	v = until(t, func(v snapshot) bool { return len(v.Jobs) == 2 })

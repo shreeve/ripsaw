@@ -92,13 +92,13 @@ func TestPartitionedSoloLinux(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spin := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:spin", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do sleep .02; done`)
+	spin := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:spin", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
 	spinPID := v.Tasks[0].PID
 	mask := `grep Cpus_allowed_list /proc/self/status | cut -f2`
 	var soloOut, soloErr bytes.Buffer
 	solo := background(t, &soloOut, &soloErr, "run", "--solo", "--on", reserved.String(), "-l", "bench:t", "--", "sh", "-c",
-		mask+`; while [ ! -f "$RIPSAW_HOME/end" ]; do sleep .02; done`)
+		mask+`; while [ ! -f "$RIPSAW_HOME/end" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	v = until(t, func(v snapshot) bool { return v.Solo != nil && v.Solo.State == "active" && len(v.Tasks) == 2 })
 	if v.Solo.CPUs != reserved.String() || v.Solo.Moved != 1 || v.Solo.OthersCPUs != base.Minus(reserved).String() {
 		t.Fatalf("%+v", v.Solo)
@@ -143,13 +143,13 @@ func TestPartitionSurvivesHandover(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spin := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:spin", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do sleep .02; done`)
+	spin := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:spin", "--", "sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
 	spinPID := v.Tasks[0].PID
 	mask := `grep Cpus_allowed_list /proc/self/status | cut -f2`
 	var soloErr bytes.Buffer
 	solo := background(t, new(bytes.Buffer), &soloErr, "run", "--solo", "--on", reserved.String(), "-l", "bench:t", "--", "sh", "-c",
-		`while [ ! -f "$RIPSAW_HOME/end" ]; do sleep .02; done`)
+		`while [ ! -f "$RIPSAW_HOME/end" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	until(t, func(v snapshot) bool { return v.Solo != nil && v.Solo.State == "active" && v.Solo.Moved == 1 })
 	if !requestUpgrade(t).Reload {
 		t.Fatal("no handover")

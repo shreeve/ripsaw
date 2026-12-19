@@ -46,7 +46,7 @@ func TestDetachedSurvivesSubmitter(t *testing.T) {
 	startPool(t, 1)
 	t.Setenv("WORKER_VALUE", "env ok")
 	dir := detachForTest(t, "-l", "test:detached", "-t", "15s", "--", "sh", "-ec", `
-		while [ ! -e "$RIPSAW_HOME/release" ]; do sleep .03; done
+		while [ ! -e "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done
 		if read x; then exit 8; fi
 		echo "$WORKER_VALUE $RIPSAW_INDEX $RIPSAW_TRY"
 		echo error >&2

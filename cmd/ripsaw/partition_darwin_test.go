@@ -23,7 +23,7 @@ func TestSoloOnStaysHostWideOnMac(t *testing.T) {
 		t.Fatal(out)
 	}
 	solo := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "--on", "2", "-l", "bench:wait", "--",
-		"sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do sleep .02; done`)
+		"sh", "-c", `while [ ! -f "$RIPSAW_HOME/go" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`)
 	until(t, func(v snapshot) bool { return v.Solo != nil && v.Solo.State == "active" })
 	var got struct{ Solo map[string]any }
 	if err := json.Unmarshal([]byte(check(t, 0, "status", "--json")), &got); err != nil ||

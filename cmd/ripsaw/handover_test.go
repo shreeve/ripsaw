@@ -53,7 +53,7 @@ func TestHandoverUnderLoad(t *testing.T) {
 	}
 	const n = 300
 	// Tasks that must span the switch wait for this file.
-	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do sleep .02; done`
+	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`
 	batch := runAsync(t, "-l", "load:batch", "-n", strconv.Itoa(n), "--", "sh", "-c",
 		`echo "$RIPSAW_TRY" >> "$0/$RIPSAW_INDEX"; sleep 0.05`, out)
 	retry := runAsync(t, "-l", "load:retry", "-r", "1", "-n", "2", "--", "sh", "-c",
@@ -243,7 +243,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	t.Setenv("RIPSAW_TEST_HANDOFF", "1")
 	startPool(t, 8, "--max", "12", "--disk", "off")
 	home := os.Getenv("RIPSAW_HOME")
-	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do sleep .02; done`
+	const gate = `while [ ! -f "$RIPSAW_HOME/open" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`
 	var receipt bytes.Buffer
 	d := command("run", "--detach", "-l", "ctl:done", "--", "true")
 	d.Stdout = &receipt

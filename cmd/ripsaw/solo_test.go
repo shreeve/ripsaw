@@ -48,7 +48,7 @@ func TestSoloNotifiesWaitingClients(t *testing.T) {
 		return c
 	}
 	var firstErr, soloErr, laterErr bytes.Buffer
-	first := start(&firstErr, "-l", "app:work", "-n", "2", "--max", "1", "--", "sh", "-c", `if [ "$RIPSAW_INDEX" = 1 ]; then while [ ! -f "$RIPSAW_HOME/release" ]; do sleep 0.1; done; fi`)
+	first := start(&firstErr, "-l", "app:work", "-n", "2", "--max", "1", "--", "sh", "-c", `if [ "$RIPSAW_INDEX" = 1 ]; then while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep 0.1; done; fi`)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && v.Jobs[0].Waiting == 1 })
 	solo := start(&soloErr, "--solo", "-l", "bench:timing", "--", "sleep", "15")
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && v.Jobs[1].Held == "draining other tasks" })

@@ -188,8 +188,8 @@ func TestDiskBenchmarkIsolationAndObservation(t *testing.T) {
 			}
 			args = append(args, "--", "sh", "-ec", `
 case "$RIPSAW_INDEX" in
-  1) while [ ! -f "$RIPSAW_HOME/end" ]; do sleep .02; done ;;
-  2) while [ ! -f "$RIPSAW_HOME/next" ]; do sleep .02; done ;;
+  1) while [ ! -f "$RIPSAW_HOME/end" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done ;;
+  2) while [ ! -f "$RIPSAW_HOME/next" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done ;;
   *) touch "$RIPSAW_HOME/ran-$RIPSAW_INDEX" ;;
 esac`)
 			cmd, out := diskCommand(t, args...)

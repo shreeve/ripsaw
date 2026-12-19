@@ -17,7 +17,7 @@ func TestCrossSubmissionLimit(t *testing.T) {
 	const budget = 2
 	startPool(t, budget)
 	first := command("run", "-l", "app:unit", "--max-label", "1", "--", "sh", "-c",
-		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+		`while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done`)
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestMemoryNeed(t *testing.T) {
 	check(t, 2, "run", "--memory-need", "2G", "--memory-max", "1G", "--", "true")
 	check(t, 2, "run", "--memory-need", "1025T", "--", "true")
 	job := command("run", "-l", "app:big", "-n", "2", "--memory-need", "4T", "--", "sh", "-c",
-		`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+		`while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done`)
 	var notices bytes.Buffer
 	job.Stderr = &notices
 	if err := job.Start(); err != nil {
@@ -81,7 +81,7 @@ func TestMemoryNeedFreshReading(t *testing.T) {
 	startPool(t, 4)
 	for range 3 {
 		check(t, 0, "run", "-l", "app:big", "--detach", "--memory-need", "4T", "--", "sh", "-c",
-			`while [ ! -f "$RIPSAW_HOME/release" ]; do sleep .03; done`)
+			`while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done`)
 	}
 	until(t, func(v snapshot) bool {
 		return len(v.Jobs) == 3 && len(v.Tasks) == 1 && v.Jobs[1].Held == pool.MemoryNeed && v.Jobs[2].Held == pool.MemoryNeed

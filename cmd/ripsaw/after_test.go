@@ -35,7 +35,7 @@ func background(t *testing.T, stdout, stderr *bytes.Buffer, args ...string) *exe
 func TestAfterCLI(t *testing.T) {
 	startPool(t, 2)
 	home := os.Getenv("RIPSAW_HOME")
-	gate := `while [ ! -f "$RIPSAW_HOME/go" ]; do sleep .02; done; `
+	gate := `while [ ! -f "$RIPSAW_HOME/go" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done; `
 	var buildErr, testOut, testErr bytes.Buffer
 	build := background(t, new(bytes.Buffer), &buildErr, "run", "-l", "app:build", "-n", "2", "--", "sh", "-c", gate+`exit $((RIPSAW_INDEX - 1))`)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
@@ -126,7 +126,7 @@ func TestAfterCLI(t *testing.T) {
 func TestSoloSubmitWarning(t *testing.T) {
 	startPool(t, 2)
 	home := os.Getenv("RIPSAW_HOME")
-	gate := `while [ ! -f "$RIPSAW_HOME/go" ]; do sleep .02; done`
+	gate := `while [ ! -f "$RIPSAW_HOME/go" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .02; done`
 	limited := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "emdb:test", "-t", "10m", "--", "sh", "-c", gate)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
 	var soloErr bytes.Buffer
