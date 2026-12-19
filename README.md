@@ -197,7 +197,7 @@ Open the host picker, choose **+** and enter the alias. Use **⌘1** through **�
 | Linux builder or container | Headless jobs using the same CLI. Automatic sizing considers visible CPU quotas, CPU sets and affinity. |
 | Linux with delegated cgroup v2 | Stronger process-tree accounting and cleanup, kernel CPU weighting between running projects, and optional resource ceilings. [Setup](PLATFORMS.md#start-a-delegated-linux-pool) |
 
-Install on each host where work runs. Each pool makes its own decisions. Ripsaw does not move jobs between machines. See [Linux and macOS](PLATFORMS.md) for placement, systemd, and platform differences.
+Install on each host where work runs. Each pool makes its own decisions. `run --host` chooses a host at submission and runs the job there over ssh; see [run on other hosts](#run-on-other-hosts). See [Linux and macOS](PLATFORMS.md) for placement, systemd, and platform differences.
 
 ## How it works
 
@@ -227,6 +227,9 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
+| `run --host NAME\|auto` | Run on another host from the [host list](#run-on-other-hosts) over ssh. `auto` picks the host with the most CPUs to spare and spreads `-n` over several. |
+| `run --index-base B --count-total N` | Number this batch's tasks B+1 onward, with `RIPSAW_COUNT` N, as one slice of a larger batch. |
+| `hosts [--json]` | One row per host in the host list: CPUs, busy, available, memory to spare, waiting and running tasks, solo, version and tags. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The job survives client exit. Read `result.json` for the actual result. |
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
@@ -350,6 +353,40 @@ ripsaw run --after "$id" -l app:test -- make test
 ```
 
 The second job is accepted and queued at once. Status shows it held as `after job N` until every attempt of job N has exited, retries included. It starts then **even if job N failed or was cancelled**; the client prints which, and a detached job's `result.json` lists each prerequisite's `outcome` and `code` under `after`. Check that yourself if the second job must not run after a failure. An ID the pool never issued is an error at submission. A job that already finished is not waited for, and the client says how it ended if the pool still remembers. Job IDs restart when a pool restarts, so use `--after` within one pool's lifetime. `--after` works with `-n`, `--detach` and `--solo`; a solo waiting for its prerequisite does not hold the pool.
+
+## Run on other hosts
+
+The host list is `~/.config/ripsaw/config.json`, the same file the [Mac dashboard](#watch-other-hosts) keeps. Each target has a `name` and an `ssh` alias, except the local host, which comes first with `"local": true`. These optional fields steer placement:
+
+```json
+{"targets": [
+  {"name": "pop", "local": true},
+  {"name": "pup", "ssh": "pup", "tags": ["zfs", "real-disk"]},
+  {"name": "dude", "ssh": "dude.local", "root": "~/Data/Ripsaw/runs", "env": "~/Data/Ripsaw/env.sh"}
+]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `tags` | Labels for `--tag`. Every host also carries its OS and architecture as Go names it: `linux`, `darwin`, `amd64`, `arm64`. |
+| `root` | Where placed work runs when the caller's directory is missing there. |
+| `env` | A file the remote shell sources first, for example to put tools on `PATH`. |
+| `ripsaw` | The remote executable. Defaults to `~/.local/bin/ripsaw`. |
+| `paused` | `ripsaw hosts` skips the host and `--host auto` never picks it. |
+
+`ripsaw hosts` asks every host at once, over `ssh -o BatchMode=yes` with a 5 s connect timeout and 10 s in all. A host without a running pool shows as `idle` and offers all its CPUs. One ssh cannot reach shows as `unreachable`.
+
+```sh
+ripsaw run --host pup -- make test         # run there, stream output, return its exit code
+ripsaw run --host auto --tag linux -- make # the Linux host with the most CPUs to spare
+ripsaw run --host auto -n 2000 -- ./case.sh # spread a batch over every host with room
+```
+
+**`--host NAME`** runs the same `ripsaw run` on that host and returns its exit code. The remote command runs in the caller's directory if the host has the same path, else the same path under the remote home, else `root`. `--dir D` names the remote directory instead. The source tree and tools must already be there: Ripsaw copies nothing. The remote job follows the connection: if the caller exits or ssh drops, the remote client leaves and its pool cancels the job, as for any attached client. Stdin is not forwarded. Add `--detach` for remote work that must outlive the connection; its output stays on that host.
+
+**`--host auto`** asks every host and keeps those that are reachable, not paused, not held by a host-wide solo and carry every `--tag`. A job with `--memory-need`, or else `--memory-max`, also needs that much memory to spare there. The best host has the most available CPUs less waiting tasks; the local host gets one CPU of credit, so a remote host must be clearly better. stderr names the choice. If memory alone rules out every host, the job queues on the host with the most to spare. `auto` never chooses for `--solo`, `--after` or `--on`, which name one host's jobs or CPUs: name the host.
+
+**`-n N --host auto`** spreads the batch over every eligible host with CPUs to spare (or the best one). The tasks go out in chunks of about N / (hosts × 4); each host runs two chunks at a time and asks for the next as one finishes, so faster hosts take more. Each chunk is a `ripsaw run` there with `--index-base` and `--count-total`, so `RIPSAW_INDEX` and `RIPSAW_COUNT` keep their meaning across the whole batch. Output arrives a line at a time; stderr lines carry the host's name. At the end each host gets a summary line. The exit code is 0 only if every chunk succeeded, else the first failed chunk's code. `--max` and `--max-label` apply on each host. A chunk that loses its connection counts as failed and its host gets no more chunks; nothing is retried elsewhere. The hosts need this release for `--index-base`.
 
 ## Scope and limits
 
