@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +76,7 @@ type server struct {
 	done, failed uint64 // terminal outcomes since this process started
 	part         partition
 	history      map[int]string // outcomes of recently finished jobs
+	records      *jobLog        // durable record of ended jobs, for ripsaw history
 }
 type batch struct {
 	submittedMS    int64
@@ -90,6 +92,8 @@ type batch struct {
 	cleanup        string        // the latest attempt cleanup failure, if any
 	after          []afterResult // prerequisites as they finished
 	hostWide       string        // why a solo given --on still has the whole pool
+	pid            int           // the submitting client, if the kernel said
+	cancelledBy    *jobActor     // the client that cancelled it, if any
 }
 type process struct {
 	pid        int
@@ -261,6 +265,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	s := &server{pool: pool.New(cfg.budget, cfg.limit, cfg.period), jobs: make(map[*pool.Job]*batch), procs: make(map[*pool.Task]*process), events: make(chan any), closed: make(chan struct{}), cfg: cfg, physical: meter.PhysicalMemory(), began: time.Now()}
 	s.executable, _ = executablePath()
 	s.listener = l
+	s.records = openJobLog(filepath.Join(filepath.Dir(l.Addr().String()), historyFile), cfg.trace)
 	s.starts = cfg.priorStarts
 	s.pool.ResumeAfter(cfg.priorJobs)
 	s.disk.read = readDisk
@@ -272,6 +277,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	}
 	if err != nil {
 		l.Close()
+		s.records.close()
 		return err
 	}
 	s.refreshLimits()
@@ -279,6 +285,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	if st != nil {
 		if err := s.restore(st, open); err != nil {
 			l.Close()
+			s.records.close()
 			return fmt.Errorf("restoring the handed over pool: %w", err)
 		}
 	}
@@ -301,6 +308,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 		}
 	}()
 	err = s.loop(readPressure)
+	s.records.close() // no job ends in this image after the loop
 	if s.reloading {
 		// The copy taken when the update was accepted keeps the socket
 		// and its backlog. Connections queue there for the next image.
@@ -518,7 +526,7 @@ func (s *server) request(c *client) (stop bool) {
 			fmt.Fprintf(os.Stderr, "%d recv job=%d received_ms=%d read_us=%d post_us=%d\n",
 				dequeued.UnixMilli(), j.ID, c.received.UnixMilli(), c.received.Sub(c.accepted).Microseconds(), dequeued.Sub(c.received).Microseconds())
 		}
-		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli(), hostWide: hostWide}
+		s.jobs[j] = &batch{client: c, submittedMS: dequeued.UnixMilli(), hostWide: hostWide, pid: c.pid()}
 		if j.DiskNeed > 0 {
 			s.measureSpace(dequeued) // its filesystem may have no reading yet
 		}
@@ -576,6 +584,7 @@ func (s *server) request(c *client) (stop bool) {
 					c.finish(reply{Error: fmt.Sprintf("job %d is now %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
 					return false
 				}
+				s.jobs[j].cancelBy(c)
 				s.cancel(j, "ripsaw cancel"+c.peer())
 				c.finish(reply{})
 				return false
@@ -870,6 +879,7 @@ func (s *server) complete(j *pool.Job) {
 		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) ended early, %s. %d of %d tasks never started.\n", j.ID, j.Label, b.result.Error, n, j.Count)
 	}
 	s.released(j, b)
+	s.recordJob(j, b)
 	b.result.After = b.after
 	if b.solo != nil && b.solo.ID == j.ID {
 		b.result.Notice = b.solo.title() + " ended."

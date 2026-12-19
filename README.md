@@ -235,6 +235,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
 | `cancel ID [LABEL]` | Cancel a job using the numeric ID in status. Running tasks are stopped. With a label, only if the ID still names that job. |
 | `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. |
+| `history [-n N] [--json] [ID]` | List recently ended jobs, newest first, or show one job's full record, without a running pool. See [job history](#job-history). |
 | `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
 | `set --job ID --memory-need SIZE` | Change a running job's `--memory-need`. `0` or `none` removes it, so `--memory-max` is the need again. May be combined with `--max`. |
 | `set --label L --max-label N` | Set a standing `--max-label` for that exact label. It applies to outstanding and later jobs until set to `none`. |
@@ -262,6 +263,10 @@ A new `--memory-need` takes effect on the next scheduling pass too: a lower need
 Standing limits survive `ripsaw update`, and an idle pool with one does not exit. A reboot or crash still ends the pool, and the next one starts with none: check `ripsaw status` and set them again.
 
 `cancel --waiting` drops the unstarted tasks and queued retries, and a running task that fails is not retried. Running tasks continue to completion. The command prints, for example, `ripsaw: 12 waiting tasks of job 704 cancelled; 6 running continue`, and the job's attached client prints the same line as a notice, `ripsaw: note: 12 waiting tasks…`. Dropped tasks count as **cancelled**, never as finished or failed: `jobs[].cancelled` in status, `withdrawn` and `cancelled` in the watch feed, `cancelled` in `result.json`. When the last running task exits, the client prints `ripsaw: cancelled: 6 done, 0 failed, 12 cancelled` and exits 130, or 1 if a running task failed.
+
+## Job history
+
+Every job that ends, succeeded, failed or cancelled, leaves one JSON line in `jobs.jsonl` beside the pool's socket (`$RIPSAW_HOME`, or `ripsaw` in your user cache directory), so it outlives an idle pool. The record holds the ID, label, command, working directory, submit and end times, task counts, outcome, exit code and reason, the submitting client's PID, and for a cancellation the PID and directory of the client that ran `cancel`. It never holds the environment. `ripsaw history` lists the last 20 jobs: ID, outcome, end time, label, directory and the start of the command. `ripsaw history 704` prints one job's full record, `-n` shows more, and `--json` prints the records as stored. Job IDs restart with the pool, so an ID shows its newest job unless `-n` asks for more. Past 4 MiB the file moves to `jobs.jsonl.1`, replacing the older one. A record that cannot be written is dropped and never delays work.
 
 ## Adjust a running pool
 

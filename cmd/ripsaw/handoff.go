@@ -126,6 +126,8 @@ type savedJob struct {
 	Failures       []failure     `json:"failures,omitempty"`  // latest tasks that failed for good
 	After          []afterResult `json:"after,omitempty"`     // prerequisites as they finished
 	HostWide       string        `json:"host_wide,omitempty"` // why a solo given --on has the whole pool
+	PID            int           `json:"pid,omitempty"`       // the submitting client
+	CancelledBy    *jobActor     `json:"cancelled_by,omitempty"`
 }
 
 type savedSums struct {
@@ -194,6 +196,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		v := savedJob{ID: j.ID, Request: c.request, OutputDir: c.outputDir, Conn: -1, SubmittedMS: b.submittedMS,
 			FirstStartMS: b.firstStartMS, DiskNotified: b.diskNotified, MemoryNotified: b.memoryNotified, SpaceNotified: b.spaceNotified, Solo: b.solo, Code: b.result.Code,
 			Error: b.result.Error, Cleanup: b.cleanup, Failures: b.failures, After: b.after, HostWide: b.hostWide, Files: []int{},
+			PID: b.pid, CancelledBy: b.cancelledBy,
 			Sums: savedSums{b.sums.n, b.sums.fast, b.sums.wall, b.sums.cpu, b.sums.belowSince}}
 		if !c.Detach && c.conn != nil {
 			if f, err := c.conn.File(); err == nil {
@@ -418,7 +421,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		}
 		s.jobs[j] = &batch{client: c, submittedMS: v.SubmittedMS, firstStartMS: v.FirstStartMS, diskNotified: v.DiskNotified, memoryNotified: v.MemoryNotified, spaceNotified: v.SpaceNotified,
 			solo: v.Solo, result: reply{Code: v.Code, Error: v.Error}, cleanup: v.Cleanup, failures: v.Failures,
-			after: v.After, hostWide: v.HostWide,
+			after: v.After, hostWide: v.HostWide, pid: v.PID, cancelledBy: v.CancelledBy,
 			sums: finishedSums{v.Sums.N, v.Sums.Fast, v.Sums.Wall, v.Sums.CPU, v.Sums.BelowSince}}
 		var conn *net.UnixConn
 		if v.Conn >= 0 {

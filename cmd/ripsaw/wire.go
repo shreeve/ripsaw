@@ -207,22 +207,30 @@ type client struct {
 	accepted, received time.Time   // server-local trace only
 }
 
-// peer names the process that sent a request, for the pool's log and the
-// cancelled job's client. Empty if the kernel cannot say.
-func (c *client) peer() string {
+// pid is the process that sent a request, or 0 if the kernel cannot say.
+func (c *client) pid() int {
 	if c.conn == nil {
-		return ""
+		return 0
 	}
 	raw, err := c.conn.SyscallConn()
 	if err != nil {
-		return ""
+		return 0
 	}
 	pid := 0
 	raw.Control(func(fd uintptr) { pid, err = peerPID(int(fd)) })
 	if err != nil || pid <= 0 {
-		return ""
+		return 0
 	}
-	return fmt.Sprintf(" from pid %d", pid)
+	return pid
+}
+
+// peer names the process that sent a request, for the pool's log and the
+// cancelled job's client. Empty if the kernel cannot say.
+func (c *client) peer() string {
+	if pid := c.pid(); pid > 0 {
+		return fmt.Sprintf(" from pid %d", pid)
+	}
+	return ""
 }
 
 func (c *client) closeFiles() {

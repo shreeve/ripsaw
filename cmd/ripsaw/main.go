@@ -32,6 +32,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
   ripsaw cancel [--waiting] ID [LABEL]
+  ripsaw history [-n N] [--json] [ID]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
   ripsaw set --job ID [--max n|none] [--memory-need size|none]
   ripsaw set --label project:job --max-label n|none
@@ -117,6 +118,8 @@ func cli(args []string) int {
 		return 0
 	case "watch":
 		return watchCLI(f, args[1:])
+	case "history":
+		return historyCLI(f, args[1:])
 	case "_exec-on", "_exec-away":
 		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
 			return fail(2, "use ripsaw run --on")
@@ -268,6 +271,8 @@ func cli(args []string) int {
 		if r.ID <= 0 {
 			return fail(2, "expected a positive job ID")
 		}
+		// The pool records who cancelled a job: this pid and directory.
+		r.Dir, _ = os.Getwd()
 	default:
 		return fail(2, usage)
 	}
