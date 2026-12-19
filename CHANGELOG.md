@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.7 — 2026-12-19
+
+- `ripsaw history` records when each job's first task started, beside when it was submitted and ended, so you can check afterwards whether two jobs ran at once. `history ID` shows "started …, N after submission" and "ended …, ran N"; a job cancelled before it started shows "started never".
+
 ## v0.4.6 — 2026-12-19
 
 - A solo waits while another solo holds only some CPUs (`--solo --on`). Before, the pool let it start on the remaining CPUs as ordinary work, so two solos could run at once: on pup, emdb's host-wide disk timings ran beside each other while a Trig timing held CPU 6, and every part submitted together overlapped.

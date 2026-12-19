@@ -31,14 +31,17 @@ type jobRecord struct {
 	Args      []string  `json:"argv"`
 	Dir       string    `json:"dir"`
 	Submitted time.Time `json:"submitted"`
-	Ended     time.Time `json:"ended"`
-	Count     int       `json:"count"`
-	Done      int       `json:"done"`
-	Failed    int       `json:"failed"`
-	Outcome   string    `json:"outcome"` // succeeded, failed or cancelled
-	Code      int       `json:"exit_code"`
-	Reason    string    `json:"reason,omitempty"` // the job's error, such as who cancelled it
-	PID       int       `json:"pid,omitempty"`    // the submitting client, if the kernel said
+	// The first task's start; none for a job cancelled before it started.
+	// With Ended, it bounds when the job ran, to check overlap afterwards.
+	Started *time.Time `json:"started,omitempty"`
+	Ended   time.Time  `json:"ended"`
+	Count   int        `json:"count"`
+	Done    int        `json:"done"`
+	Failed  int        `json:"failed"`
+	Outcome string     `json:"outcome"` // succeeded, failed or cancelled
+	Code    int        `json:"exit_code"`
+	Reason  string     `json:"reason,omitempty"` // the job's error, such as who cancelled it
+	PID     int        `json:"pid,omitempty"`    // the submitting client, if the kernel said
 	// The client that ran cancel or cancel --waiting, if any.
 	CancelledBy *jobActor `json:"cancelled_by,omitempty"`
 }
@@ -144,8 +147,13 @@ func (s *server) recordJob(j *pool.Job, b *batch) {
 		return
 	}
 	c := b.client
+	var started *time.Time
+	if b.firstStartMS > 0 {
+		t := time.UnixMilli(b.firstStartMS)
+		started = &t
+	}
 	s.records.add(jobRecord{ID: j.ID, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
-		Submitted: time.UnixMilli(b.submittedMS), Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed,
+		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed,
 		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy})
 }
 
@@ -281,7 +289,13 @@ func (r jobRecord) write(w io.Writer) {
 		by = fmt.Sprintf(" by pid %d", r.PID)
 	}
 	row("submitted", "%s%s", clock(r.Submitted), by)
-	row("ended", "%s, %s later", clock(r.Ended), r.Ended.Sub(r.Submitted).Round(time.Second))
+	if r.Started != nil {
+		row("started", "%s, %s after submission", clock(*r.Started), r.Started.Sub(r.Submitted).Round(time.Second))
+		row("ended", "%s, ran %s", clock(r.Ended), r.Ended.Sub(*r.Started).Round(time.Second))
+	} else {
+		row("started", "never")
+		row("ended", "%s, %s after submission", clock(r.Ended), r.Ended.Sub(r.Submitted).Round(time.Second))
+	}
 	row("tasks", "%d: %d done, %d failed", r.Count, r.Done, r.Failed)
 	if r.Reason != "" {
 		row("reason", "%s", r.Reason)

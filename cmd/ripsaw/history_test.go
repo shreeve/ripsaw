@@ -77,7 +77,7 @@ func TestJobRecord(t *testing.T) {
 		strings.Join(r.Args, "|") != "echo|two words" || r.Count != 1 || r.Done != 0 {
 		t.Fatalf("cancelled record %+v", r)
 	}
-	if r.PID != queued.Process.Pid || r.Submitted.IsZero() || r.Ended.Before(r.Submitted) {
+	if r.PID != queued.Process.Pid || r.Submitted.IsZero() || r.Ended.Before(r.Submitted) || r.Started != nil {
 		t.Fatalf("submitter pid %d, want %d; times %v %v", r.PID, queued.Process.Pid, r.Submitted, r.Ended)
 	}
 	if b := r.CancelledBy; b == nil || b.PID != cancel.Process.Pid || !samePath(b.Dir, home) {
@@ -86,7 +86,8 @@ func TestJobRecord(t *testing.T) {
 	if !strings.HasPrefix(r.Reason, "cancelled: ripsaw cancel from pid") {
 		t.Fatal(r.Reason)
 	}
-	if r := records[0]; r.ID != 3 || r.Outcome != "succeeded" || r.CancelledBy != nil {
+	if r := records[0]; r.ID != 3 || r.Outcome != "succeeded" || r.CancelledBy != nil ||
+		r.Started == nil || r.Started.Before(r.Submitted) || r.Ended.Before(*r.Started) {
 		t.Fatalf("released record %+v", r)
 	}
 	if r := records[2]; r.ID != 2 || r.Outcome != "failed" || r.Code != 3 || r.Failed != 1 {
@@ -177,8 +178,9 @@ func writeHistory(t *testing.T, dir string, records ...jobRecord) {
 func TestHistoryCLI(t *testing.T) {
 	home := private(t)
 	end := time.Date(2026, 12, 18, 14, 3, 11, 0, time.Local)
+	began := end.Add(-40 * time.Second)
 	writeHistory(t, home,
-		jobRecord{ID: 6, Label: "app:test", Args: []string{"go", "test", "./..."}, Dir: "/src/app", Submitted: end.Add(-time.Minute), Ended: end, Count: 1, Done: 1, Outcome: "succeeded", PID: 41},
+		jobRecord{ID: 6, Label: "app:test", Args: []string{"go", "test", "./..."}, Dir: "/src/app", Submitted: end.Add(-time.Minute), Started: &began, Ended: end, Count: 1, Done: 1, Outcome: "succeeded", PID: 41},
 		jobRecord{ID: 7, Label: "app:lint", Args: []string{"sh", "-c", "echo it's " + strings.Repeat("long ", 30)}, Dir: "/src/app", Submitted: end, Ended: end.Add(time.Second), Count: 4, Done: 1, Failed: 1, Outcome: "cancelled", Code: 130,
 			Reason: "cancelled: ripsaw cancel from pid 99", PID: 42, CancelledBy: &jobActor{PID: 99, Dir: "/src/other"}})
 
@@ -205,13 +207,22 @@ func TestHistoryCLI(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
 	}
+	if !strings.Contains(out, "started       never") {
+		t.Fatalf("a job cancelled before it started:\n%s", out)
+	}
+	out = check(t, 0, "history", "6")
+	for _, want := range []string{"started    2026-12-18 14:02:31, 20s after submission", "ended      2026-12-18 14:03:11, ran 40s"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in\n%s", want, out)
+		}
+	}
 	if out := check(t, 1, "history", "8"); !strings.Contains(out, "job 8 is not in the history") {
 		t.Fatal(out)
 	}
 
 	out = check(t, 0, "history", "--json", "6")
 	var r jobRecord
-	if err := json.Unmarshal([]byte(out), &r); err != nil || r.ID != 6 || r.PID != 41 || !r.Ended.Equal(end) {
+	if err := json.Unmarshal([]byte(out), &r); err != nil || r.ID != 6 || r.PID != 41 || !r.Ended.Equal(end) || r.Started == nil || !r.Started.Equal(began) {
 		t.Fatal(err, out)
 	}
 	if out := check(t, 0, "history", "--json"); strings.Count(out, "\n") != 2 {
