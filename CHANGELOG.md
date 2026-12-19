@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.10 — 2026-12-19
+
+- On a ZFS host, free memory counts the part of the ZFS cache (the ARC) above its floor. ZFS keeps the ARC outside Linux's MemAvailable but shrinks it when memory runs short, so jobs with a `--memory-need` were held for memory that was there: on pup the ARC has held 7 to 15 GiB. The memory guard's supply reading counts it the same way.
+
 ## v0.4.9 — 2026-12-19
 
 - Status blames programs outside Ripsaw for limiting CPUs only when the host is busier than Ripsaw's own charge, and then says how many CPUs they use: `limited by host idle CPUs (programs outside Ripsaw use about 3.5)`. A pool full of its own work, or with tasks just started, also leaves the host less idle than the balance, and the old line sent agents hunting for processes that had escaped the pool.

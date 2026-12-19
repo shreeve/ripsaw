@@ -83,20 +83,53 @@ func anonymous(statm string) (uint64, bool) {
 
 var pageSize = uint64(os.Getpagesize())
 
-// AvailableMemory is MemAvailable: free memory plus what the kernel can
-// reclaim without swapping.
+// AvailableMemory is MemAvailable, free memory plus what the kernel can
+// reclaim without swapping, plus the part of a ZFS cache (the ARC) above its
+// floor. ZFS keeps the ARC outside MemAvailable but shrinks it to c_min when
+// memory runs short, so on a ZFS host MemAvailable alone undercounts by
+// gigabytes and holds back work that would fit.
 func AvailableMemory() (uint64, bool) {
-	data, err := os.ReadFile("/proc/meminfo")
+	mem, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return 0, false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	arc, _ := os.ReadFile(arcStats) // absent without ZFS
+	return availableFrom(mem, arc)
+}
+
+const arcStats = "/proc/spl/kstat/zfs/arcstats"
+
+func availableFrom(mem, arc []byte) (uint64, bool) {
+	for _, line := range strings.Split(string(mem), "\n") {
 		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
 			kb, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
-			return kb << 10, err == nil
+			return kb<<10 + arcReclaimable(arc), err == nil
 		}
 	}
 	return 0, false
+}
+
+// arcReclaimable is how far the ARC can shrink: its size above c_min, in
+// bytes. Rows read "name type data".
+func arcReclaimable(arc []byte) uint64 {
+	var size, floor uint64
+	for _, line := range strings.Split(string(arc), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		v, err := strconv.ParseUint(f[2], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch f[0] {
+		case "size":
+			size = v
+		case "c_min":
+			floor = v
+		}
+	}
+	return size - min(floor, size)
 }
 
 // A missed PID lookup during a process scan is not proof of an exit.
@@ -140,9 +173,10 @@ const (
 	reclaimPagesPerSecond = 1000
 )
 
-// readSupply reports MemAvailable as a share of MemTotal and whether reclaim
-// or swap ran at a meaningful rate in the latest complete window. Until the
-// first window completes, the supply is unknown.
+// readSupply reports available memory (MemAvailable and the shrinkable ARC)
+// as a share of MemTotal, and whether reclaim or swap ran at a meaningful rate
+// in the latest complete window. Until the first window completes, the supply
+// is unknown.
 func readSupply() pressure.Supply {
 	mem, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
@@ -152,10 +186,12 @@ func readSupply() pressure.Supply {
 	if err != nil {
 		return pressure.Supply{}
 	}
-	return supplyFrom(mem, vm, time.Now())
+	arc, _ := os.ReadFile(arcStats)
+	return supplyFrom(mem, vm, arcReclaimable(arc), time.Now())
 }
 
-func supplyFrom(mem, vm []byte, now time.Time) pressure.Supply {
+// arc is the shrinkable ARC in bytes, counted as available like MemAvailable.
+func supplyFrom(mem, vm []byte, arc uint64, now time.Time) pressure.Supply {
 	fields := func(data []byte, sep string, want map[string]bool) (map[string]uint64, bool) {
 		got := make(map[string]uint64, len(want))
 		for _, line := range strings.Split(string(data), "\n") {
@@ -196,7 +232,7 @@ func supplyFrom(mem, vm []byte, now time.Time) pressure.Supply {
 	if !reclaimed.known {
 		return pressure.Supply{}
 	}
-	return pressure.Supply{Known: true, Reclaiming: reclaimed.busy, AvailablePct: 100 * float64(m["MemAvailable"]) / float64(m["MemTotal"])}
+	return pressure.Supply{Known: true, Reclaiming: reclaimed.busy, AvailablePct: 100 * float64(m["MemAvailable"]+(arc>>10)) / float64(m["MemTotal"])}
 }
 
 // Linux I/O readings come from delegated attempts outside the CPU scan.
