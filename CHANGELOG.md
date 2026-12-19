@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.9 — 2026-12-19
+
+- Status blames programs outside Ripsaw for limiting CPUs only when the host is busier than Ripsaw's own charge, and then says how many CPUs they use: `limited by host idle CPUs (programs outside Ripsaw use about 3.5)`. A pool full of its own work, or with tasks just started, also leaves the host less idle than the balance, and the old line sent agents hunting for processes that had escaped the pool.
+
 ## v0.4.8 — 2026-12-19
 
 - Status names the label limit in force when a job's own `--max-label` holds a label below its standing limit: `emdb:disk 1 (set 2, a job's --max-label is 1)`. It showed only the standing 2, so jobs held by "label limit" looked as if they had room. JSON adds `label_limits_lowered`.

@@ -364,7 +364,14 @@ func (v *snapshot) write(w io.Writer) {
 		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
 	}
 	if v.HostIdle != nil && *v.HostIdle < v.Balance {
-		fmt.Fprintf(w, "Available %s, limited by host idle CPUs (programs outside Ripsaw)\n", balanceText(v.Available))
+		// Name outside programs only when the host is busier than Ripsaw's own
+		// charge: a pool full of its own work, or tasks just started and not
+		// yet in the reading, also leave the host with less idle than the balance.
+		outside := ""
+		if h := v.Host; h != nil && h.Busy-v.Charge >= 1 {
+			outside = fmt.Sprintf(" (programs outside Ripsaw use about %s)", decimal(h.Busy-v.Charge))
+		}
+		fmt.Fprintf(w, "Available %s, limited by host idle CPUs%s\n", balanceText(v.Available), outside)
 	}
 	if v.MemoryFree != nil && slices.ContainsFunc(v.Jobs, func(j jobView) bool { return j.MemoryNeed > 0 }) {
 		fmt.Fprintf(w, "Memory  %s free   •   %s set aside for running tasks to grow into\n", bytesText(*v.MemoryFree), bytesText(v.MemoryReserved))

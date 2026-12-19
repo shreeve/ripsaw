@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
@@ -157,6 +158,19 @@ func TestStatusAvailable(t *testing.T) {
 	v.write(&out)
 	if !strings.Contains(out.String(), "cpu (host idle)") || !strings.Contains(out.String(), "Available 0.25, limited by host idle") {
 		t.Fatal(out.String())
+	}
+	// Outside programs are named only when the host is busier than Ripsaw's
+	// own charge; a full pool of Ripsaw work is not their doing.
+	for _, c := range []struct {
+		busy float64
+		want string
+	}{{1.5, "limited by host idle CPUs\n"}, {9.75, "limited by host idle CPUs (programs outside Ripsaw use about 8.75)\n"}} {
+		v.Host = &meter.Host{CPUs: 10, Busy: c.busy, Idle: 10 - c.busy}
+		out.Reset()
+		v.write(&out)
+		if !strings.Contains(out.String(), c.want) {
+			t.Error(c.busy, out.String())
+		}
 	}
 	data, _ := json.Marshal(v)
 	for _, key := range []string{`"balance":9`, `"available":0.25`, `"charge":1`, `"host_idle":0.25`, `"cpu_limit":"host idle"`, `"done_total":0`, `"held":"cpu"`, `"max":30`, `"eta_reason":"too_few"`} {
