@@ -142,7 +142,9 @@ func startBackground(path string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "serve", "--idle", "1m", "--disk", startupDiskMode())
+	// The pool runs without HOME, so the client reads the host's choices.
+	cmd := exec.Command(exe, "serve", "--idle", "1m", "--disk", startupDiskMode(),
+		"--disk-reserve", strconv.FormatUint(startupDiskReserve(), 10))
 	cmd.Dir = "/"
 	cmd.Env = []string{"RIPSAW_HOME=" + strings.TrimSuffix(path, "/pool.sock")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -575,9 +577,6 @@ func (s *server) request(c *client) (stop bool) {
 		}
 		if c.Changes.DiskReserve != nil {
 			s.pool.SetSpaceReserve(cfg.diskReserve)
-			if err := saveDiskReserve(cfg.diskReserve); err != nil {
-				c.out <- reply{More: true, Notice: fmt.Sprintf("--disk-reserve applies until this pool exits, but was not saved: %v", err)}
-			}
 		}
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})

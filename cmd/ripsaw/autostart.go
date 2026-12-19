@@ -80,8 +80,10 @@ func startupDiskMode() string {
 
 // The disk reserve is a standing choice for the host, kept in a small text
 // file beside the disk policy so it outlives a pool that exits when idle.
-// set --disk-reserve writes it, and a file can also be edited by hand
-// (15G). An isolated pool (RIPSAW_HOME) neither reads nor writes it. A file
+// The client of set --disk-reserve writes it, and a file can also be edited
+// by hand (15G). The client that starts a pool reads it, as the pool runs
+// without HOME; a pool started by systemd reads it itself. An isolated pool
+// (RIPSAW_HOME) neither reads nor writes it. A file
 // that cannot be read or understood means the default margin: it must never
 // prevent unrelated work.
 func diskReservePath() (string, bool) {

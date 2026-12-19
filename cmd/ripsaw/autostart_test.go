@@ -169,3 +169,23 @@ func TestStartupDiskReserve(t *testing.T) {
 	t.Setenv("RIPSAW_HOME", "")
 	want(0)
 }
+
+// The client saves a reserve only once the pool accepted it.
+func TestSetSavesDiskReserve(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("RIPSAW_HOME", "")
+	n := uint64(15 << 30)
+	r := request{Op: "set", Changes: changes{DiskReserve: &n}}
+	if saved(r, 2) != 2 || startupDiskReserve() != 0 {
+		t.Fatal("saved a refused reserve")
+	}
+	if saved(r, 0) != 0 || startupDiskReserve() != n {
+		t.Fatal("did not save an accepted reserve")
+	}
+	zero := uint64(0)
+	if saved(request{Op: "set", Changes: changes{DiskReserve: &zero}}, 0) != 0 || startupDiskReserve() != 0 {
+		t.Fatal("none did not remove the saved reserve")
+	}
+}

@@ -299,7 +299,7 @@ func cli(args []string) int {
 	code := call(c, r, asJSON)
 	c.Close()
 	if code != retryHandoff {
-		return code
+		return saved(r, code)
 	}
 	// Only an explicit refusal before admission is safe to replay. In
 	// particular, a broken connection may mean a detached job already ran.
@@ -313,6 +313,18 @@ func cli(args []string) int {
 	defer c.Close()
 	if code = call(c, r, asJSON); code == retryHandoff {
 		return fail(1, "pool updating, retry the command")
+	}
+	return saved(r, code)
+}
+
+// saved keeps a reserve the pool accepted for later pools. The client
+// saves it: a pool it starts runs without HOME and cannot find the file.
+func saved(r request, code int) int {
+	if code != 0 || r.Op != "set" || r.Changes.DiskReserve == nil {
+		return code
+	}
+	if err := saveDiskReserve(*r.Changes.DiskReserve); err != nil {
+		return fail(1, fmt.Errorf("--disk-reserve applies until this pool exits, but was not saved: %w", err))
 	}
 	return code
 }

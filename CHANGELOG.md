@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.4 — 2026-12-18
+
+- `set --disk-reserve` is saved again for later pools. In v0.4.3 the pool tried to save it itself, but a pool started in the background runs without `HOME` and skipped the file, so the reserve lasted only until the pool exited. The client now saves it, and passes it to a pool it starts, as it does the disk policy.
+
 ## v0.4.3 — 2026-12-18
 
 - `ripsaw set --disk-reserve 15G` keeps that much free beyond every `--disk-need` on the host, instead of the fixed 2 GiB margin, so a host shared with other work keeps room for it. It holds in an empty pool too, is saved for later pools (`disk-reserve` beside the disk policy file), and `none` restores the default. Status shows it.
