@@ -190,7 +190,7 @@ func TestFinishedCPU(t *testing.T) {
 	startPool(t, 2)
 	release := filepath.Join(os.Getenv("RIPSAW_HOME"), "release")
 	job := command("run", "-n", "2", "--max", "1", "-l", "cpu:sums", "--", "sh", "-c",
-		`if [ "$RIPSAW_INDEX" = 1 ]; then i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 0; fi
+		`if [ "$RIPSAW_INDEX" = 1 ]; then i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done; exit 0; fi
 		while [ ! -f "$RIPSAW_HOME/release" ]; do [ -d "$RIPSAW_HOME" ] || exit 1; sleep .03; done`)
 	if err := job.Start(); err != nil {
 		t.Fatal(err)

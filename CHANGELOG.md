@@ -2,6 +2,11 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.8 — 2026-12-19
+
+- Status names the label limit in force when a job's own `--max-label` holds a label below its standing limit: `emdb:disk 1 (set 2, a job's --max-label is 1)`. It showed only the standing 2, so jobs held by "label limit" looked as if they had room. JSON adds `label_limits_lowered`.
+- A CPU-time test no longer times out on a fully busy Mac.
+
 ## v0.4.7 — 2026-12-19
 
 - `ripsaw history` records when each job's first task started, beside when it was submitted and ended, so you can check afterwards whether two jobs ran at once. `history ID` shows "started …, N after submission" and "ended …, ran N"; a job cancelled before it started shows "started never".

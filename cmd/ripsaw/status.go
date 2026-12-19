@@ -144,6 +144,9 @@ type snapshot struct {
 	Lingering      int     `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
 	// Standing set --label limits, by label, kept until set to none.
 	LabelLimits map[string]int `json:"label_limits,omitempty"`
+	// Standing labels held lower by a waiting or running job's own
+	// --max-label: the limit actually in force.
+	LabelLowered map[string]int `json:"label_limits_lowered,omitempty"`
 
 	Jobs  []jobView  `json:"jobs"`
 	Tasks []taskView `json:"tasks"`
@@ -226,6 +229,14 @@ func (s *server) status() *snapshot {
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{}, LabelLimits: p.StandingLimits(),
+	}
+	for label, n := range v.LabelLimits {
+		if in := p.LabelLimit(label); in < n {
+			if v.LabelLowered == nil {
+				v.LabelLowered = make(map[string]int)
+			}
+			v.LabelLowered[label] = in
+		}
 	}
 	v.Accounting, v.Fallback = s.groups.Accounting()
 	v.CoreClasses = s.coreClasses
@@ -391,7 +402,11 @@ func (v *snapshot) write(w io.Writer) {
 	if len(v.LabelLimits) > 0 {
 		var limits []string
 		for _, label := range slices.Sorted(maps.Keys(v.LabelLimits)) {
-			limits = append(limits, fmt.Sprintf("%s %d", label, v.LabelLimits[label]))
+			if in, ok := v.LabelLowered[label]; ok {
+				limits = append(limits, fmt.Sprintf("%s %d (set %d, a job's --max-label is %d)", label, in, v.LabelLimits[label], in))
+			} else {
+				limits = append(limits, fmt.Sprintf("%s %d", label, v.LabelLimits[label]))
+			}
 		}
 		fmt.Fprintln(w, "Label limits  "+strings.Join(limits, "   •   "))
 	}

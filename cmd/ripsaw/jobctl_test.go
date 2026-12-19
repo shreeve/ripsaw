@@ -421,3 +421,24 @@ func TestStandingLimitKeepsIdlePool(t *testing.T) {
 		t.Fatal("idle pool kept running after the limit was removed")
 	}
 }
+
+// A job's own lower --max-label holds the whole label below the standing
+// limit. Status names the limit in force: once it showed only the
+// standing 2 while jobs waited hours behind a --max-label 1.
+func TestLabelLimitLoweredByJob(t *testing.T) {
+	startPool(t, 4)
+	check(t, 0, "set", "--label", "app:disk", "--max-label", "2")
+	c := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:disk", "--max-label", "1", "--", "sh", "-c", gated)
+	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	if v.LabelLimits["app:disk"] != 2 || v.LabelLowered["app:disk"] != 1 {
+		t.Fatal(v.LabelLimits, v.LabelLowered)
+	}
+	if out := check(t, 0, "status"); !strings.Contains(out, "Label limits  app:disk 1 (set 2, a job's --max-label is 1)") {
+		t.Fatal(out)
+	}
+	releaseTask(t, 1)
+	c.Wait()
+	if out := check(t, 0, "status"); !strings.Contains(out, "Label limits  app:disk 2\n") {
+		t.Fatal(out)
+	}
+}
