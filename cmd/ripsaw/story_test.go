@@ -224,6 +224,16 @@ func TestHostIdleSurvivesHandoff(t *testing.T) {
 	}
 }
 
+func TestDiskReserveSurvivesHandoff(t *testing.T) {
+	cfg := defaults()
+	cfg.groups.Mode, cfg.diskReserve = "auto", 15<<30
+	var asJSON bool
+	got, code := settings(flag.NewFlagSet("serve", flag.ContinueOnError), cfg.resumeArgs(), &request{Op: "serve"}, &asJSON)
+	if code >= 0 || got.diskReserve != 15<<30 {
+		t.Fatal(code, got.diskReserve, cfg.resumeArgs())
+	}
+}
+
 // emdb has used more CPU than rig at equal weight, so rig starts next:
 // emdb waits its fair-share turn, and only rig waits plainly for CPU.
 func TestFairShareHold(t *testing.T) {

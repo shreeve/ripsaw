@@ -222,7 +222,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --max-label N` | Limit live tasks across all jobs with the same full label. |
 | `run --memory-max 8G` | Apply a per-attempt memory ceiling on [delegated Linux](PLATFORMS.md#linux-pool-controls) or [macOS](PLATFORMS.md#macos-memory-watchdog). Without `--memory-need` it is also the memory each start waits for. |
 | `run --memory-need 6G` | Start each task only when that much memory is free, after what running tasks may still grow into. See [memory need](PLATFORMS.md#memory-need). |
-| `run --disk-need 5G` | Start each task only when the working directory's filesystem has that much free, beyond what running tasks with a need may still write there. See [disk need](PLATFORMS.md#disk-need). |
+| `run --disk-need 5G` | Start each task only when the working directory's filesystem has that much free, beyond what running tasks with a need may still write there and the host's reserve (`set --disk-reserve 15G`, 2 GiB unless set). See [disk need](PLATFORMS.md#disk-need). |
 | `run --on 6` | Choose an exact CPU list or [named group](PLATFORMS.md#linux-cpu-placement) on Linux. |
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |

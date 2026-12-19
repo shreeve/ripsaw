@@ -99,7 +99,7 @@ func (p *Pool) fitsLater(j *Job, room uint64) bool {
 	}
 	if j.DiskNeed > 0 {
 		free, ok := p.space[j.DiskDevice]
-		if !ok || j.DiskNeed+SpaceMargin > free+p.SetAside(j.DiskDevice) {
+		if !ok || j.DiskNeed+p.SpaceReserve() > free+p.SetAside(j.DiskDevice) {
 			return false
 		}
 	}

@@ -134,6 +134,7 @@ type snapshot struct {
 	Pressure    bool              `json:"memory_pressure"`
 	Memory      pressure.Reading  `json:"memory"`
 	Disk        *diskView         `json:"disk,omitempty"`
+	DiskReserve uint64            `json:"disk_reserve_bytes,omitempty"` // set --disk-reserve
 	MemoryAge   int64             `json:"memory_state_ms"`
 	// Memory new work can use, and what running tasks with a declared
 	// need may still grow into.
@@ -253,6 +254,7 @@ func (s *server) status() *snapshot {
 		v.Jobs = append(v.Jobs, row)
 	}
 	v.Disk = s.diskView(now, v.Jobs)
+	v.DiskReserve = s.cfg.diskReserve
 	var stale, fallback int
 	for t, r := range s.procs {
 		if t.Misses > 0 {
@@ -382,6 +384,9 @@ func (v *snapshot) write(w io.Writer) {
 	}
 	if v.Disk != nil {
 		v.Disk.print(w)
+	}
+	if v.DiskReserve > 0 {
+		fmt.Fprintf(w, "Disk reserve  %s kept free beyond each --disk-need\n", bytesText(v.DiskReserve))
 	}
 	if len(v.LabelLimits) > 0 {
 		var limits []string

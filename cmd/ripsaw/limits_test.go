@@ -148,6 +148,36 @@ func TestDiskNeed(t *testing.T) {
 	}
 }
 
+// A reserve set on the pool holds a need that would leave less free, even
+// in an empty pool, and none restores the default margin.
+func TestDiskReserveSet(t *testing.T) {
+	startPool(t, 4)
+	check(t, 2, "set", "--disk-reserve", "1025T")
+	check(t, 2, "set", "--disk-reserve", "lots")
+	if out := check(t, 0, "set", "--disk-reserve", "1000T"); !strings.Contains(out, "Disk reserve  1024000.0 GiB kept free") {
+		t.Fatal(out)
+	}
+	if out := check(t, 0, "status", "--json"); !strings.Contains(out, `"disk_reserve_bytes":1099511627776000`) {
+		t.Fatal(out)
+	}
+	var notices bytes.Buffer
+	small := background(t, new(bytes.Buffer), &notices, "run", "-l", "app:small", "--disk-need", "1M", "--", "true")
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 1 && len(v.Tasks) == 0 && v.Jobs[0].Held == pool.DiskSpace
+	})
+	check(t, 0, "run", "-l", "app:plain", "--", "true")
+	check(t, 0, "set", "--disk-reserve", "none")
+	if err := small.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notices.String(), "1024000.0 GiB kept free (set --disk-reserve)") {
+		t.Fatal(notices.String())
+	}
+	if out := check(t, 0, "status"); strings.Contains(out, "Disk reserve") {
+		t.Fatal(out)
+	}
+}
+
 // A job on a filesystem the pool has not read yet is checked before its
 // first start, even less than a sample after another filesystem's reading
 // (the v0.4.1 review's repro). macOS /dev is a filesystem with no free space.

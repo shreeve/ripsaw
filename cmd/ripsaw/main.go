@@ -32,12 +32,13 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
   ripsaw cancel [--waiting] ID [LABEL]
-  ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off] [--json]
+  ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off]
+             [--disk-reserve size|none] [--json]
   ripsaw set --job ID [--max n|none] [--memory-need size|none]
   ripsaw set --label project:job --max-label n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--host-idle=false] [--cgroup auto|required|off] [--cpu-max CPUs]
-               [--memory-high bytes]
+               [--memory-high bytes] [--disk-reserve size]
   ripsaw stop
 
 Bare ripsaw, run and set start a private pool if necessary. The command gets
@@ -443,6 +444,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		if msg.Error != "" {
 			if r.Changes.Disk != nil && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support --disk. Check ripsaw version")
+			}
+			if r.Changes.DiskReserve != nil && msg.Code == 2 && msg.Error == "no settings supplied" {
+				return fail(2, "the running pool does not support --disk-reserve. Check ripsaw version")
 			}
 			if (r.Detach || r.Why != "") && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")

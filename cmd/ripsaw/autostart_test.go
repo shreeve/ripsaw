@@ -119,3 +119,53 @@ func TestStartupDiskPolicy(t *testing.T) {
 	}
 	want("observe")
 }
+
+// The reserve outlives a pool that exits when idle: set --disk-reserve
+// saves it, a hand-written size works too, and anything else means the
+// default. An isolated pool neither reads nor writes it.
+func TestStartupDiskReserve(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("RIPSAW_HOME", "")
+	path, ok := diskReservePath()
+	if !ok || !strings.HasPrefix(path, home+string(os.PathSeparator)) {
+		t.Fatal(path, ok)
+	}
+	want := func(n uint64) {
+		t.Helper()
+		if got := startupDiskReserve(); got != n {
+			t.Fatalf("reserve=%d want %d", got, n)
+		}
+	}
+	want(0)
+	if err := saveDiskReserve(15 << 30); err != nil {
+		t.Fatal(err)
+	}
+	want(15 << 30)
+	for _, pair := range []struct {
+		text string
+		n    uint64
+	}{{"15G\n", 15 << 30}, {"512M", 512 << 20}, {"", 0}, {"lots", 0}, {"2000T", 0}, {"1G" + strings.Repeat(" ", 128), 0}} {
+		if err := os.WriteFile(path, []byte(pair.text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want(pair.n)
+	}
+	if err := saveDiskReserve(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("none did not remove the saved reserve:", err)
+	}
+	if err := saveDiskReserve(0); err != nil {
+		t.Fatal("removing a missing reserve:", err)
+	}
+	t.Setenv("RIPSAW_HOME", filepath.Join(home, "private"))
+	if err := saveDiskReserve(15 << 30); err != nil {
+		t.Fatal(err)
+	}
+	want(0)
+	t.Setenv("RIPSAW_HOME", "")
+	want(0)
+}

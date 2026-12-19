@@ -124,6 +124,7 @@ type Pool struct {
 	firstHeld       *Job              // the first job held for memory, from the latest reading
 	space           map[uint64]uint64 // free disk space by device, from the latest reading
 	spaceFirst      map[uint64]*Job   // the first job held for disk space, by device
+	reserve         uint64            // set --disk-reserve, or zero for SpaceMargin
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {

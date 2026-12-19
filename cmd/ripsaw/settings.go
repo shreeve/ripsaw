@@ -39,6 +39,7 @@ type changes struct {
 	AutoCPUs     bool
 	Sample, Idle *time.Duration
 	Disk         *string
+	DiskReserve  *uint64 `json:",omitempty"` // bytes, zero restores the default
 	// One outstanding job (request ID) or label (request Spec.Label).
 	JobMax   *int    `json:",omitempty"`
 	JobNeed  *uint64 `json:",omitempty"` // bytes, zero removes it
@@ -87,6 +88,9 @@ func (cfg config) apply(delta changes, affinity int) (config, error) {
 	if delta.Idle != nil {
 		cfg.idle = *delta.Idle
 	}
+	if delta.DiskReserve != nil {
+		cfg.diskReserve = *delta.DiskReserve
+	}
 	if delta.Disk != nil {
 		switch *delta.Disk {
 		case "auto", "observe", "off":
@@ -129,6 +133,18 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		diskHelp += "; default auto, or observe for an isolated pool (RIPSAW_HOME) or a bad config file"
 	}
 	f.StringVar(&values.disk, "disk", "", diskHelp)
+	f.Func("disk-reserve", "free space kept beyond every --disk-need, e.g. 15G (none for the default 2G); kept across restarts", func(raw string) error {
+		if raw == "none" || raw == "0" {
+			values.diskReserve = 0
+			return nil
+		}
+		n, err := memorySize(raw)
+		if err == nil && n > pool.MaxDiskNeed {
+			err = errors.New("at most 1024T")
+		}
+		values.diskReserve = uint64(n)
+		return err
+	})
 	none := false
 	limit := func(dst *int) func(string) error {
 		return func(raw string) error {
@@ -201,6 +217,8 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			r.Changes.Max = &values.limit
 		case "disk":
 			r.Changes.Disk = &values.disk
+		case "disk-reserve":
+			r.Changes.DiskReserve = &values.diskReserve
 		case "sample":
 			r.Changes.Sample = &values.period
 		case "idle":
@@ -239,10 +257,13 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		return cfg, fail(2, "--memory-need needs --job")
 	}
 	if r.Op == "set" && r.Changes == (changes{}) {
-		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --idle, --job or --label")
+		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --disk-reserve, --idle, --job or --label")
 	}
 	if r.Op == "serve" && r.Changes.Disk == nil {
 		cfg.disk = startupDiskMode()
+	}
+	if r.Op == "serve" && r.Changes.DiskReserve == nil {
+		cfg.diskReserve = startupDiskReserve()
 	}
 	next, err := cfg.apply(r.Changes, 0)
 	if err != nil {

@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- `ripsaw set --disk-reserve 15G` keeps that much free beyond every `--disk-need` on the host, instead of the fixed 2 GiB margin, so a host shared with other work keeps room for it. It holds in an empty pool too, is saved for later pools (`disk-reserve` beside the disk policy file), and `none` restores the default. Status shows it.
+
 ## v0.4.2 — 2026-12-18
 
 - The Mac app's charts redraw 10 times a second while Ripsaw is the active app and 4 times a second behind another app, instead of 30, which cut its GPU time from about 16% busy to about 2%. Redraws were nearly all of it, and macOS had flagged the app for heavy GPU use.

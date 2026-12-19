@@ -82,7 +82,11 @@ func (s *server) noticeSpaceWait() {
 		}
 		b.spaceNotified = true
 		free, setAside, _ := s.pool.FreeSpace(j)
-		s.tell(j, fmt.Sprintf("job %d waits for disk space: a task may write %s (--disk-need), and %s is free with %s set aside for running tasks and %s kept free while any run. Running tasks continue.",
-			j.ID, bytesText(j.DiskNeed), bytesText(free), bytesText(setAside), bytesText(pool.SpaceMargin)))
+		kept := bytesText(pool.SpaceMargin) + " kept free while any run"
+		if s.cfg.diskReserve > 0 {
+			kept = bytesText(s.cfg.diskReserve) + " kept free (set --disk-reserve)"
+		}
+		s.tell(j, fmt.Sprintf("job %d waits for disk space: a task may write %s (--disk-need), and %s is free with %s set aside for running tasks and %s. Running tasks continue.",
+			j.ID, bytesText(j.DiskNeed), bytesText(free), bytesText(setAside), kept))
 	}
 }

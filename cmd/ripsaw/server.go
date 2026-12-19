@@ -32,6 +32,7 @@ type config struct {
 	autoCPUs      bool
 	hostIdle      bool // cap available CPU by measured host idle
 	disk          string
+	diskReserve   uint64 // set --disk-reserve, or zero for the default margin
 	groups        cgroup.Options
 }
 
@@ -262,6 +263,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	s.executable, _ = executablePath()
 	s.listener = l
 	s.starts = cfg.priorStarts
+	s.pool.SetSpaceReserve(cfg.diskReserve)
 	s.pool.ResumeAfter(cfg.priorJobs)
 	s.disk.read = readDisk
 	if st != nil && st.Groups != nil {
@@ -562,6 +564,12 @@ func (s *server) request(c *client) (stop bool) {
 		s.pool.Configure(cfg.budget, cfg.limit, cfg.period)
 		if cfg.disk != s.cfg.disk {
 			s.resetDisk()
+		}
+		if c.Changes.DiskReserve != nil {
+			s.pool.SetSpaceReserve(cfg.diskReserve)
+			if err := saveDiskReserve(cfg.diskReserve); err != nil {
+				c.out <- reply{More: true, Notice: fmt.Sprintf("--disk-reserve applies until this pool exits, but was not saved: %v", err)}
+			}
 		}
 		s.cfg = cfg
 		c.finish(reply{Status: s.status()})

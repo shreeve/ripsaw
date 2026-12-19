@@ -168,3 +168,27 @@ func TestMemoryAndDiskTurnDoNotStarve(t *testing.T) {
 		t.Fatal("turns", q.spaceFirst[1], q.firstHeld)
 	}
 }
+
+// A reserve set for the pool replaces the margin, and holds in an empty
+// pool too: it keeps room for writers outside the pool.
+func TestDiskReserve(t *testing.T) {
+	p := New(16, 0, tick)
+	p.SetSpaceReserve(15 * gib)
+	j := p.Add(Spec{Project: "emdb", Count: 2, DiskNeed: 3 * gib, DiskDevice: 1})
+	plain := p.Add(Spec{Project: "rig", Count: 1})
+	p.SetSpace(map[uint64]uint64{1: 17 * gib}) // 3G + 15G does not fit
+	if p.SpaceReserve() != 15*gib || p.JobBlocked(j) != DiskSpace || p.JobBlocked(plain) != "" {
+		t.Fatal("an empty pool dropped the reserve:", p.JobBlocked(j))
+	}
+	p.SetSpace(map[uint64]uint64{1: 18 * gib})
+	if x := startMeasured(t, p, start); x.Job != j {
+		t.Fatal("a need that fits beside the reserve did not start:", x.Job.ID)
+	}
+	if p.JobBlocked(j) != DiskSpace {
+		t.Fatal("the second task started past the reserve")
+	}
+	p.SetSpaceReserve(0)
+	if p.SpaceReserve() != SpaceMargin || p.JobBlocked(j) != "" {
+		t.Fatal("zero did not restore the default margin:", p.JobBlocked(j))
+	}
+}

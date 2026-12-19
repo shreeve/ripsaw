@@ -9,8 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 // Consult the user's policy only on a cold start. Private pools must be
@@ -73,6 +76,61 @@ func startupDiskMode() string {
 		}
 	}
 	return "observe"
+}
+
+// The disk reserve is a standing choice for the host, kept in a small text
+// file beside the disk policy so it outlives a pool that exits when idle.
+// set --disk-reserve writes it, and a file can also be edited by hand
+// (15G). An isolated pool (RIPSAW_HOME) neither reads nor writes it. A file
+// that cannot be read or understood means the default margin: it must never
+// prevent unrelated work.
+func diskReservePath() (string, bool) {
+	if os.Getenv("RIPSAW_HOME") != "" {
+		return "", false
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(dir, "ripsaw", "disk-reserve"), true
+}
+
+func startupDiskReserve() uint64 {
+	path, ok := diskReservePath()
+	if !ok {
+		return 0
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return 0
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := memorySize(strings.TrimSpace(string(data)))
+	if err != nil || n > pool.MaxDiskNeed {
+		return 0
+	}
+	return uint64(n)
+}
+
+// saveDiskReserve records the reserve for later pools; zero removes it.
+func saveDiskReserve(n uint64) error {
+	path, ok := diskReservePath()
+	if !ok {
+		return nil
+	}
+	if n == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(strconv.FormatUint(n, 10)+"\n"), 0o644)
 }
 
 // A failed delegated service must never silently become a session pool.
