@@ -188,7 +188,7 @@ struct Overview: View {
                                 Button { if open { toggle(g) } } label: {
                                     WorkloadRow(group:ended?.group ?? g, history:m.session.history,
                                                 finished:ended != nil, compact:m.viewSize == 0, narrow:area.size.width < ui(865),
-                                                labelWidth:labelWidth, open:open ? m.isOpen(g.id) : nil)
+                                                labelWidth:labelWidth, open:open ? m.isOpen(g.id) : nil, solo:r.pool.solo)
                                         .padding(.horizontal,ui(13)).frame(height:m.row+41)
                                         .contentShape(Rectangle())
                                 }
@@ -204,7 +204,7 @@ struct Overview: View {
                                     Button { toggle(job) } label: {
                                         WorkloadRow(group:job, history:m.session.history, finished:false,
                                                     compact:m.viewSize == 0, narrow:area.size.width < ui(865),
-                                                    labelWidth:labelWidth, open:m.isOpen(job.id))
+                                                    labelWidth:labelWidth, open:m.isOpen(job.id), solo:r.pool.solo)
                                             .padding(.leading,ui(55)).padding(.trailing,ui(13)).frame(height:m.row+33)
                                             .contentShape(Rectangle())
                                     }
@@ -261,9 +261,24 @@ private struct WorkloadRow: View {
     let labelWidth: CGFloat
     /// nil when the row doesn't open; otherwise whether it is open.
     let open: Bool?
+    /// The pool's solo run; the row of its job carries a lock.
+    let solo: Solo?
     private var color: Color { workloadColor(group.band) }
 
     private var member: Bool { group.member == true }
+
+    // A label row names its job only when it has one.
+    private var soloJob: Solo? {
+        guard let s = solo, !finished, s.id == group.progress?.job_id, member || group.jobs == 1 else { return nil }
+        return s
+    }
+
+    private func soloMark(_ s: Solo) -> some View {
+        Image(systemName:s.exclusive ? "lock.fill" : "clock")
+            .foregroundStyle(s.exclusive ? Ink.bad : Ink.warn)
+            .help(s.exclusive ? "Runs alone: other jobs start again when it ends" : "Runs alone next")
+            .accessibilityLabel(s.title)
+    }
 
     // The counts beside it carry running and waiting, so this names the
     // job, or how many jobs share the label.
@@ -283,12 +298,16 @@ private struct WorkloadRow: View {
                         .frame(width:ui(32),height:ui(32)).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:ui(9)))
                 }
                 VStack(alignment:.leading,spacing:ui(5)) {
-                    Text(member ? "Job " + String(group.progress?.job_id ?? 0) : group.label)
-                        .font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold)).truncationMode(.tail)
-                        .help(member ? "" : group.label)
+                    HStack(spacing:ui(6)) {
+                        if member, let s = soloJob { soloMark(s) }
+                        Text(member ? "Job " + String(group.progress?.job_id ?? 0) : group.label)
+                            .truncationMode(.tail).help(member ? "" : group.label)
+                    }.font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold))
                     if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .foregroundStyle(finished ? Ink.good : Ink.muted)
+                        HStack(spacing:ui(5)) {
+                            if !member, let s = soloJob { soloMark(s) }
+                            Text(subtitle).foregroundStyle(finished ? Ink.good : Ink.muted)
+                        }
                     }
                 }
             }.frame(width:labelWidth - (member ? ui(42) : 0),alignment:.leading).clipped()

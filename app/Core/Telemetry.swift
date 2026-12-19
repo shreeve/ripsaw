@@ -22,13 +22,16 @@ struct Solo: Codable, Equatable {
     var draining, ordinary_turns: Int?
     // While draining: the oldest other running task and its job.
     var oldest_start_ms, oldest_job: Int?
+    // A solo given --on that got its CPUs: other jobs keep the rest.
+    var cpus: String?
     var exclusive: Bool { state == "active" || state == "ending" }
     var title: String {
+        let on = cpus.map { ($0.contains(where:{ $0 == "," || $0 == "-" }) ? " on CPUs " : " on CPU ") + $0 } ?? ""
         switch state {
         case "waiting": return "Solo waiting"
-        case "draining": return "Draining"
-        case "active": return "Solo active"
-        case "ending": return "Solo ending"
+        case "draining": return "Draining" + on
+        case "active": return "Solo active" + on
+        case "ending": return "Solo ending" + on
         default: return "Unknown solo state"
         }
     }

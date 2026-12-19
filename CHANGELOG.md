@@ -2,6 +2,12 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.6 — 2026-12-19
+
+- In the Mac app's job list, the solo job's own row carries the lock: red while it runs alone, an amber clock while it waits for its turn. Before, only the jobs it held said so.
+- A solo given `--on` that got its CPUs names them in the app: "Solo active on CPU 6" in the banner, the status bar and the chart, so it no longer reads as holding the whole host while other jobs keep the rest.
+- Test wait loops exit once their pool folder is gone, so a test whose pool died no longer leaves one polling forever.
+
 ## v0.4.5 — 2026-12-18
 
 - The menu bar shows the Ripsaw icon, its rounded square with the R cut out, instead of a waveform. macOS tints it for light and dark menu bars, and it dims while the connection is stale.
