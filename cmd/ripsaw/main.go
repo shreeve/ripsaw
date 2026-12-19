@@ -184,6 +184,8 @@ func cli(args []string) int {
 		f.StringVar(&r.Why, "why", "", "explain a solo request to everyone waiting")
 		f.BoolVar(&r.Detach, "detach", false, "return the output directory once the pool accepts the job")
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
+		f.IntVar(&r.IndexBase, "index-base", 0, "number this batch's tasks from B+1 in RIPSAW_INDEX, as one slice of a larger batch")
+		f.IntVar(&r.CountTotal, "count-total", 0, "RIPSAW_COUNT for a slice: the size of the whole batch (default --index-base plus -n)")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
@@ -354,6 +356,9 @@ func validate(r request) error {
 	if j.DiskNeed > pool.MaxDiskNeed {
 		return errors.New("--disk-need is at most 1024T")
 	}
+	if r.IndexBase < 0 || r.CountTotal != 0 && r.CountTotal < r.IndexBase+j.Count {
+		return errors.New("--index-base must be at least 0, and --count-total at least --index-base plus -n")
+	}
 	if r.Reserve != "" && !j.Solo {
 		return errors.New("only --solo reserves CPUs")
 	}
@@ -480,6 +485,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.JobNeed != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
+			if (r.IndexBase != 0 || r.CountTotal != 0) && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --index-base or --count-total. Check ripsaw version")
+			}
 			if len(r.Spec.After) > 0 && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support --after. Check ripsaw version")
 			}
@@ -536,7 +544,7 @@ func nested(r request) int {
 	if r.Spec.MemoryNeed != 0 || r.Spec.DiskNeed != 0 {
 		return fail(2, "--memory-need and --disk-need apply only to the outermost run, which already admitted this task. Drop them inside a Ripsaw task")
 	}
-	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach {
+	if r.Spec.Count != 1 || r.Spec.Retries != 0 || r.Timeout != 0 || r.limited() || r.Detach || r.IndexBase != 0 || r.CountTotal != 0 {
 		return fail(2, "nested runs support one direct command. Submit batches from outside the pool")
 	}
 	if err := syscall.Exec(r.Path, r.Args, r.Env); err != nil {

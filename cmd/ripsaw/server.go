@@ -667,8 +667,8 @@ func (s *server) start(t *pool.Task) {
 		cmd.Stdin = c.files[0]
 	}
 	cmd.Env = append(slices.Clip(c.Env),
-		"RIPSAW_INDEX="+strconv.Itoa(t.Index),
-		"RIPSAW_COUNT="+strconv.Itoa(c.Spec.Count),
+		"RIPSAW_INDEX="+strconv.Itoa(c.IndexBase+t.Index),
+		"RIPSAW_COUNT="+strconv.Itoa(c.countTotal()),
 		"RIPSAW_TRY="+strconv.Itoa(t.Try),
 		"RIPSAW_JOB="+strconv.Itoa(t.Job.ID),
 		"RIPSAW_ACTIVE=1")
