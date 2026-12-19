@@ -94,7 +94,7 @@ info=$(RIPSAW_HOME="$tmp/pool" "$pkg/ripsaw" version)
   fail "unexpected build identity: $info"
 printf '%s %s\n' "$tag" "$rev" > "$pkg/RELEASE"
 install -m 0755 scripts/release-install.sh "$pkg/install.sh"
-cp README.md RUNNERS.md PLATFORMS.md WATCH.md DESIGN.md "$pkg/"
+cp LICENSE README.md RUNNERS.md PLATFORMS.md WATCH.md DESIGN.md "$pkg/"
 cp contrib/systemd/ripsaw.service "$pkg/contrib/systemd/"
 COPYFILE_DISABLE=1 tar -czf "$tmp/$name.tar.gz" -C "$tmp" "$name"
 mv -f "$tmp/$name.tar.gz" "dist/$name.tar.gz"

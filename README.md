@@ -16,7 +16,8 @@
   <a href="#try-it">Try it</a> ·
   <a href="RUNNERS.md">Agent guide</a> ·
   <a href="#commands">CLI reference</a> ·
-  <a href="https://github.com/shreeve/ripsaw/releases/latest">Releases</a>
+  <a href="https://github.com/shreeve/ripsaw/releases/latest">Releases</a> ·
+  <a href="LICENSE">MIT license</a>
 </p>
 
 A build can use six CPUs while compiling, drop to zero while waiting for a file, then use six again. Counting it as one running process misses both extremes. Now imagine three coding agents doing that in separate worktrees.
@@ -476,3 +477,7 @@ GitHub and in the Mac app's update window. From a clean checkout, run
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [internal/cgroup](internal/cgroup) reads CPU limits and manages delegated Linux workers. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
 
 A separate [Lean 4 model](lean) checks admission, refunds, memory pressure, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.
+
+## License
+
+Ripsaw is released under the [MIT license](LICENSE). Copyright (c) 2026 Steve Shreeve.
