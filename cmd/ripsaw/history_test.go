@@ -54,6 +54,8 @@ func TestJobRecord(t *testing.T) {
 	// A held job, cancelled by another client from another directory.
 	var stderr bytes.Buffer
 	first := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:first", "--", "sh", "-c", gated)
+	// Job 3 must exist before --after names it, or the pool refuses it.
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 })
 	queued := background(t, new(bytes.Buffer), &stderr, "run", "-l", "app:queued", "--after", "3", "--", "echo", "two words")
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 2 })
 	cancel := command("cancel", "4")
