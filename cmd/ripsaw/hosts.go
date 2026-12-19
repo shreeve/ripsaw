@@ -1,14 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"text/tabwriter"
+	"time"
 )
 
 // A host is one entry of the host list the Mac app also reads and writes:
@@ -109,4 +120,231 @@ func validAlias(s string) bool {
 		}
 	}
 	return true
+}
+
+// hostShell runs a POSIX shell script on a remote host. Tests replace it.
+var hostShell = func(ctx context.Context, h host, script string) *exec.Cmd {
+	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", h.SSH, "sh -c "+shellQuote(script))
+}
+
+// hostsTimeout bounds one round of questions to every host.
+const hostsTimeout = 10 * time.Second
+
+// hostView is one host's row in ripsaw hosts, and what --host auto weighs.
+type hostView struct {
+	Name      string   `json:"name"`
+	SSH       string   `json:"ssh,omitempty"`
+	Local     bool     `json:"local,omitempty"`
+	State     string   `json:"state"` // ok, idle (no pool running), paused, unreachable or error
+	Error     string   `json:"error,omitempty"`
+	OS        string   `json:"os,omitempty"`
+	Arch      string   `json:"arch,omitempty"`
+	Tags      []string `json:"tags,omitempty"` // the configured tags plus OS and architecture
+	CPUs      int      `json:"cpus,omitempty"` // the pool's budget, or the host's CPUs without a pool
+	Busy      *float64 `json:"busy,omitempty"` // CPUs in use on the host, Ripsaw's or not
+	Available float64  `json:"available"`
+	// Free memory less what running tasks with a need set aside.
+	Headroom *uint64 `json:"memory_headroom_bytes,omitempty"`
+	Waiting  int     `json:"waiting"`
+	Running  int     `json:"running"`
+	Solo     string  `json:"solo,omitempty"`
+	Version  string  `json:"version,omitempty"`
+	Score    float64 `json:"score"` // available less waiting tasks
+	QueryMS  int64   `json:"query_ms"`
+
+	host     host
+	soloWide bool // a solo holds the whole host
+}
+
+// queryHosts asks every host that is not paused for its status at once.
+func queryHosts(hosts []host, timeout time.Duration) []hostView {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	views := make([]hostView, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		views[i] = hostView{Name: h.Name, SSH: h.SSH, Local: h.Local, Tags: h.Tags, host: h}
+		if h.Paused {
+			views[i].State = "paused"
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			views[i].query(ctx, timeout)
+		}()
+	}
+	wg.Wait()
+	return views
+}
+
+// A remote host reports its OS, architecture and CPUs ahead of its status,
+// so a host without a running pool can still be placed on.
+func statusScript(h host) string {
+	var b strings.Builder
+	if h.Env != "" {
+		fmt.Fprintf(&b, ". %s >/dev/null || exit 125\n", shellPath(h.Env))
+	}
+	fmt.Fprintf(&b, "uname -sm\ngetconf _NPROCESSORS_ONLN 2>/dev/null || echo 0\nexec %s status --json\n", shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)))
+	return b.String()
+}
+
+func (v *hostView) query(ctx context.Context, timeout time.Duration) {
+	start := time.Now()
+	h := v.host
+	var cmd *exec.Cmd
+	if h.Local {
+		self, err := os.Executable()
+		if err != nil {
+			v.State, v.Error = "error", err.Error()
+			return
+		}
+		cmd = exec.CommandContext(ctx, self, "status", "--json")
+		v.OS, v.Arch, v.CPUs = runtime.GOOS, runtime.GOARCH, runtime.NumCPU()
+	} else {
+		cmd = hostShell(ctx, h, statusScript(h))
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &stdout, &stderr, time.Second
+	err := cmd.Run()
+	v.QueryMS = time.Since(start).Milliseconds()
+	out := stdout.Bytes()
+	if !h.Local {
+		uname, rest, _ := bytes.Cut(out, []byte("\n"))
+		cpus, rest, _ := bytes.Cut(rest, []byte("\n"))
+		out = rest
+		if f := strings.Fields(string(uname)); len(f) == 2 {
+			v.OS, v.Arch = strings.ToLower(f[0]), goArch(f[1])
+		}
+		v.CPUs, _ = strconv.Atoi(strings.TrimSpace(string(cpus)))
+	}
+	for _, tag := range []string{v.OS, v.Arch} {
+		if tag != "" && !slices.Contains(v.Tags, tag) {
+			v.Tags = append(slices.Clip(v.Tags), tag)
+		}
+	}
+	why := lastLine(stderr.String())
+	var exit *exec.ExitError
+	var s snapshot
+	switch {
+	case ctx.Err() != nil:
+		v.State, v.Error = "unreachable", fmt.Sprintf("no answer within %s", timeout)
+	case err == nil && json.Unmarshal(out, &s) == nil:
+		v.State = "ok"
+		v.fill(s)
+	case err == nil:
+		v.State, v.Error = "error", "unreadable status"
+	case strings.Contains(why, "no running pool"):
+		v.State, v.Available = "idle", float64(v.CPUs)
+	case !h.Local && errors.As(err, &exit) && exit.ExitCode() == 255:
+		v.State, v.Error = "unreachable", cmp.Or(why, "ssh failed")
+	default:
+		v.State, v.Error = "error", cmp.Or(why, err.Error())
+	}
+	v.Score = roundAt(v.Available-float64(v.Waiting), 100)
+}
+
+func (v *hostView) fill(s snapshot) {
+	v.CPUs, v.Available = s.Budget, s.Available
+	if s.Host != nil {
+		busy := s.Host.Busy
+		v.Busy = &busy
+	}
+	if s.MemoryFree != nil {
+		room := *s.MemoryFree - min(s.MemoryReserved, *s.MemoryFree)
+		v.Headroom = &room
+	}
+	for _, j := range s.Jobs {
+		v.Waiting += j.Waiting
+		v.Running += j.Running
+	}
+	if s.Solo != nil {
+		v.Solo = fmt.Sprintf("job %d %s", s.Solo.ID, s.Solo.State)
+		v.soloWide = s.Solo.OthersBudget == nil
+	}
+	v.Version = s.PoolRelease
+	if v.Version == "" && len(s.PoolVersion) >= 7 {
+		v.Version = s.PoolVersion[:7]
+	}
+}
+
+// goArch names an architecture as Go does, so tags match on every host.
+func goArch(machine string) string {
+	switch machine {
+	case "x86_64":
+		return "amd64"
+	case "aarch64":
+		return "arm64"
+	}
+	return strings.ToLower(machine)
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	return strings.TrimPrefix(s[strings.LastIndexByte(s, '\n')+1:], "ripsaw: ")
+}
+
+func hostsCLI(f *flag.FlagSet, args []string) int {
+	asJSON := f.Bool("json", false, "print machine-readable rows")
+	if code := parse(f, args); code >= 0 {
+		return code
+	}
+	if f.NArg() != 0 {
+		return fail(2, "usage: ripsaw hosts [--json]")
+	}
+	hosts, err := loadHosts()
+	if err != nil {
+		return fail(1, err)
+	}
+	views := queryHosts(hosts, hostsTimeout)
+	if *asJSON {
+		if err := json.NewEncoder(os.Stdout).Encode(views); err != nil {
+			return fail(1, err)
+		}
+		return 0
+	}
+	writeHosts(os.Stdout, views)
+	return 0
+}
+
+func writeHosts(w io.Writer, views []hostView) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HOST\tSTATE\tCPUS\tBUSY\tAVAILABLE\tMEMORY\tWAITING\tRUNNING\tSOLO\tVERSION\tTAGS\t")
+	dash := func(ok bool, s string) string {
+		if !ok {
+			return "-"
+		}
+		return s
+	}
+	for _, v := range views {
+		known := v.State == "ok" || v.State == "idle"
+		busy, room := "-", "-"
+		if v.Busy != nil {
+			busy = decimal(*v.Busy)
+		}
+		if v.Headroom != nil {
+			room = bytesText(*v.Headroom)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.State,
+			dash(v.CPUs > 0, strconv.Itoa(v.CPUs)), busy, dash(known, decimal(v.Available)), room,
+			dash(known, strconv.Itoa(v.Waiting)), dash(known, strconv.Itoa(v.Running)), cmp.Or(v.Solo, "-"),
+			cmp.Or(v.Version, "-"), dash(len(v.Tags) > 0, strings.Join(v.Tags, ",")), v.Error)
+	}
+	tw.Flush()
+}
+
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// shellPath quotes a path for the remote shell, expanding a leading ~ to
+// that host's home.
+func shellPath(p string) string {
+	if p == "~" {
+		return `"$HOME"`
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return `"$HOME"/` + shellQuote(rest)
+	}
+	return shellQuote(p)
 }

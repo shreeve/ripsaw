@@ -121,6 +121,8 @@ func cli(args []string) int {
 		return watchCLI(f, args[1:])
 	case "history":
 		return historyCLI(f, args[1:])
+	case "hosts":
+		return hostsCLI(f, args[1:])
 	case "_exec-on", "_exec-away":
 		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
 			return fail(2, "use ripsaw run --on")

@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The CLI reads the host list the Mac app writes, with its rules: the local
@@ -66,5 +73,126 @@ func TestLoadHostsWithoutConfig(t *testing.T) {
 	os.WriteFile(path, []byte(`{"targets":[{"ssh":"bad alias"}]}`), 0600)
 	if _, err := loadHosts(); err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatal("an invalid file must name itself:", err)
+	}
+}
+
+// The test binary stands in for ssh when RIPSAW_TEST_HOSTS names a
+// directory: host alias X runs the script with sh and RIPSAW_HOME=DIR/X, and
+// an alias without a directory fails as an unreachable host does.
+func init() {
+	base := os.Getenv("RIPSAW_TEST_HOSTS")
+	if base == "" {
+		return
+	}
+	hostShell = func(ctx context.Context, h host, script string) *exec.Cmd {
+		dir := filepath.Join(base, h.SSH)
+		if _, err := os.Stat(dir); err != nil {
+			return exec.CommandContext(ctx, "sh", "-c", `echo "ssh: connect to host $0 port 22: Connection refused" >&2; exit 255`, h.SSH)
+		}
+		c := exec.CommandContext(ctx, "sh", "-c", script)
+		c.Env = append(os.Environ(), "RIPSAW_HOME="+dir, "RIPSAW_ACTIVE=")
+		return c
+	}
+}
+
+// fakeHosts writes a host list for the test binary and returns the base
+// directory of the fake remote hosts. Each name in remotes gets a private
+// home, so it is reachable; name its pool with hostPool.
+func fakeHosts(t *testing.T, targets string, remotes ...string) string {
+	t.Helper()
+	// Socket paths must stay short, so the hosts live under /tmp.
+	home := t.TempDir()
+	base, err := os.MkdirTemp("/tmp", "ripsaw-hosts-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	for _, name := range remotes {
+		if err := os.MkdirAll(filepath.Join(base, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := filepath.Join(home, ".config", "ripsaw", "config.json")
+	os.MkdirAll(filepath.Dir(config), 0700)
+	targets = strings.ReplaceAll(targets, "RIPSAW", os.Args[0])
+	if err := os.WriteFile(config, []byte(`{"targets":`+targets+`}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("RIPSAW_TEST_HOSTS", base)
+	return base
+}
+
+// hostPool starts a pool for a fake remote host.
+func hostPool(t *testing.T, base, name string, cpus int) {
+	t.Helper()
+	dir := filepath.Join(base, name)
+	cmd := command("serve", "--sample", "50ms", "--host-idle=false", "--cpus", strconv.Itoa(cpus))
+	cmd.Env = append(os.Environ(), "RIPSAW_HOME="+dir)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Signal(os.Interrupt)
+		cmd.Wait()
+	})
+	for stop := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		c := command("status")
+		c.Env = cmd.Env
+		if c.Run() == nil {
+			return
+		}
+		if time.Now().After(stop) {
+			t.Fatal("no pool for", name)
+		}
+	}
+}
+
+// ripsaw hosts asks every host at once and reports each as it is: a pool's
+// numbers, idle without a pool, unreachable or paused.
+func TestHostsQuery(t *testing.T) {
+	startPool(t, 2)
+	base := fakeHosts(t, `[{"name":"here","local":true,"tags":["home"]},
+		{"name":"a","ssh":"a","ripsaw":"RIPSAW","tags":["zfs"]},
+		{"name":"quiet","ssh":"quiet","ripsaw":"RIPSAW"},
+		{"name":"down","ssh":"down","ripsaw":"RIPSAW"},
+		{"name":"off","ssh":"off","paused":true}]`, "a", "quiet", "off")
+	hostPool(t, base, "a", 3)
+
+	out := check(t, 0, "hosts", "--json")
+	var rows []hostView
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatal(err, out)
+	}
+	byName := map[string]hostView{}
+	for _, r := range rows {
+		byName[r.Name] = r
+	}
+	osTag, archTag := runtime.GOOS, runtime.GOARCH
+	if h := byName["here"]; h.State != "ok" || !h.Local || h.CPUs != 2 || h.Available != 2 || !slices.Contains(h.Tags, "home") || !slices.Contains(h.Tags, osTag) {
+		t.Errorf("local: %+v", h)
+	}
+	if h := byName["a"]; h.State != "ok" || h.CPUs != 3 || h.Available != 3 || h.Score != 3 || !slices.Contains(h.Tags, "zfs") || !slices.Contains(h.Tags, archTag) || h.Version == "" {
+		t.Errorf("a: %+v", h)
+	}
+	if h := byName["quiet"]; h.State != "idle" || h.CPUs != runtime.NumCPU() || h.Available != float64(h.CPUs) || !slices.Contains(h.Tags, osTag) {
+		t.Errorf("a host without a pool is idle: %+v", h)
+	}
+	if h := byName["down"]; h.State != "unreachable" || !strings.Contains(h.Error, "Connection refused") {
+		t.Errorf("down: %+v", h)
+	}
+	if h := byName["off"]; h.State != "paused" {
+		t.Errorf("paused hosts are not asked: %+v", h)
+	}
+	if len(rows) != 5 || rows[0].Name != "here" || rows[4].Name != "off" {
+		t.Errorf("rows keep the file's order: %s", out)
+	}
+
+	text := check(t, 0, "hosts")
+	for _, want := range []string{"HOST", "here", "a ", "idle", "unreachable", "Connection refused", "paused"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
 	}
 }
