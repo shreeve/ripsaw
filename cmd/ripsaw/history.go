@@ -44,6 +44,10 @@ type jobRecord struct {
 	PID     int        `json:"pid,omitempty"`    // the submitting client, if the kernel said
 	// The client that ran cancel or cancel --waiting, if any.
 	CancelledBy *jobActor `json:"cancelled_by,omitempty"`
+	// The largest memory peak of any of its tasks, and the p90 of its
+	// recent tasks' peaks, in bytes.
+	MemoryPeak uint64 `json:"memory_peak,omitempty"`
+	MemoryP90  uint64 `json:"memory_p90,omitempty"`
 }
 
 // jobActor names a client process and its working directory.
@@ -152,7 +156,8 @@ func (s *server) recordJob(j *pool.Job, b *batch) {
 		t := time.UnixMilli(b.firstStartMS)
 		started = &t
 	}
-	s.records.add(jobRecord{ID: j.ID, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
+	peak, p90 := j.MemoryPeaks()
+	s.records.add(jobRecord{ID: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
 		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed,
 		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy})
 }
@@ -302,6 +307,9 @@ func (r jobRecord) write(w io.Writer) {
 	}
 	if b := r.CancelledBy; b != nil {
 		row("cancelled by", "pid %d in %s", b.PID, b.Dir)
+	}
+	if r.MemoryPeak > 0 {
+		row("memory", "peak %s, p90 %s", bytesText(r.MemoryPeak), bytesText(r.MemoryP90))
 	}
 	tw.Flush()
 }

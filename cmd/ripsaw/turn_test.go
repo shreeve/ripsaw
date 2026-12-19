@@ -14,6 +14,7 @@ import (
 // first without a status request or sample to prompt a refill.
 func TestSoloTurnWithoutPolling(t *testing.T) {
 	startPressurePool(t, config{budget: 1, period: time.Minute}, 1)
+	check(t, 0, "set", "--solo-gap", "0") // one start per waiting job; TestSoloInterlude covers the gap
 	dir := os.Getenv("RIPSAW_HOME")
 	launch := func(solo bool, name, script string, stderr *bytes.Buffer) *exec.Cmd {
 		args := []string{"run", "-l", "wave:" + name}

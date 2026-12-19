@@ -96,3 +96,20 @@ func TestKilledForMemory(t *testing.T) {
 		t.Fatal("without the memory controller nothing is known")
 	}
 }
+
+// set --project changes a project's weight while its attempts run, so the
+// kernel shares CPU by the new weight at once.
+func TestSetWeight(t *testing.T) {
+	work := t.TempDir()
+	m := &Manager{Tree: Tree{dir: work}, projects: map[string]*project{}}
+	p := &project{name: "emdb", dir: work, live: 1}
+	m.projects[p.name] = p
+	if err := os.WriteFile(filepath.Join(work, "cpu.weight"), []byte("1"), 0600); err != nil { // a kernel file takes the whole write
+		t.Fatal(err)
+	}
+	m.SetWeight("emdb", 2)
+	m.SetWeight("absent", 3)
+	if data, err := os.ReadFile(filepath.Join(work, "cpu.weight")); err != nil || string(data) != "2" {
+		t.Fatal(string(data), err)
+	}
+}

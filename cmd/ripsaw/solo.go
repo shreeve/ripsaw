@@ -8,12 +8,15 @@ import (
 )
 
 type soloView struct {
-	ID       int    `json:"id"`
-	Label    string `json:"label"`
-	State    string `json:"state"`
-	Turns    int    `json:"ordinary_turns,omitempty"`
-	Draining int    `json:"draining,omitempty"`
-	Why      string `json:"why,omitempty"`
+	ID    int    `json:"id"`
+	Label string `json:"label"`
+	State string `json:"state"`
+	Turns int    `json:"ordinary_turns,omitempty"`
+	// Time left in the interlude, when ordinary work runs as usual before
+	// this solo may take the pool.
+	InterludeMS int64  `json:"interlude_ms,omitempty"`
+	Draining    int    `json:"draining,omitempty"`
+	Why         string `json:"why,omitempty"`
 	// While draining: the oldest task the solo waits for, and its job.
 	OldestStartMS int64 `json:"oldest_start_ms,omitempty"`
 	OldestJob     int   `json:"oldest_job,omitempty"`
@@ -54,6 +57,11 @@ func (s *server) soloStatus() *soloView {
 			v.Requested, v.HostWide = b.client.Reserve, b.hostWide
 		}
 	}
+	now := time.Now()
+	if ends := s.pool.InterludeEnds(now); !ends.IsZero() {
+		v.State, v.InterludeMS, v.Draining = "interlude", max(1, ends.Sub(now).Milliseconds()), 0
+		return v
+	}
 	if n := s.pool.Turns(); n > 0 {
 		v.State, v.Turns, v.Draining = "waiting", n, 0
 		return v
@@ -72,7 +80,7 @@ func (s *server) soloStatus() *soloView {
 	} else if v.Draining > 0 {
 		v.State = "draining"
 		v.OldestStartMS, v.OldestJob = drain[0].Started.UnixMilli(), drain[0].Job.ID
-		v.drainInfo = s.drainInfo(drain, v.CPUs, time.Now())
+		v.drainInfo = s.drainInfo(drain, v.CPUs, now)
 	}
 	return v
 }
@@ -133,8 +141,8 @@ func (s *server) soloWarning(j *pool.Job, now time.Time) string {
 		return ""
 	case owner != j:
 		return fmt.Sprintf("solo waits behind SOLO job %d (%s)", owner.ID, owner.Label)
-	case s.pool.Turns() > 0:
-		return ""
+	case s.pool.Turns() > 0 || !s.pool.InterludeEnds(now).IsZero():
+		return "" // notifySolo says why it waits
 	}
 	drain := s.pool.Draining(j)
 	if len(drain) == 0 {
@@ -194,6 +202,8 @@ func (v *soloView) message() string {
 	}
 	elsewhere += "."
 	switch {
+	case v.State == "interlude":
+		return fmt.Sprintf("%s waits for the interlude (%s left) so other work can run.", v.title(), v.left())
 	case v.State == "waiting":
 		return fmt.Sprintf("%s waiting. Remaining ordinary starts before draining: %d.", v.title(), v.Turns)
 	case v.State == "draining" && v.CPUs != "":
@@ -242,4 +252,9 @@ func (s *server) notifySolo() {
 		b.solo = next
 		b.client.out <- reply{More: true, Notice: notice}
 	}
+}
+
+// left is the time left in the interlude, to the second.
+func (v *soloView) left() string {
+	return (time.Duration(v.InterludeMS) * time.Millisecond).Round(time.Second).String()
 }

@@ -161,6 +161,10 @@ func send(c *net.UnixConn, r request) error {
 	if r.Op == "set" && (r.Changes.JobMax != nil || r.Changes.LabelMax != nil) {
 		r.Op = "set-job"
 	}
+	// An older pool must not apply the rest of a change without these.
+	if r.Op != "status" && r.Changes.weights() {
+		r.Op = "set-weights"
+	}
 	var rights []byte
 	run := r.Op == "run"
 	if r.Op == "run" && r.Detach {
@@ -276,6 +280,12 @@ func (c *client) receive() error {
 	}
 	if c.Op == "set-disk" || c.Op == "set-reserve" {
 		c.Op = "set"
+	}
+	if c.Op == "set-weights" {
+		c.Op = "set"
+		if c.Changes.JobNeed != nil || c.Changes.JobMax != nil || c.Changes.LabelMax != nil {
+			c.Op = "set-job"
+		}
 	}
 	if c.Op == "need" || c.Op == "disk-need" {
 		c.Op = "run" // the request's own Detach applies

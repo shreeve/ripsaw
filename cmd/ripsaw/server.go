@@ -78,6 +78,7 @@ type server struct {
 	part         partition
 	history      map[int]string // outcomes of recently finished jobs
 	records      *jobLog        // durable record of ended jobs, for ripsaw history
+	standing     *standingStore // weights and learned memory, kept beside the socket
 }
 type batch struct {
 	submittedMS    int64
@@ -116,6 +117,7 @@ type exit struct {
 	task           *pool.Task
 	code           int
 	cpu            time.Duration
+	peak           uint64 // the largest resident set the kernel saw, in bytes
 	cleanup        error
 	ended          time.Time
 	waited, posted time.Time
@@ -269,6 +271,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	s.executable, _ = executablePath()
 	s.listener = l
 	s.records = openJobLog(filepath.Join(filepath.Dir(l.Addr().String()), historyFile), cfg.trace)
+	s.standing = openStanding(standingPath(l))
 	s.starts = cfg.priorStarts
 	s.pool.SetSpaceReserve(cfg.diskReserve)
 	s.pool.ResumeAfter(cfg.priorJobs)
@@ -282,14 +285,19 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	if err != nil {
 		l.Close()
 		s.records.close()
+		s.standing.close()
 		return err
 	}
 	s.refreshLimits()
 	s.coreClasses = meter.CoreClasses()
+	if st == nil || st.Pool.Standing == nil {
+		s.loadStanding() // a handover from a pool before v0.5.0 carries none
+	}
 	if st != nil {
 		if err := s.restore(st, open); err != nil {
 			l.Close()
 			s.records.close()
+			s.standing.close()
 			return fmt.Errorf("restoring the handed over pool: %w", err)
 		}
 	}
@@ -313,6 +321,8 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	}()
 	err = s.loop(readPressure)
 	s.records.close() // no job ends in this image after the loop
+	s.saveStanding()
+	s.standing.close()
 	if s.reloading {
 		// The copy taken when the update was accepted keeps the socket
 		// and its backlog. Connections queue there for the next image.
@@ -402,6 +412,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 				s.sweep(now, now.Sub(s.part.swept) >= time.Second)
 			}
 			s.trackShares(time.Now())
+			s.learned(time.Now())
 			// A standing label limit keeps an idle pool: exiting would drop it.
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle && len(s.pool.StandingLimits()) == 0 {
 				return nil
@@ -470,10 +481,14 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 		}
 		s.expireDisk(time.Now())
 		s.syncPartition(time.Now())
-		turns := s.pool.Turns()
+		turns, interlude := s.pool.Turns(), !s.pool.InterludeEnds(time.Now()).IsZero()
 		s.freshMemory(time.Now())
 		s.freshSpace(time.Now())
-		if t := s.pool.Next(time.Now()); t != nil {
+		t := s.pool.Next(time.Now())
+		if interlude && s.pool.InterludeEnds(time.Now()).IsZero() {
+			s.notifySolo() // the next solo may take the pool now
+		}
+		if t != nil {
 			s.start(t)
 			if turns == 1 && s.pool.Turns() == 0 {
 				s.notifySolo()
@@ -559,14 +574,45 @@ func (s *server) request(c *client) (stop bool) {
 	case "status":
 		c.finish(reply{Status: s.status()})
 	case "set":
-		if c.Changes == (changes{}) {
+		d := c.Changes
+		if d.ProjectWeight != nil {
+			s.setProject(c)
+			return false
+		}
+		if d == (changes{}) {
 			c.finish(reply{Error: "no settings supplied", Code: 2})
 			return false
 		}
-		cfg, err := s.cfg.apply(c.Changes, s.capacity.Affinity)
+		// The pool keeps these itself, so they need no configuration check.
+		rest := d
+		rest.MaxWeight, rest.SoloGap = nil, nil
+		cfg, err := s.cfg, error(nil)
+		if rest != (changes{}) {
+			cfg, err = s.cfg.apply(rest, s.capacity.Affinity)
+		}
+		switch {
+		case err != nil:
+		case d.MaxWeight != nil && (*d.MaxWeight < 1 || *d.MaxWeight > pool.WeightLimit):
+			err = fmt.Errorf("--max-weight must be between 1 and %d", pool.WeightLimit)
+		case d.SoloGap != nil && (*d.SoloGap < 0 || *d.SoloGap > pool.MaxSoloGap):
+			err = fmt.Errorf("--solo-gap must be between 0 and %d", pool.MaxSoloGap)
+		}
 		if err != nil {
 			c.finish(reply{Error: err.Error(), Code: 2})
 			return false
+		}
+		if d.MaxWeight != nil {
+			s.pool.SetMaxWeight(*d.MaxWeight)
+			s.reweighGroups()
+		}
+		if d.SoloGap != nil {
+			s.pool.SetSoloGap(*d.SoloGap)
+			if s.pool.Solo() != nil {
+				s.notifySolo()
+			}
+		}
+		if d.MaxWeight != nil || d.SoloGap != nil {
+			s.saveStanding()
 		}
 		if c.Changes.AutoCPUs {
 			cfg.budget = s.capacity.Automatic
@@ -741,6 +787,7 @@ func (s *server) reap(t *pool.Task) {
 			e.code = 128 + int(ws.Signal())
 		}
 		e.cpu = time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+		e.peak = maxRSS(&ru)
 	}
 	r.reaped = &e
 	s.drain(r, e)
@@ -810,6 +857,7 @@ func (s *server) finished(e exit) {
 		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: %s\n", j.ID, j.Label, t.Index, t.Try, b.cleanup)
 	}
 	delete(s.procs, t)
+	t.Saw(e.peak) // a short task may exit before any sample
 	measured := max(t.CPU, e.cpu)
 	b.sums.add(e.ended.Sub(t.Started), measured, e.code)
 	s.finish(t, e.code, e.cpu)

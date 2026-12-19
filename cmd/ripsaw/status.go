@@ -18,22 +18,28 @@ import (
 )
 
 type jobView struct {
-	SubmittedMS int64  `json:"submitted_ms,omitempty"`
-	Solo        bool   `json:"solo,omitempty"`
-	ID          int    `json:"id"`
-	Label       string `json:"label"`
-	Weight      int    `json:"weight"`
-	Total       int    `json:"total"`
-	Waiting     int    `json:"waiting"`
-	Running     int    `json:"running"`
-	Done        int    `json:"done"`
-	Failed      int    `json:"failed"`
-	Cancelled   int    `json:"cancelled,omitempty"` // inputs that will never start
-	Held        string `json:"held,omitempty"`
-	DiskWaitMS  *int64 `json:"disk_wait_ms,omitempty"`
-	MaxLabel    int    `json:"max_label,omitempty"`
-	MemoryMax   int64  `json:"memory_max_bytes,omitempty"`
-	MemoryNeed  uint64 `json:"memory_need_bytes,omitempty"` // --memory-need, else --memory-max, raised by the largest use seen
+	SubmittedMS     int64  `json:"submitted_ms,omitempty"`
+	Solo            bool   `json:"solo,omitempty"`
+	ID              int    `json:"id"`
+	Label           string `json:"label"`
+	Weight          int    `json:"weight"`                     // in force for its project
+	RequestedWeight int    `json:"requested_weight,omitempty"` // its run --weight, when that is not in force
+	Total           int    `json:"total"`
+	Waiting         int    `json:"waiting"`
+	Running         int    `json:"running"`
+	Done            int    `json:"done"`
+	Failed          int    `json:"failed"`
+	Cancelled       int    `json:"cancelled,omitempty"` // inputs that will never start
+	Held            string `json:"held,omitempty"`
+	DiskWaitMS      *int64 `json:"disk_wait_ms,omitempty"`
+	MaxLabel        int    `json:"max_label,omitempty"`
+	MemoryMax       int64  `json:"memory_max_bytes,omitempty"`
+	MemoryNeed      uint64 `json:"memory_need_bytes,omitempty"` // in force; see memory_need_source
+	// learned (the label's p90 peak × 1.25), declared, pinned or cap, and
+	// the label's p90 peak and how many recent tasks it comes from.
+	MemoryNeedSource string `json:"memory_need_source,omitempty"`
+	MemoryP90        uint64 `json:"memory_p90_bytes,omitempty"`
+	MemorySamples    int    `json:"memory_samples,omitempty"`
 	// --disk-need, and the latest free space on the job's filesystem and
 	// what running tasks with a need set aside there.
 	DiskNeed     uint64  `json:"disk_need_bytes,omitempty"`
@@ -147,6 +153,11 @@ type snapshot struct {
 	// Standing labels held lower by a waiting or running job's own
 	// --max-label: the limit actually in force.
 	LabelLowered map[string]int `json:"label_limits_lowered,omitempty"`
+	// Standing set --project weights, the limit on a submitted weight, and
+	// the percent of time ordinary work gets between solos.
+	ProjectWeights map[string]int `json:"project_weights,omitempty"`
+	MaxWeight      int            `json:"max_weight"`
+	SoloGap        int            `json:"solo_gap_pct"`
 
 	Jobs  []jobView  `json:"jobs"`
 	Tasks []taskView `json:"tasks"`
@@ -179,9 +190,14 @@ func (s *server) cpuView() cpuView {
 }
 
 func view(j *pool.Job) jobView {
-	return jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
+	need, from := j.NeedSource()
+	v := jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
 		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked(),
-		MemoryNeed: j.Need(), DiskNeed: j.DiskNeed}
+		MemoryNeed: need, MemoryNeedSource: from, DiskNeed: j.DiskNeed}
+	if j.Asked != j.Weight {
+		v.RequestedWeight = j.Asked
+	}
+	return v
 }
 
 func durationText(d time.Duration) string {
@@ -229,6 +245,7 @@ func (s *server) status() *snapshot {
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{}, LabelLimits: p.StandingLimits(),
+		ProjectWeights: p.ProjectWeights(), MaxWeight: p.MaxWeight(), SoloGap: p.SoloGap(),
 	}
 	for label, n := range v.LabelLimits {
 		if in := p.LabelLimit(label); in < n {
@@ -252,6 +269,9 @@ func (s *server) status() *snapshot {
 		var share *shareView
 		row.Held, share = turns.hold(j, row.Held)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		if row.MemoryNeed > 0 {
+			row.MemoryP90, row.MemorySamples = p.Learned(j.Label)
+		}
 		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)
 		row.jobDetail = s.jobDetail(j, commandBytes)
@@ -376,6 +396,9 @@ func (v *snapshot) write(w io.Writer) {
 	if v.MemoryFree != nil && slices.ContainsFunc(v.Jobs, func(j jobView) bool { return j.MemoryNeed > 0 }) {
 		fmt.Fprintf(w, "Memory  %s free   •   %s set aside for running tasks to grow into\n", bytesText(*v.MemoryFree), bytesText(v.MemoryReserved))
 	}
+	if needs := needsText(v.Jobs); needs != "" {
+		fmt.Fprintln(w, "Memory needs  "+needs)
+	}
 	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
 		fmt.Fprintf(w, "Memory %s for %ss", v.Memory.State, decimal(float64(v.MemoryAge)/1000))
 		value := "unavailable"
@@ -417,6 +440,9 @@ func (v *snapshot) write(w io.Writer) {
 		}
 		fmt.Fprintln(w, "Label limits  "+strings.Join(limits, "   •   "))
 	}
+	if weights := weightsText(v); weights != "" {
+		fmt.Fprintln(w, "Project weights  "+weights)
+	}
 	if v.Warning != "" {
 		fmt.Fprintln(w, v.Warning)
 	}
@@ -428,6 +454,9 @@ func (v *snapshot) write(w io.Writer) {
 	for _, j := range v.Jobs {
 		if j.Solo {
 			j.Label += " [SOLO]"
+		}
+		if j.Held == pool.Interlude && v.Solo != nil && v.Solo.InterludeMS > 0 {
+			j.Held += " (" + v.Solo.left() + " left)"
 		}
 		if j.Held == "cpu" && v.CPULimit != "" {
 			j.Held += " (" + v.CPULimit + ")"
@@ -467,4 +496,42 @@ func (v *snapshot) write(w io.Writer) {
 		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%ss\t%s\n", t.Job, t.Index, t.Try, t.PID, decimal(t.Seconds), reading)
 	}
 	tw.Flush()
+}
+
+// needsText names each label's memory need in force and where it comes from.
+func needsText(jobs []jobView) string {
+	var out []string
+	for _, j := range jobs {
+		if j.MemoryNeed == 0 {
+			continue
+		}
+		text := fmt.Sprintf("%s %s (%s)", j.Label, bytesText(j.MemoryNeed), j.MemoryNeedSource)
+		if j.MemoryNeedSource == "learned" {
+			text = fmt.Sprintf("%s %s (learned p90 %s from %s)", j.Label, bytesText(j.MemoryNeed), bytesText(j.MemoryP90), count(j.MemorySamples, "task"))
+		}
+		if !slices.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return strings.Join(out, "   •   ")
+}
+
+// weightsText names the standing project weights and the projects whose
+// submitted weight was clamped to --max-weight.
+func weightsText(v *snapshot) string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(v.ProjectWeights)) {
+		out = append(out, fmt.Sprintf("%s %d (set)", name, v.ProjectWeights[name]))
+	}
+	asked := map[string]int{}
+	for _, j := range v.Jobs {
+		project, _, _ := strings.Cut(j.Label, ":")
+		if _, set := v.ProjectWeights[project]; !set && j.RequestedWeight > j.Weight && j.Weight == v.MaxWeight {
+			asked[project] = max(asked[project], j.RequestedWeight)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(asked)) {
+		out = append(out, fmt.Sprintf("%s %d (asked %d, --max-weight %d)", name, v.MaxWeight, asked[name], v.MaxWeight))
+	}
+	return strings.Join(out, "   •   ")
 }

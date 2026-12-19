@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/shreeve/ripsaw/internal/pool"
 )
@@ -51,7 +52,7 @@ func (s *server) setJob(c *client) {
 			s.tell(j, fmt.Sprintf("job %d --max is now %s", j.ID, limitText(j.Max)))
 		}
 		if d.JobNeed != nil {
-			s.pool.SetMemoryNeed(j, *d.JobNeed)
+			s.pool.SetMemoryNeed(j, *d.JobNeed, d.JobPinned)
 			if b := s.jobs[j]; b != nil {
 				b.memoryNotified = false // a new need may wait for a new reason
 			}
@@ -84,14 +85,49 @@ func needText(j *pool.Job) string {
 	if j.MemoryNeed > 0 {
 		text = fmt.Sprintf("job %d --memory-need is now %s", j.ID, bytesText(j.MemoryNeed))
 	}
-	switch need := j.Need(); {
-	case need == j.MemoryNeed:
-	case j.MemoryNeed == 0:
-		text += fmt.Sprintf(", so a task may need its --memory-max of %s", bytesText(need))
+	switch need, from := j.NeedSource(); from {
+	case "pinned", "declared", "":
+	case "learned":
+		text += fmt.Sprintf(", but its label's tasks need %s (learned), so that applies; pin with %s!", bytesText(need), bytesText(max(j.MemoryNeed, need)))
 	default:
-		text += fmt.Sprintf(", but a task has used %s, so that stays the need", bytesText(need))
+		text += fmt.Sprintf(", so a task may need its --memory-max of %s", bytesText(need))
 	}
 	return text
+}
+
+// setProject sets or removes a project's standing weight. It applies at
+// once to the project's outstanding jobs and to later ones, beats any run
+// --weight and is kept across restarts.
+func (s *server) setProject(c *client) {
+	name, n := c.Spec.Project, *c.Changes.ProjectWeight
+	if name == "" || strings.ContainsAny(name, ":\n") || len(name) > 256 || n < 0 || n > pool.WeightLimit {
+		c.finish(reply{Error: "invalid project weight", Code: 2})
+		return
+	}
+	found := s.pool.SetProjectWeight(name, n)
+	s.reweighGroups()
+	s.saveStanding()
+	text := fmt.Sprintf("project %s weight is now %s", name, limitText(n))
+	if n == 0 {
+		text = fmt.Sprintf("project %s weight now follows its submissions", name)
+	}
+	for _, j := range s.pool.Jobs {
+		if j.Project == name {
+			s.tell(j, text)
+		}
+	}
+	notice := ""
+	if found == 0 && n > 0 {
+		notice = text + "; no outstanding job has this project, so it applies to later submissions until set to none"
+	}
+	c.finish(reply{Notice: notice, Status: s.status()})
+}
+
+// reweighGroups gives each project's cgroup the weight in force.
+func (s *server) reweighGroups() {
+	for _, j := range s.pool.Jobs {
+		s.groups.SetWeight(j.Project, j.ProjectWeight())
+	}
 }
 
 // cancelWaiting drops a job's unstarted inputs. Running attempts continue

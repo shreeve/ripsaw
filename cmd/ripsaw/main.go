@@ -25,7 +25,7 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
 
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
              [-r retries] [-t duration] [--weight n] [--memory-max size]
-             [--memory-need size] [--disk-need size] [--on cpus]
+             [--memory-need size[!]] [--disk-need size] [--on cpus]
              [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
@@ -34,9 +34,10 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw cancel [--waiting] ID [LABEL]
   ripsaw history [-n N] [--json] [ID]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off]
-             [--disk-reserve size|none] [--json]
-  ripsaw set --job ID [--max n|none] [--memory-need size|none]
+             [--disk-reserve size|none] [--max-weight n] [--solo-gap pct] [--json]
+  ripsaw set --job ID [--max n|none] [--memory-need size[!]|none]
   ripsaw set --label project:job --max-label n|none
+  ripsaw set --project name --weight n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--host-idle=false] [--cgroup auto|required|off] [--cpu-max CPUs]
                [--memory-high bytes] [--disk-reserve size]
@@ -167,9 +168,9 @@ func cli(args []string) int {
 			r.MemoryMax, err = memorySize(value)
 			return err
 		})
-		f.Func("memory-need", "most memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check)", func(value string) error {
-			n, err := memorySize(value)
-			s.MemoryNeed = uint64(n)
+		f.Func("memory-need", "memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check); learned from the label's tasks once five have run, unless pinned with a trailing ! (6G!)", func(value string) error {
+			n, pinned, err := needSize(value)
+			s.MemoryNeed, s.MemoryPinned = n, pinned
 			return err
 		})
 		f.Func("disk-need", "most one task is expected to write to the working directory's filesystem, e.g. 5G: each start waits until that much is free (default: no check)", func(value string) error {
@@ -177,7 +178,7 @@ func cli(args []string) int {
 			s.DiskNeed = uint64(n)
 			return err
 		})
-		f.IntVar(&s.Weight, "weight", 1, "relative project weight")
+		f.IntVar(&s.Weight, "weight", 1, "relative project weight, at most the pool's --max-weight (default 4) unless set --project sets one")
 		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
 		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
 		f.BoolVar(&s.Solo, "solo", false, "wait for running tasks to finish, then give this job the pool")
@@ -476,6 +477,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
+			}
+			if r.Changes.weights() && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --project, --max-weight, --solo-gap or a pinned need. Check ripsaw version")
 			}
 			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.JobNeed != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")

@@ -109,8 +109,9 @@ func (s *server) noticeMemoryWait(free uint64) {
 			continue
 		}
 		b.memoryNotified = true
-		s.tell(j, fmt.Sprintf("job %d waits for memory: a task may need %s (--memory-need, else --memory-max), and %s is free with %s set aside for running tasks. Running tasks continue.",
-			j.ID, bytesText(j.Need()), bytesText(free), bytesText(s.pool.ReservedMemory())))
+		need, from := j.NeedSource()
+		s.tell(j, fmt.Sprintf("job %d waits for memory: a task may need %s (%s), and %s is free with %s set aside for running tasks. Running tasks continue.",
+			j.ID, bytesText(need), sourceText(from), bytesText(free), bytesText(s.pool.ReservedMemory())))
 	}
 }
 
@@ -136,4 +137,15 @@ func bytesText(n uint64) string {
 		return fmt.Sprintf("%.1f GiB", float64(n)/gib)
 	}
 	return fmt.Sprintf("%.0f MiB", float64(n)/mib)
+}
+
+// sourceText says where a need comes from, in a submitter's terms.
+func sourceText(from string) string {
+	switch from {
+	case "learned":
+		return "learned from its label's recent tasks"
+	case "cap":
+		return "its --memory-max"
+	}
+	return from + " --memory-need"
 }

@@ -1,0 +1,145 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// restartPool stops the test pool and starts another in the same
+// RIPSAW_HOME, as an idle exit or a reboot followed by a new run would.
+func restartPool(t *testing.T, srv *exec.Cmd, n int) *exec.Cmd {
+	t.Helper()
+	srv.Process.Signal(os.Interrupt)
+	if err := srv.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	next := command("serve", "--sample", "50ms", "--host-idle=false", "--cpus", strconv.Itoa(n))
+	next.Stderr = os.Stderr
+	if err := next.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if next.ProcessState == nil {
+			next.Process.Signal(os.Interrupt)
+			next.Wait()
+		}
+	})
+	until(t, func(v snapshot) bool { return v.Budget == n })
+	return next
+}
+
+// Emdb submitted --weight 60 against Rig's 1 and nobody could change it
+// while its jobs were outstanding. A submitted weight is now clamped to
+// --max-weight, and set --project changes a project's weight at once.
+func TestProjectWeightSettings(t *testing.T) {
+	srv := startPool(t, 1)
+	job := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "emdb:x", "--weight", "60", "--", "sleep", "20")
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 1 && v.Jobs[0].Weight == 4 && v.Jobs[0].RequestedWeight == 60 && v.MaxWeight == 4
+	})
+	if out := check(t, 0, "status"); !strings.Contains(out, "emdb 4 (asked 60, --max-weight 4)") {
+		t.Fatal(out)
+	}
+	check(t, 0, "set", "--project", "emdb", "--weight", "2")
+	until(t, func(v snapshot) bool { return v.Jobs[0].Weight == 2 && v.ProjectWeights["emdb"] == 2 })
+	if out := check(t, 0, "status"); !strings.Contains(out, "emdb 2 (set)") {
+		t.Fatal(out)
+	}
+	check(t, 0, "set", "--max-weight", "8")
+	check(t, 0, "set", "--project", "emdb", "--weight", "none")
+	until(t, func(v snapshot) bool { return v.Jobs[0].Weight == 8 && len(v.ProjectWeights) == 0 && v.MaxWeight == 8 })
+	if out := check(t, 0, "set", "--project", "rig", "--weight", "3"); !strings.Contains(out, "no outstanding job") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{
+		{"set", "--project", "emdb"},
+		{"set", "--weight", "3"},
+		{"set", "--project", "emdb", "--weight", "0"},
+		{"set", "--project", "emdb", "--weight", "3", "--cpus", "1"},
+		{"set", "--max-weight", "0"},
+		{"set", "--solo-gap", "95"},
+	} {
+		check(t, 2, args...)
+	}
+	check(t, 0, "cancel", "1")
+	job.Wait()
+	restartPool(t, srv, 1)
+	until(t, func(v snapshot) bool { return v.MaxWeight == 8 && v.ProjectWeights["rig"] == 3 })
+}
+
+// Five tasks of a label teach the pool what its tasks use: the declared
+// 1G gives way to the learned need, also after a restart. A pinned need
+// stays. History records each job's peaks.
+func TestLearnedMemoryNeed(t *testing.T) {
+	srv := startPool(t, 2)
+	for range 5 {
+		check(t, 0, "run", "-l", "mem:small", "--memory-need", "1G", "--", "true")
+	}
+	records := jobsOn(t, 5)
+	if records[0].MemoryPeak == 0 || records[0].MemoryP90 != records[0].MemoryPeak {
+		t.Fatalf("%+v", records[0])
+	}
+	learned := func(v snapshot) bool {
+		return len(v.Jobs) == 2 && v.Jobs[0].MemoryNeed == 64<<20 && v.Jobs[0].MemoryNeedSource == "learned" &&
+			v.Jobs[0].MemorySamples >= 5 && v.Jobs[0].MemoryP90 > 0 &&
+			v.Jobs[1].MemoryNeed == 1<<30 && v.Jobs[1].MemoryNeedSource == "pinned"
+	}
+	start := func() {
+		background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "mem:small", "--memory-need", "1G", "--", "sleep", "20")
+		until(t, func(v snapshot) bool { return len(v.Jobs) == 1 })
+		background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "mem:small", "--memory-need", "1G!", "--", "sleep", "20")
+	}
+	start()
+	until(t, learned)
+	if out := check(t, 0, "status"); !strings.Contains(out, "mem:small 64 MiB (learned p90 ") || !strings.Contains(out, "from 5 tasks") {
+		t.Fatal(out)
+	}
+	srv = restartPool(t, srv, 2)
+	start()
+	until(t, learned)
+	check(t, 2, "run", "--memory-need", "1G!!", "--", "true")
+	check(t, 2, "run", "--memory-need", "!", "--", "true")
+}
+
+// Back-to-back solos with a batch waiting: after the first solo releases
+// the pool, the batch runs as usual for the interlude, and status says why
+// the next solo waits. set --solo-gap 0 ends the interlude.
+func TestSoloInterlude(t *testing.T) {
+	startPool(t, 2)
+	dir := os.Getenv("RIPSAW_HOME")
+	var notices bytes.Buffer
+	first := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "-l", "t:first", "--", "sleep", "0.3")
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	next := background(t, new(bytes.Buffer), &notices, "run", "--solo", "-l", "t:next", "--", "touch", dir+"/next")
+	batch := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-n", "400", "-l", "rig:unit", "--", "sleep", "0.05")
+	if err := first.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	v := until(t, func(v snapshot) bool {
+		return v.Solo != nil && v.Solo.State == "interlude" && v.Solo.InterludeMS > 20_000 && v.Solo.InterludeMS <= 30_000 &&
+			len(v.Jobs) == 2 && v.Jobs[1].Done >= 3
+	})
+	if v.Jobs[0].Held != "interlude" {
+		t.Fatal(v.Jobs[0].Held)
+	}
+	out := check(t, 0, "status")
+	if !strings.Contains(out, "SOLO job 2 (t:next) waits for the interlude (") || !strings.Contains(out, "left) so other work can run") {
+		t.Fatal(out)
+	}
+	check(t, 0, "set", "--solo-gap", "0")
+	if err := next.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir + "/next"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notices.String(), "waits for the interlude") {
+		t.Fatal(notices.String())
+	}
+	batch.Process.Kill()
+	batch.Wait()
+}

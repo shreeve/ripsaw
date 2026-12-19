@@ -30,3 +30,6 @@ func awaitExit(pid int) {
 		}
 	}
 }
+
+// maxRSS is a reaped child's largest resident set, in bytes on macOS.
+func maxRSS(ru *syscall.Rusage) uint64 { return uint64(max(0, ru.Maxrss)) }

@@ -145,6 +145,14 @@ func (m *Manager) Killed(a *Attempt) Kill {
 	return HostKill
 }
 
+// SetWeight changes a project's cpu.weight while its attempts run. A
+// project without live attempts gets its weight at its next start.
+func (m *Manager) SetWeight(name string, weight int) {
+	if p := m.projects[name]; m.Enabled() && p != nil {
+		write(p.dir, "cpu.weight", strconv.Itoa(weight))
+	}
+}
+
 // Only write existing kernel control files. Missing facilities must stay missing.
 func write(dir, name, value string) error {
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY, 0)
