@@ -27,6 +27,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
              [-r retries] [-t duration] [--weight n] [--memory-max size]
              [--memory-need size] [--disk-need size] [--on cpus]
              [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
+  ripsaw run --host NAME|auto [--tag T]... [--dir D] [run options] -- command [args...]
+  ripsaw hosts [--json]
   ripsaw status [--json]
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
@@ -146,6 +148,8 @@ func cli(args []string) int {
 	case "run":
 		s := &r.Spec
 		var on string
+		var placed placement
+		placed.flags(f)
 		f.Func("after", "start only once job ID has finished, whatever its outcome (repeatable)", func(value string) error {
 			id, err := strconv.Atoi(value)
 			if err != nil || id <= 0 {
@@ -206,6 +210,9 @@ func cli(args []string) int {
 		s.Project, _, _ = strings.Cut(s.Label, ":")
 		if err = validate(r); err != nil {
 			return fail(2, err)
+		}
+		if code := placed.run(&r, on, f, args[1:]); code >= 0 {
+			return code
 		}
 		r.Path, err = exec.LookPath(r.Args[0])
 		if err != nil {

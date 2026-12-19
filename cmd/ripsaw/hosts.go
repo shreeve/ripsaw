@@ -183,11 +183,19 @@ func queryHosts(hosts []host, timeout time.Duration) []hostView {
 // so a host without a running pool can still be placed on.
 func statusScript(h host) string {
 	var b strings.Builder
-	if h.Env != "" {
-		fmt.Fprintf(&b, ". %s >/dev/null || exit 125\n", shellPath(h.Env))
-	}
+	b.WriteString(sourceEnv(h, " >/dev/null"))
 	fmt.Fprintf(&b, "uname -sm\ngetconf _NPROCESSORS_ONLN 2>/dev/null || echo 0\nexec %s status --json\n", shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)))
 	return b.String()
+}
+
+// sourceEnv reads the host's env file into the remote shell. A missing file
+// is an error, not a silent change of tools.
+func sourceEnv(h host, redirect string) string {
+	if h.Env == "" {
+		return ""
+	}
+	return fmt.Sprintf("f=%s\n[ -r \"$f\" ] || { echo %s >&2; exit 125; }\n. \"$f\"%s\n", shellPath(h.Env),
+		shellQuote(fmt.Sprintf("ripsaw: %s cannot read its env file %s", h.Name, h.Env)), redirect)
 }
 
 func (v *hostView) query(ctx context.Context, timeout time.Duration) {
