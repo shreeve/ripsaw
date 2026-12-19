@@ -855,8 +855,9 @@ extension TelemetryTests {
         }
         for percent in [20.0,46.4,80.0] {
             let trend = CPUTrend(history:history,width:765,scale:ChartTimeScale(percent:percent))
-            // At most 30 additional knots for the final 1.5 seconds.
-            XCTAssertLessThanOrEqual(trend.points.count,512+30)
+            // Knots every 1.5 points, plus the knots at fixed times behind
+            // Now, an eighth of the radius apart: well under a thousand.
+            XCTAssertLessThanOrEqual(trend.points.count,800)
             XCTAssertEqual(trend.points.last?.age,0)
             let interior = trend.points.filter { $0.age > 2 && $0.age < 8 }
             XCTAssertGreaterThan(interior.count,10)
@@ -1329,5 +1330,56 @@ extension TelemetryTests {
         XCTAssertEqual(headerText(idle,labels:1),"1 job · 3 waiting")
         let empty = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:0,live:0,queued:0,starts:nil)
         XCTAssertEqual(headerText(empty,labels:0),"No jobs")
+    }
+}
+
+extension TelemetryTests {
+    /// The height drawn for one moment should barely change as it ages by a
+    /// reading. Smoothing that widened quickly just behind Now, and knots
+    /// that slid past the readings, made bumps rise and fall as they scrolled.
+    func testCPUTrendHoldsAMomentsHeightAsItScrolls() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:0,starts:nil)
+        var history = History()
+        var seed: UInt64 = 7
+        func noise() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 33) / Double(1 << 31)
+        }
+        var frames: [History] = []
+        for i in 0...3604 {
+            let v = 2 + 6*noise()
+            let system = Metrics(host:Host(cpus:10,busy:v,idle:10-v))
+            _ = history.add(Reading(stream:"test",seq:i,stamp:i*250,pool:pool,groups:[Group(label:"a",cpus:v/2)],system:system),
+                            uptime:Double(i)/4)
+            if i >= 3600 { frames.append(history) }
+        }
+        for percent in [20.0,50.0,80.0] {
+            let scale = ChartTimeScale(percent:percent)
+            // The curve as heights at absolute times, in milliseconds.
+            func curve(_ h: History) -> [(Double,Double)] {
+                let latest = Double(h.values.last!.stamp)
+                return CPUTrend(history:h,width:760,scale:scale).points
+                    .map { (latest - Double($0.age)*1000, $0.host ?? 0) }.sorted { $0.0 < $1.0 }
+            }
+            func height(_ c: [(Double,Double)], at t: Double) -> Double {
+                guard let j = c.firstIndex(where:{ $0.0 >= t }), j > 0 else { return c.first?.1 ?? 0 }
+                let (t0,v0) = c[j-1], (t1,v1) = c[j]
+                return t1 > t0 ? v0 + (v1-v0)*(t-t0)/(t1-t0) : v1
+            }
+            var worst = 0.0
+            for (low,high) in [(1.5,3.0),(3.0,10.0),(10.0,30.0),(30.0,60.0),(60.0,840.0)] {
+                var band = 0.0
+                for (old,new) in zip(frames,frames.dropFirst()) {
+                    let a = curve(old), b = curve(new)
+                    let latest = Double(new.values.last!.stamp)
+                    for age in stride(from:low,through:high,by:0.037) {
+                        band = max(band,abs(height(a,at:latest-age*1000) - height(b,at:latest-age*1000)))
+                    }
+                }
+                worst = max(worst,band)
+            }
+            // The earlier blend changed heights by up to 0.3 CPUs per reading.
+            XCTAssertLessThan(worst,0.06,"percent \(percent)")
+        }
     }
 }

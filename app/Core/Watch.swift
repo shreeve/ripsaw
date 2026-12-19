@@ -445,15 +445,18 @@ struct CPUTrend {
             var left = first, x = startX
             while true {
                 let age = scale.age(x:x/width)
-                // At the playhead, average in real time so changing the
-                // warp or receiving a sample cannot reshape the visible tip.
-                // Blend into the wider screen filter for compressed history.
-                let live = min(1,max(0,(3-age)/1.8))
+                // Average over a radius in seconds that grows slowly with age,
+                // until the screen radius is narrower. A moment's height then
+                // changes little as it scrolls: a radius that grew faster, as
+                // the axis stretches near Now, flattened fresh bumps with each
+                // reading. In time, changing the warp or receiving a sample
+                // cannot reshape the visible tip either.
+                let screen = radius*0.01 / max(1e-9,width*(scale.x(age:age)-scale.x(age:age+0.01)))
+                let seconds = 0.55 + 0.03*max(0,age-1)
+                let timed = seconds < screen
                 func distance(_ i:Int) -> Double {
-                    let projected = (samples[i].x-x)/radius
-                    if live == 0 { return projected }
-                    let seconds = age - Double(latest-readings[i].stamp)/1000
-                    return projected*(1-live) + (seconds/0.55)*live
+                    if !timed { return (samples[i].x-x)/radius }
+                    return (age - Double(latest-readings[i].stamp)/1000)/seconds
                 }
                 func rightEdge(_ i:Int) -> Double {
                     i == end-1 ? distance(i) : (distance(i)+distance(i+1))/2
@@ -486,11 +489,15 @@ struct CPUTrend {
                                         startsRun:x == startX))
                 }
                 if x >= endX { break }
-                if age <= 1.5 {
-                    // Reuse the same time knots as new packets arrive. The
-                    // line and its dot both interpolate this eased curve.
+                if timed {
+                    // Knots at fixed times, an eighth of the radius apart, so
+                    // each is the same moment in the next reading's curve; a
+                    // power of two of 50 ms keeps coarser knots on finer ones.
+                    // The line and its dot both interpolate this eased curve.
+                    var q = 50
+                    while age > 1.5 && Double(q*8) <= seconds*1000 { q *= 2 }
                     let stamp = latest - Int((age*1000).rounded())
-                    let next = stamp - stamp % 50 + 50
+                    let next = stamp - stamp % q + q
                     x = min(endX,width*scale.x(age:Double(latest-next)/1000))
                 } else {
                     x = min(endX,x+1.5)
