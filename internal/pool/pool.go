@@ -26,6 +26,9 @@ type Spec struct {
 	// MemoryNeed is the most memory one task is expected to use, in bytes.
 	// A task starts only when that much is free; see memory.go.
 	MemoryNeed uint64 `json:",omitempty"`
+	// MemoryPinned keeps MemoryNeed (run --memory-need N!) rather than
+	// replacing it with the label's learned need.
+	MemoryPinned bool `json:",omitempty"`
 	// MemoryCap is the hard limit on one task (run --memory-max), set by the
 	// server. Without a declared need, a task may grow up to it.
 	MemoryCap uint64 `json:",omitempty"`
@@ -44,6 +47,7 @@ type Spec struct {
 type Job struct {
 	Spec
 	ID                    int
+	Asked                 int // the weight its submission asked for
 	Running, Done, Failed int
 	Retried               int // failed attempts put back in the queue
 	Dropped               int // unstarted inputs withdrawn by cancel --waiting
@@ -55,14 +59,17 @@ type Job struct {
 	project               *project
 	warm                  bool
 	pending, wide         int
-	after                 []*Job // prerequisites outstanding at submission
-	removed               bool   // every attempt has exited
-	memoryPeak            uint64 // largest memory use of any of its tasks
+	after                 []*Job    // prerequisites outstanding at submission
+	removed               bool      // every attempt has exited
+	began                 time.Time // its first start
+	label                 *peaks    // its label's recent task peaks, shared
+	peaks                 peaks     // its own tasks' recent peaks
 }
 
 type project struct {
 	service float64
 	weight  int
+	asked   int // the weight its current batch asked for
 	refs    int
 }
 type attempt struct{ Index, Try int }
@@ -75,6 +82,7 @@ type Task struct {
 	Started         time.Time
 	CPU             time.Duration // cumulative CPU time of the family
 	Memory          uint64        // latest memory use of the family, in bytes
+	Peak            uint64        // largest memory use seen, at most the hard limit
 	Rate            float64       // most recent CPU seconds per wall second
 	Pending         bool
 	Misses          int
@@ -125,10 +133,17 @@ type Pool struct {
 	space           map[uint64]uint64 // free disk space by device, from the latest reading
 	spaceFirst      map[uint64]*Job   // the first job held for disk space, by device
 	reserve         uint64            // set --disk-reserve, or zero for SpaceMargin
+	profiles        map[string]*peaks // recent task peaks by label
+	seq             uint64            // counts peaks learned, to order profiles by use
+	changed         bool              // standing state changed since Standing was last read
+	weights         map[string]int    // set --project weights, kept until none
+	maxWeight       int               // set --max-weight, the limit on a submitted weight
+	soloGap         int               // set --solo-gap, percent
+	gap             interlude         // ordinary work's time between solos
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
-	p := &Pool{Live: make(map[*Task]struct{}), projects: make(map[string]*project)}
+	p := &Pool{Live: make(map[*Task]struct{}), projects: make(map[string]*project), maxWeight: DefaultMaxWeight, soloGap: DefaultSoloGap}
 	p.Configure(budget, maxLive, period)
 	return p
 }
@@ -158,20 +173,20 @@ func (p *Pool) Configure(budget, maxLive int, period time.Duration) {
 }
 
 func (p *Pool) Add(s Spec) *Job {
+	asked := max(1, s.Weight)
 	pr := p.projects[s.Project]
 	if pr == nil {
-		pr = &project{weight: max(1, s.Weight)}
+		pr = &project{weight: p.weightFor(s.Project, asked), asked: asked}
 		p.projects[s.Project] = pr
 	} else if pr.refs == 0 {
 		// A new batch can change the weight, but cannot erase recent service.
-		w := max(1, s.Weight)
-		pr.service *= float64(w) / float64(pr.weight)
-		pr.weight = w
+		pr.asked = asked
+		p.reweigh(s.Project, pr)
 	}
 	pr.refs++
 	s.Weight = pr.weight
 	p.nextID++
-	j := &Job{ID: p.nextID, Spec: s, project: pr}
+	j := &Job{ID: p.nextID, Spec: s, Asked: asked, project: pr, label: p.profile(s.Label)}
 	// A prerequisite that already finished needs no wait. The server
 	// rejects an ID this pool never issued.
 	for _, id := range s.After {
@@ -239,7 +254,7 @@ func (p *Pool) claimSolo() {
 // Reserved is the CPU list of a partitioned solo that holds the barrier.
 // Other jobs then keep running on the remaining CPUs.
 func (p *Pool) Reserved() cpuset.Set {
-	if o := p.solo; o != nil && len(p.turn) == 0 {
+	if o := p.solo; o != nil && len(p.turn) == 0 && !p.gap.open() {
 		return o.Reserve
 	}
 	return nil
@@ -510,6 +525,12 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 	if owner := p.solo; owner != nil {
 		reserved := len(p.turn) == 0 && len(owner.Reserve) > 0
 		switch {
+		case p.gap.open() && j == owner:
+			return Interlude
+		case p.gap.open() && j.Solo:
+			return "solo job " + strconv.Itoa(owner.ID)
+		case p.gap.open():
+			// Ordinary work runs as usual.
 		case len(p.turn) != 0 && j == owner:
 			return "waiting for ordinary jobs"
 		case len(p.turn) != 0 && p.turn[j]:
@@ -594,7 +615,7 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 // Within that project compare jobs. Provisional launches are charged a
 // period so a fast fill cannot give all of a wave to the first submission.
 func (p *Pool) pick() *Job {
-	if j := p.solo; j != nil && len(p.turn) == 0 && len(j.Reserve) == 0 {
+	if j := p.solo; j != nil && len(p.turn) == 0 && len(j.Reserve) == 0 && !p.gap.open() {
 		if j.Waiting() > 0 && p.JobBlocked(j) == "" {
 			return j
 		}
@@ -649,6 +670,7 @@ func (j *Job) account(seconds float64) {
 
 func (p *Pool) Next(now time.Time) *Task {
 	p.AdvanceIO(now)
+	p.advanceInterlude(now)
 	if p.Blocked() != "" {
 		return nil
 	}
@@ -669,6 +691,9 @@ func (p *Pool) Next(now time.Time) *Task {
 	// The server starts every other job's task outside a reservation.
 	x.Away = p.Reserved() != nil && j != p.solo
 	p.Live[x] = struct{}{}
+	if j.began.IsZero() {
+		j.began = now
+	}
 	delete(p.turn, j)
 	if j == p.firstHeld {
 		p.firstHeld = nil // its task now reserves its need
@@ -890,6 +915,7 @@ func (p *Pool) remove(j *Job) {
 				p.turn[other] = true
 			}
 		}
+		p.release(j)
 	}
 	p.claimSolo()
 	j.project.refs--
@@ -908,6 +934,7 @@ func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
 	delete(p.Live, x)
 	p.releaseIO(x)
 	j := x.Job
+	p.learn(x)
 	p.reconcile(x, max(cpu, time.Millisecond))
 	j.Running--
 	if x.wide {

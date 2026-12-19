@@ -14,15 +14,25 @@ import (
 // evidence is left out: it expires within 1,250 ms and a fresh reading
 // must establish it again.
 type Saved struct {
-	NextID     int            `json:"next_id"`
-	Jobs       []SavedJob     `json:"jobs"`
-	Tasks      []SavedTask    `json:"tasks"`
-	Projects   []SavedProject `json:"projects"`
-	Solo       int            `json:"solo,omitempty"`         // job ID of the barrier owner
-	Limits     map[string]int `json:"label_limits,omitempty"` // standing set --label limits
-	Idle       [2]float64     `json:"idle"`
-	IdleKnown  bool           `json:"idle_known,omitempty"`
-	LastSample time.Time      `json:"last_sample"`
+	NextID     int             `json:"next_id"`
+	Jobs       []SavedJob      `json:"jobs"`
+	Tasks      []SavedTask     `json:"tasks"`
+	Projects   []SavedProject  `json:"projects"`
+	Solo       int             `json:"solo,omitempty"`         // job ID of the barrier owner
+	Limits     map[string]int  `json:"label_limits,omitempty"` // standing set --label limits
+	Idle       [2]float64      `json:"idle"`
+	IdleKnown  bool            `json:"idle_known,omitempty"`
+	LastSample time.Time       `json:"last_sample"`
+	Standing   *Standing       `json:"standing,omitempty"` // absent from pools before v0.5.0
+	Interlude  *SavedInterlude `json:"interlude,omitempty"`
+}
+
+// SavedInterlude is an interlude between solos: pending until the next
+// dispatch after the release, then open until Ends.
+type SavedInterlude struct {
+	Pending bool      `json:"pending,omitempty"`
+	Began   time.Time `json:"began"`
+	Ends    time.Time `json:"ends"`
 }
 
 type SavedJob struct {
@@ -39,8 +49,11 @@ type SavedJob struct {
 	Warm      bool           `json:"warm,omitempty"`
 	Turn      bool           `json:"turn,omitempty"` // owed an ordinary start after a solo
 	Dropped   int            `json:"dropped,omitempty"`
-	Peak      uint64         `json:"memory_peak,omitempty"` // largest memory use of any task
+	Peak      uint64         `json:"memory_peak,omitempty"`  // largest memory peak of any task
+	Peaks     []uint64       `json:"memory_peaks,omitempty"` // recent tasks' peaks, oldest first
 	Trimmed   bool           `json:"trimmed,omitempty"`
+	Asked     int            `json:"asked_weight,omitempty"`
+	Began     time.Time      `json:"began"`           // its first start
 	Waits     []int          `json:"waits,omitempty"` // prerequisites still outstanding
 	// The server's own placement, never read from a client.
 	Reserved cpuset.Set `json:"reserved,omitempty"`
@@ -73,16 +86,20 @@ type SavedProject struct {
 	Name    string  `json:"name"`
 	Service float64 `json:"service"`
 	Weight  int     `json:"weight"`
+	Asked   int     `json:"asked_weight,omitempty"`
 }
 
 // Save copies the state in queue order. Live tasks follow the order of
 // the tasks argument so the caller can pair them with its own records.
 func (p *Pool) Save(tasks []*Task) Saved {
-	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, Limits: p.StandingLimits()}
+	changed := p.changed
+	standing := p.Standing()
+	p.changed = changed
+	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, Limits: p.StandingLimits(), Standing: &standing}
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
-			Dropped: j.Dropped, Peak: j.memoryPeak, Trimmed: j.trimmed, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
+			Dropped: j.Dropped, Peak: j.peaks.top, Peaks: j.peaks.list(), Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -94,10 +111,13 @@ func (p *Pool) Save(tasks []*Task) Saved {
 			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away})
 	}
 	for name, pr := range p.projects {
-		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight})
+		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight, Asked: pr.asked})
 	}
 	if p.solo != nil {
 		s.Solo = p.solo.ID
+	}
+	if g := p.gap; g.open() {
+		s.Interlude = &SavedInterlude{g.pending, g.began, g.ends}
 	}
 	return s
 }
@@ -112,9 +132,14 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		return nil, nil, errors.New("restore needs an empty pool")
 	}
 	p.nextID = max(p.nextID, s.NextID)
+	if s.Standing != nil {
+		if err := p.SetStanding(*s.Standing); err != nil {
+			return nil, nil, err
+		}
+	}
 	p.idle, p.idleKnown, p.lastSample = s.Idle, s.IdleKnown, s.LastSample
 	for _, v := range s.Projects {
-		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight)}
+		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight), asked: asked(v.Asked, v.Weight)}
 	}
 	for label, n := range s.Limits {
 		if n <= 0 {
@@ -129,12 +154,16 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		pr := p.projects[v.Project]
 		if pr == nil {
-			pr = &project{weight: max(1, v.Weight)}
+			pr = &project{weight: max(1, v.Weight), asked: asked(v.Asked, v.Weight)}
 			p.projects[v.Project] = pr
 		}
 		pr.refs++
-		j := &Job{Spec: v.Spec, ID: v.ID, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
-			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, memoryPeak: v.Peak, trimmed: v.Trimmed}
+		j := &Job{Spec: v.Spec, ID: v.ID, Asked: asked(v.Asked, v.Weight), began: v.Began, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
+			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, trimmed: v.Trimmed, label: p.profile(v.Label)}
+		for _, peak := range v.Peaks[max(0, len(v.Peaks)-peakWindow):] {
+			j.peaks.add(peak)
+		}
+		j.peaks.top = max(j.peaks.top, v.Peak)
 		j.Reserve, j.Pinned = v.Reserved, v.Pinned
 		// Prerequisites come earlier in the queue. One that has finished
 		// is no longer saved and needs no wait.
@@ -157,6 +186,9 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 			}
 			p.turn[j] = true
 		}
+	}
+	if g := s.Interlude; g != nil {
+		p.gap = interlude{g.Pending, g.Began, g.Ends}
 	}
 	if s.Solo != 0 {
 		if p.solo = jobs[s.Solo]; p.solo == nil {
@@ -188,4 +220,12 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 	}
 	return jobs, tasks, nil
+}
+
+// asked is a saved request, or for a pool before v0.5.0 the weight in force.
+func asked(request, weight int) int {
+	if request > 0 {
+		return request
+	}
+	return max(1, weight)
 }

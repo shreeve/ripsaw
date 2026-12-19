@@ -32,6 +32,7 @@ func TestHandoffAgainstLean(t *testing.T) {
 		}
 		now := time.Unix(1, 0)
 		p := pool.New(22, 22, time.Second)
+		p.SetSoloGap(0) // the model covers the turns, not the interlude
 		solo := pool.Spec{Project: "timer", Solo: true, Count: 1}
 		ordinary := pool.Spec{Project: "tests", Count: 2}
 		p.Add(solo)

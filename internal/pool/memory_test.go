@@ -73,21 +73,6 @@ func TestMemoryNeedEmptyPoolStarts(t *testing.T) {
 	}
 }
 
-// A task that outgrows the declared need raises the job's need.
-func TestMemoryNeedFollowsPeak(t *testing.T) {
-	p := New(16, 0, tick)
-	j := p.Add(Spec{Project: "a", Count: 3, MemoryNeed: 2 * gib})
-	x := launch(t, p, start)
-	p.SetMemory(20*gib, true, map[*Task]uint64{x: 6 * gib})
-	if j.Need() != 6*gib || p.ReservedMemory() != 0 {
-		t.Fatal(j.Need(), p.ReservedMemory())
-	}
-	p.Finish(x, 0, 0)
-	if j.Need() != 6*gib {
-		t.Fatal("the peak was forgotten when the task exited")
-	}
-}
-
 // While the first job held for memory does not fit, later jobs with a need
 // wait behind it, so smaller tasks cannot take every freed gigabyte. Jobs
 // without a need still start.
@@ -108,8 +93,7 @@ func TestMemoryNeedFirstHeldIsNotStarved(t *testing.T) {
 }
 
 // set --job --memory-need takes effect on the next dispatch: the first job
-// held for memory is chosen again, without waiting for a reading. The
-// largest use seen still raises a lowered need.
+// held for memory is chosen again, without waiting for a reading.
 func TestSetMemoryNeed(t *testing.T) {
 	p := New(16, 0, tick)
 	small := p.Add(Spec{Project: "b", Count: 4, MemoryNeed: 2 * gib})
@@ -119,18 +103,18 @@ func TestSetMemoryNeed(t *testing.T) {
 	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryTurn {
 		t.Fatal(p.JobBlocked(big), p.JobBlocked(small))
 	}
-	p.SetMemoryNeed(big, 0) // no --memory-max either, so no need at all
+	p.SetMemoryNeed(big, 0, false) // no --memory-max either, so no need at all
 	if big.Need() != 0 || p.JobBlocked(big) != "" || p.JobBlocked(small) != "" {
 		t.Fatal(big.Need(), p.JobBlocked(big), p.JobBlocked(small))
 	}
-	p.SetMemoryNeed(small, 9*gib) // its running task now sets aside 9G
+	p.SetMemoryNeed(small, 9*gib, false) // its running task now sets aside 9G
 	if p.ReservedMemory() != 9*gib || p.JobBlocked(small) != MemoryNeed {
 		t.Fatal(p.ReservedMemory(), p.JobBlocked(small))
 	}
 	p.SetMemory(12*gib, true, map[*Task]uint64{x: 3 * gib})
-	p.SetMemoryNeed(small, gib)
-	if small.Need() != 3*gib || p.JobBlocked(small) != "" {
-		t.Fatal("the peak should hold the need:", small.Need(), p.JobBlocked(small))
+	p.SetMemoryNeed(small, gib, false)
+	if small.Need() != gib || p.JobBlocked(small) != "" {
+		t.Fatal(small.Need(), p.JobBlocked(small))
 	}
 }
 
@@ -166,18 +150,6 @@ func TestMemoryNeedFirstHeldLetsPlainWorkRun(t *testing.T) {
 	p.SetMemory(6*gib, true, map[*Task]uint64{x: 4 * gib}) // 8G + 1G fits in 6G + 4G
 	if p.JobBlocked(big) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.JobBlocked(plain) != "" {
 		t.Fatal(p.JobBlocked(big), p.JobBlocked(small), p.JobBlocked(plain))
-	}
-}
-
-// A handover keeps each job's largest measured use.
-func TestMemoryNeedPeakSurvivesHandover(t *testing.T) {
-	p := New(16, 0, tick)
-	j := p.Add(Spec{Project: "a", Count: 2, MemoryNeed: 2 * gib})
-	x := launch(t, p, start)
-	p.SetMemory(20*gib, true, map[*Task]uint64{x: 5 * gib})
-	jobs, _, err := New(16, 0, tick).Restore(p.Save([]*Task{x}))
-	if err != nil || jobs[j.ID].Need() != 5*gib {
-		t.Fatal(err, jobs[j.ID].Need())
 	}
 }
 
@@ -225,15 +197,15 @@ func TestMemorySimultaneousSubmissions(t *testing.T) {
 	}
 }
 
-// A reading past the hard limit, from a task being stopped for it, does
-// not raise the need beyond the limit.
+// A reading past the hard limit, from a task being stopped for it, counts
+// at the limit in the task's peak.
 func TestMemoryPeakStopsAtCap(t *testing.T) {
 	p := New(16, 0, tick)
 	j := p.Add(Spec{Project: "a", Count: 2, MemoryCap: 4 * gib})
 	x := launch(t, p, start)
 	p.SetMemory(20*gib, true, map[*Task]uint64{x: 9 * gib})
-	if j.Need() != 4*gib || x.Memory != 9*gib {
-		t.Fatal(j.Need(), x.Memory)
+	if j.Need() != 4*gib || x.Memory != 9*gib || x.Peak != 4*gib {
+		t.Fatal(j.Need(), x.Memory, x.Peak)
 	}
 }
 

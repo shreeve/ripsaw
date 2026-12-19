@@ -43,6 +43,7 @@ func TestSoloHandoffGivesWaitingJobsATurn(t *testing.T) {
 
 func TestSoloHandoffIsFiniteAndAccountsForLateArrivals(t *testing.T) {
 	p := New(2, 0, tick)
+	p.SetSoloGap(0) // late arrivals would run in an interlude
 	p.Add(Spec{Project: "timer", Count: 1, Solo: true})
 	first := launch(t, p, start)
 	jobs := map[*Job]bool{}
@@ -106,6 +107,7 @@ func TestSoloHandoffHonorsHoldsAndCancellation(t *testing.T) {
 // 12-19 design review: an idle host started nothing until a cancel.
 func TestTurnHolderStuckOnEmptyPoolYields(t *testing.T) {
 	p := New(10, 0, tick)
+	p.SetSoloGap(0) // an interlude would hold the solo for its 30 s
 	p.Add(Spec{Project: "timing", Count: 1, Solo: true})
 	owner := launch(t, p, start)
 	next := p.Add(Spec{Project: "timing2", Count: 1, Solo: true})

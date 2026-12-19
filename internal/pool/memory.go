@@ -4,10 +4,10 @@ package pool
 // (run --memory-need) starts a task only while the host has that much free,
 // after setting aside what running tasks may still grow into. Without a
 // declared need, a hard limit (run --memory-max) is the need: the task may
-// grow that far, so the pool sets that much aside. The pool
+// grow that far, so the pool sets that much aside. Once a label has enough
+// measured tasks, their learned need replaces either (learned.go). The pool
 // measures each task, so a reservation shrinks as the task grows into its
-// need and ends when it exits. A task that grows past the declared need
-// raises the job's need to the largest use seen.
+// need and ends when it exits.
 //
 // Jobs with a need start in the usual fair order. While the first of them
 // with no task running does not fit, other jobs with a need wait behind
@@ -42,22 +42,18 @@ func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 	p.free, p.freeKnown = free, ok
 	for t, bytes := range use {
 		t.Memory = bytes
-		// A reading past the hard limit is a task being stopped for it.
-		if limit := t.Job.MemoryCap; limit > 0 {
-			bytes = min(bytes, limit)
-		}
-		t.Job.memoryPeak = max(t.Job.memoryPeak, bytes)
+		t.Saw(bytes)
 	}
 	p.chooseFirstHeld()
 }
 
-// SetMemoryNeed changes a job's declared need (set --job --memory-need).
-// Zero removes it, so the hard limit is the need again. Running tasks of
-// the job reserve by the new need at once, and the largest use seen still
-// raises it. The first job held for memory is chosen again, so the next
-// dispatch judges every job by the new need.
-func (p *Pool) SetMemoryNeed(j *Job, need uint64) {
-	j.MemoryNeed = need
+// SetMemoryNeed changes a job's declared need (set --job --memory-need),
+// pinned or not. Zero removes it, so the learned need or the hard limit
+// applies. Running tasks of the job reserve by the new need at once. The
+// first job held for memory is chosen again, so the next dispatch judges
+// every job by the new need.
+func (p *Pool) SetMemoryNeed(j *Job, need uint64, pinned bool) {
+	j.MemoryNeed, j.MemoryPinned = need, pinned && need > 0
 	p.chooseFirstHeld()
 }
 
@@ -120,20 +116,6 @@ func (p *Pool) needUse() uint64 {
 
 // FreeMemory is the latest reading of memory new work can use, if any.
 func (p *Pool) FreeMemory() (uint64, bool) { return p.free, p.freeKnown }
-
-// Need is the most memory one task of this job is expected to use: the
-// declared need, else the hard limit, raised by the largest use seen.
-// Zero means neither was given.
-func (j *Job) Need() uint64 {
-	need := j.MemoryNeed
-	if need == 0 {
-		need = j.MemoryCap
-	}
-	if need == 0 {
-		return 0
-	}
-	return max(need, j.memoryPeak)
-}
 
 // ReservedMemory is what running tasks may still grow into.
 func (p *Pool) ReservedMemory() uint64 {
