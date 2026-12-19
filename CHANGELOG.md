@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.11 — 2026-12-19
+
+- A pool no longer freezes when a solo ends, another solo is queued, and a job owed a turn is held for disk space. Turns are owed so waiting jobs each get a start before the next solo, but a turn held for disk space on an empty pool never cleared, so the queued solo and every other job waited on an idle host until someone cancelled. Such a turn now lapses once no task is running. Found by the 12-19 design review.
+
 ## v0.4.10 — 2026-12-19
 
 - On a ZFS host, free memory counts the part of the ZFS cache (the ARC) above its floor. ZFS keeps the ARC outside Linux's MemAvailable but shrinks it when memory runs short, so jobs with a `--memory-need` were held for memory that was there: on pup the ARC has held 7 to 15 GiB. The memory guard's supply reading counts it the same way.

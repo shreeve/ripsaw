@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -97,5 +98,38 @@ func TestSoloHandoffHonorsHoldsAndCancellation(t *testing.T) {
 	p.Finish(x, 0, 8*tick)
 	if x := launch(t, p, start.Add(tick)); x.Job != later {
 		t.Fatal("stale hold after cancellation")
+	}
+}
+
+// A turn whose job cannot start on an empty pool must not hold the pool:
+// here a disk-space hold that only outside programs can clear. Found by the
+// 12-19 design review: an idle host started nothing until a cancel.
+func TestTurnHolderStuckOnEmptyPoolYields(t *testing.T) {
+	p := New(10, 0, tick)
+	p.Add(Spec{Project: "timing", Count: 1, Solo: true})
+	owner := launch(t, p, start)
+	next := p.Add(Spec{Project: "timing2", Count: 1, Solo: true})
+	disk := p.Add(Spec{Project: "emdb", Count: 1, DiskNeed: 3 << 30, DiskDevice: 1})
+	busy := p.Add(Spec{Project: "rig", Count: 2})
+	p.SetSpaceReserve(15 << 30)
+	p.SetSpace(map[uint64]uint64{1: 16 << 30})
+	p.Finish(owner, 0, tick)
+	// rig's turn starts one task; emdb's turn waits for disk. While rig's
+	// task runs, the turn phase is making progress and holds.
+	x := launch(t, p, start)
+	if x.Job != busy {
+		t.Fatalf("expected rig's turn first, got job %d", x.Job.ID)
+	}
+	if got := p.Next(start); got != nil {
+		t.Fatalf("started job %d while a turn task runs", got.Job.ID)
+	}
+	p.Finish(x, 0, tick)
+	// Now the pool is empty and emdb still cannot start: its turn lapses and
+	// the queued solo runs.
+	if got := launch(t, p, start).Job; got != next {
+		t.Fatalf("expected the queued solo, got job %d", got.ID)
+	}
+	if why := p.JobBlocked(disk); why != DiskSpace && why != "solo job "+strconv.Itoa(next.ID) {
+		t.Fatalf("emdb held by %q", why)
 	}
 }

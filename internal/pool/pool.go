@@ -612,6 +612,21 @@ func (p *Pool) pick() *Job {
 	return best
 }
 
+// lapseTurns ends the turns of jobs held for disk space while no task runs.
+// Nothing in the pool can free that space, and the queued solo and every
+// other job wait for the turns, so an idle host would start nothing.
+// Holds that clear on their own, or once running tasks exit, keep their turn.
+func (p *Pool) lapseTurns() {
+	if len(p.turn) == 0 || len(p.Live) != 0 {
+		return
+	}
+	for j := range p.turn {
+		if why := p.JobBlocked(j); why == DiskSpace || why == DiskTurn {
+			delete(p.turn, j)
+		}
+	}
+}
+
 // NextUp is the job that gets the next start once CPU frees: the project
 // with least recent service per weight, then its least-served job.
 func (p *Pool) NextUp() *Job { return p.pick() }
@@ -637,6 +652,7 @@ func (p *Pool) Next(now time.Time) *Task {
 	if p.Blocked() != "" {
 		return nil
 	}
+	p.lapseTurns()
 	j := p.pick()
 	if j == nil {
 		return nil
