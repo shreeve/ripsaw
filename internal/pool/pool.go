@@ -514,6 +514,9 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 			return "waiting for ordinary jobs"
 		case len(p.turn) != 0 && p.turn[j]:
 			// Apply the usual gates below to each job in this finite set.
+		case j != owner && j.Solo:
+			// Another solo, even one with CPUs to spare, waits its turn.
+			return "solo job " + strconv.Itoa(owner.ID)
 		case reserved && j != owner && !j.Pinned.Overlaps(owner.Reserve):
 			side = true
 		case j != owner:

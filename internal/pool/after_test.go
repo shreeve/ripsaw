@@ -109,6 +109,12 @@ func TestPartitionedSolo(t *testing.T) {
 	s := p.Add(Spec{Project: "s", Count: 2, Solo: true, Reserve: set(t, "0-1")})
 	pinned := p.Add(Spec{Project: "p", Count: 1, Pinned: set(t, "1")})
 	elsewhere := p.Add(Spec{Project: "e", Count: 1, Pinned: set(t, "5")})
+	// Another solo waits its turn: it must not run beside this one on
+	// the remaining CPUs, as a host-wide solo would then share the host.
+	next := p.Add(Spec{Project: "n", Count: 1, Solo: true})
+	if got := p.JobBlocked(next); got != "solo job 2" {
+		t.Fatal("a second solo ran on the others' side:", got)
+	}
 	if !p.Reserved().Equal(set(t, "0-1")) || p.ReservedBudget() != 2 {
 		t.Fatal("no reservation")
 	}
@@ -149,8 +155,8 @@ func TestPartitionedSolo(t *testing.T) {
 			p.Finish(task, 0, time.Millisecond)
 		}
 	}
-	if p.Solo() != nil || p.Reserved() != nil {
-		t.Fatal("the reservation outlived its solo")
+	if p.Solo() != next || p.Reserved() != nil {
+		t.Fatal("the reservation outlived its solo, or the next solo did not take over")
 	}
 	if got := p.JobBlocked(pinned); got != "" && got != "cpu" {
 		t.Fatal("pinned job still held:", got)
