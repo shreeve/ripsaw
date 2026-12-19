@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.4.5 — 2026-12-18
+
+- The menu bar shows the Ripsaw icon, its rounded square with the R cut out, instead of a waveform. macOS tints it for light and dark menu bars, and it dims while the connection is stale.
+
 ## v0.4.4 — 2026-12-18
 
 - `set --disk-reserve` is saved again for later pools. In v0.4.3 the pool tried to save it itself, but a pool started in the background runs without `HOME` and skipped the file, so the reserve lasted only until the pool exited. The client now saves it, and passes it to a pool it starts, as it does the disk policy.
