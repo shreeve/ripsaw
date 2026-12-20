@@ -47,6 +47,10 @@ func TestMakeflags(t *testing.T) {
 		"-j8": auth,
 		"ks -j4 --jobserver-auth=fifo:/old --no-print-directory": "ks " + auth + " --no-print-directory",
 		"--jobs=3 --jobserver-fds=3,4 -l4 -- CC=gcc A=b\\ c":     "-l4 " + auth + " -- CC=gcc A=b\\ c",
+		// make 3.81 writes an unlimited -j into its first word of letters.
+		"kj --no-print-directory": "k " + auth + " --no-print-directory",
+		"j -l4":                   "-l4 " + auth,
+		"jkj":                     "k " + auth,
 	} {
 		if got := makeflags(old, "/x/fifo"); got != want {
 			t.Errorf("%q: got %q, want %q", old, got, want)
@@ -189,6 +193,28 @@ func TestJobserverFollowsPool(t *testing.T) {
 	steady(t, js, 0)
 }
 
+// A try killed while its build held tokens never gives them back. Once no
+// task of the client is live, the jobserver takes back what is left and
+// counts none out, so the next try gets its share again.
+func TestJobserverReclaimsLeakedTokens(t *testing.T) {
+	readings := &fakeReadings{r: cpuReading{Available: 9, Running: 1}}
+	js, err := openJobserver(4, readings.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer js.Close()
+	js.start(5 * time.Millisecond)
+	build := openClient(t, js.path)
+	got := 0
+	waitFor(t, "three tokens", func() bool { got += build.take(); return got == 3 })
+	// The try is killed holding all three; the next has not started yet.
+	readings.set(cpuReading{Available: 9})
+	waitFor(t, "the leaked tokens written off", func() bool { return js.Issued() == 0 })
+	readings.set(cpuReading{Available: 9, Running: 1})
+	got = 0
+	waitFor(t, "three tokens for the next try", func() bool { got += build.take(); return got == 3 })
+}
+
 // A pool without the reading leaves the build at one job and says so once.
 func TestJobserverOldPool(t *testing.T) {
 	calls := 0
@@ -232,6 +258,57 @@ func TestJobserverCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(live); err != nil {
 		t.Fatal("live client's directory removed")
+	}
+
+	// With a TMPDIR make cannot carry, the FIFO goes in /tmp, and so does
+	// the sweep.
+	t.Setenv("TMPDIR", filepath.Join(tmp, "with space"))
+	dead = filepath.Join("/tmp", fmt.Sprintf("ripsaw-jobserver-%d-3", cmd.Process.Pid))
+	if err := os.Mkdir(dead, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dead) })
+	sweepJobservers()
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("dead client's directory left in /tmp")
+	}
+}
+
+// GNU make 4.2 and 4.3 abort on a FIFO jobserver. A fake make 4.3 stands in:
+// it fails as the real one does on fifo:, and otherwise takes a token from
+// the inherited descriptors and gives it back. The client passes the FIFO
+// as descriptors to such a make, whether it is the command or the make a
+// script runs from PATH.
+func TestJobserverPipeOnlyMake(t *testing.T) {
+	startPool(t, 4)
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "make")
+	os.WriteFile(fake, []byte(`#!/bin/sh
+if [ "$1" = --version ]; then echo "GNU Make 4.3"; exit 0; fi
+auth=$(printf '%s\n' $MAKEFLAGS | sed -n 's/^--jobserver-auth=//p')
+case $auth in
+fifo:*) echo "make: *** internal error: invalid --jobserver-auth string '$auth'.  Stop." >&2; exit 2;;
+esac
+r=${auth%,*} w=${auth#*,}
+eval "exec 5<&$r 6>&$w" || exit 3
+tok=$(dd bs=1 count=1 <&5 2>/dev/null)
+printf %s "$tok" >&6
+echo "$tok $(printf '%s\n' $CARGO_MAKEFLAGS | sed -n 's/^--jobserver-auth=//p')"
+`), 0755)
+	out := check(t, 0, "run", "--jobserver-max", "3", "--", fake)
+	if !regexp.MustCompile(`^\+ \d+,\d+\n$`).MatchString(out) {
+		t.Fatalf("%q", out)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out = check(t, 0, "run", "--jobserver", "--", "sh", "-c", "make"); !strings.HasPrefix(out, "+ ") {
+		t.Fatalf("%q", out)
+	}
+	if !pipeOnlyMake("cargo") || !pipeOnlyMake(fake) {
+		t.Fatal("make 4.3 on PATH")
+	}
+	os.WriteFile(fake, []byte("#!/bin/sh\necho 'GNU Make 4.4.1'\n"), 0755)
+	if pipeOnlyMake("cargo") || pipeOnlyMake(fake) {
+		t.Fatal("make 4.4 takes the FIFO")
 	}
 }
 

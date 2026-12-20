@@ -152,6 +152,11 @@ func cli(args []string) int {
 		return historyCLI(f, args[1:])
 	case "hosts":
 		return hostsCLI(f, args[1:])
+	case "_jobserver-fds":
+		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
+			return fail(2, "use ripsaw run --jobserver")
+		}
+		return fail(126, execJobserverFDs(args[1], args[2], args[3:]))
 	case "_exec-on", "_exec-away":
 		if len(args) < 4 || os.Getenv("RIPSAW_ACTIVE") != "1" {
 			return fail(2, "use ripsaw run --on")
@@ -224,8 +229,9 @@ func cli(args []string) int {
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		f.IntVar(&r.IndexBase, "index-base", 0, "number this batch's tasks from B+1 in RIPSAW_INDEX, as one slice of a larger batch")
 		f.IntVar(&r.CountTotal, "count-total", 0, "RIPSAW_COUNT for a slice: the size of the whole batch (default --index-base plus -n)")
+		f.BoolVar(&r.chunk, "chunk", false, "internal: mark the pool's admission on stderr for a fan-out")
 		jobserver := addJobserverFlags(f)
-		hideAliases(f, "", "job", "l", "label", "max-label")
+		hideAliases(f, "", "job", "l", "label", "max-label", "chunk")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
@@ -413,11 +419,17 @@ func validate(r request) error {
 	if j.Count < 1 || j.Max < 0 || j.MaxLabel < 0 || r.MemoryMax < 0 || j.Retries < 0 || j.Retries > 1000 || j.Weight < 1 || j.Weight > 10000 || r.Timeout < 0 {
 		return errors.New("invalid count, limit, retries, weight or timeout")
 	}
-	project, name, ok := strings.Cut(j.Label, ":")
-	if !ok || project == "" || name == "" || project != j.Project || len(j.Label) > 256 || strings.IndexFunc(j.Label, unicode.IsControl) >= 0 {
+	if project, _, _ := strings.Cut(j.Label, ":"); !validJob(j.Label) || project != j.Project {
 		return errors.New("expected a project:name job name")
 	}
 	return nil
+}
+
+// validJob reports whether label is a job name: project:name, one line of
+// at most 256 bytes.
+func validJob(label string) bool {
+	project, name, ok := strings.Cut(label, ":")
+	return ok && project != "" && name != "" && len(label) <= 256 && strings.IndexFunc(label, unicode.IsControl) < 0
 }
 
 func projectName(dir string) string {
@@ -483,6 +495,9 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		}
 		if msg.Accepted != 0 && msg.More {
 			job.Store(int64(msg.Accepted))
+			if r.chunk {
+				os.Stderr.WriteString(admittedMarker)
+			}
 			continue
 		}
 		if msg.Notice != "" {
@@ -513,6 +528,11 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			// First: these send the request as set-weights, which an older
+			// pool refuses whatever else it carries.
+			if r.Changes.weights() && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --project, --max-weight, --solo-gap or a pinned need. Check ripsaw version")
+			}
 			if r.Changes.DiskReserve != nil && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support --disk-reserve. Check ripsaw version")
 			}
@@ -531,13 +551,10 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if r.limited() && msg.Code == 2 && msg.Error == "unexpected file descriptors" {
 				return fail(2, "the running pool does not support these limits. Check ripsaw version")
 			}
-			if r.Changes.weights() && msg.Code == 2 && msg.Error == "unknown operation" {
-				return fail(2, "the running pool does not support --project, --max-weight, --solo-gap or a pinned need. Check ripsaw version")
-			}
 			if (r.Op == "cancel-waiting" || r.Changes.JobMax != nil || r.Changes.JobNeed != nil || r.Changes.LabelMax != nil) && msg.Code == 2 && msg.Error == "unknown operation" {
 				return fail(2, "the running pool does not support this request. Check ripsaw version")
 			}
-			if (r.IndexBase != 0 || r.CountTotal != 0) && msg.Code == 2 && msg.Error == "unknown operation" {
+			if (r.IndexBase != 0 || r.CountTotal != 0) && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
 				return fail(2, "the running pool does not support --index-base or --count-total. Check ripsaw version")
 			}
 			if len(r.Spec.After) > 0 && msg.Code == 2 && msg.Error == "unknown operation" {
@@ -565,6 +582,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			return 0
 		}
 		if v := msg.Status; v != nil {
+			v.fillOlder()
 			if v.PendingRelease != "" {
 				v.Draining = activeDrain(c.RemoteAddr().String())
 			}

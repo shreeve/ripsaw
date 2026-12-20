@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -159,10 +160,11 @@ type snapshot struct {
 	// --max-label: the limit actually in force.
 	LabelLowered map[string]int `json:"label_limits_lowered,omitempty"`
 	// Standing set --project weights, the limit on a submitted weight, and
-	// the percent of time ordinary work gets between solos.
+	// the percent of time ordinary work gets between solos. A pool before
+	// v0.5 sends neither, and the client leaves them out too.
 	ProjectWeights map[string]int `json:"project_weights,omitempty"`
-	MaxWeight      int            `json:"max_weight"`
-	SoloGap        int            `json:"solo_gap_pct"`
+	MaxWeight      int            `json:"max_weight,omitempty"`
+	SoloGap        *int           `json:"solo_gap_pct,omitempty"`
 
 	Jobs  []jobView  `json:"jobs"`
 	Tasks []taskView `json:"tasks"`
@@ -240,7 +242,7 @@ func (s *server) jobView(j *pool.Job, now time.Time) jobView {
 func (s *server) status() *snapshot {
 	p := s.pool
 	now := time.Now()
-	starts := s.starts
+	starts, gap := s.starts, p.SoloGap()
 	v := &snapshot{
 		NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(), PoolRelease: releaseTag, PoolStartedMS: s.began.UnixMilli(),
@@ -250,7 +252,7 @@ func (s *server) status() *snapshot {
 		BudgetAuto: s.cfg.autoCPUs, Capacity: s.capacity,
 		Interval: p.Period.Milliseconds(), Pressure: p.Guarded(), Memory: s.memory,
 		Jobs: []jobView{}, Tasks: []taskView{}, LabelLimits: p.StandingLimits(),
-		ProjectWeights: p.ProjectWeights(), MaxWeight: p.MaxWeight(), SoloGap: p.SoloGap(),
+		ProjectWeights: p.ProjectWeights(), MaxWeight: p.MaxWeight(), SoloGap: &gap,
 	}
 	for label, n := range v.LabelLimits {
 		if in := p.LabelLimit(label); in < n {
@@ -524,6 +526,14 @@ func heldText(held string) string {
 	return held
 }
 
+// fillOlder fills what a pool before v0.5 does not send: each task's run,
+// the same ID as its job.
+func (v *snapshot) fillOlder() {
+	for i := range v.Tasks {
+		v.Tasks[i].Run = cmp.Or(v.Tasks[i].Run, v.Tasks[i].Job)
+	}
+}
+
 // needsText names each job's memory need in force and where it comes from.
 func needsText(jobs []jobView) string {
 	var out []string
@@ -532,7 +542,10 @@ func needsText(jobs []jobView) string {
 			continue
 		}
 		text := fmt.Sprintf("%s %s (%s)", j.Label, bytesText(j.MemoryNeed), j.MemoryNeedSource)
-		if j.MemoryNeedSource == "learned" {
+		switch j.MemoryNeedSource {
+		case "": // a pool before v0.5
+			text = fmt.Sprintf("%s %s", j.Label, bytesText(j.MemoryNeed))
+		case "learned":
 			text = fmt.Sprintf("%s %s (learned p90 %s from %s)", j.Label, bytesText(j.MemoryNeed), bytesText(j.MemoryP90), count(j.MemorySamples, "task"))
 		}
 		if !slices.Contains(out, text) {

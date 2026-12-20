@@ -41,6 +41,8 @@ type request struct {
 	Progress   bool
 	Notices    bool // understands intermediate notices without progress updates
 	Receipt    bool `json:",omitempty"` // wants its job ID before the result
+
+	chunk bool // a fan-out's chunk: mark the admission on stderr
 }
 
 func (r request) limited() bool { return r.MemoryMax != 0 || r.Spec.MaxLabel != 0 }

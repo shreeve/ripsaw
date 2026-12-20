@@ -53,6 +53,9 @@ func TestSetJobShape(t *testing.T) {
 			t.Fatalf("%q: limit %d, changes %+v", c.args, got, r.Changes)
 		}
 	}
+	if r, code := parse("--run", "5", "--job", "5", "--max", "1"); code >= 0 || r.ID != 5 {
+		t.Fatal("the same run twice", code, r.ID)
+	}
 	if r, _ := parse("--job", "42", "--memory-need", "1G!"); r.Changes.JobNeed == nil || *r.Changes.JobNeed != 1<<30 || !r.Changes.JobPinned {
 		t.Fatal("pinned need by run ID", r.Changes)
 	}
@@ -65,6 +68,17 @@ func TestSetJobShape(t *testing.T) {
 		{"--job", "rig:views", "--run", "3", "--max", "1"},
 		{"--job", "12", "--max-job", "1"},
 		{"--job", "rig:views"},
+		// Two targets: before, the last one won silently.
+		{"--job", "9", "--run", "11", "--max", "1"},
+		{"--job", "z:z", "--label", "z:y", "--max-job", "1"},
+		// v0.4.11 read --job 010 as octal, run 8.
+		{"--job", "010", "--max", "2"},
+		{"--run", "07", "--max", "1"},
+		// Names no job can have.
+		{"--job", "rig", "--max-job", "1"},
+		{"--job", ":x", "--max-job", "1"},
+		{"--job", "rig:", "--max-job", "1"},
+		{"--label", "123", "--max-label", "1"},
 	} {
 		if _, code := parse(bad...); code != 2 {
 			t.Fatalf("%q: want exit 2, got %d", bad, code)
@@ -79,10 +93,11 @@ func TestRenamedFlags(t *testing.T) {
 		return len(v.Tasks) == 1 && v.Jobs[0].Label == "app:x" && v.Jobs[0].MaxLabel == 4
 	})
 
-	check(t, 0, "set", "--run", "1", "--max", "3")
-	until(t, func(v snapshot) bool { return v.Jobs[0].Max == 3 })
-	check(t, 0, "set", "--job", "1", "--max", "2") // v0.4: a numeric --job is a run
-	until(t, func(v snapshot) bool { return v.Jobs[0].Max == 2 })
+	// Lowering a limit leaves running tasks alone, so let both start first.
+	check(t, 0, "set", "--run", "1", "--max", "2")
+	until(t, func(v snapshot) bool { return v.Jobs[0].Max == 2 && len(v.Tasks) == 2 })
+	check(t, 0, "set", "--job", "1", "--max", "1") // v0.4: a numeric --job is a run
+	until(t, func(v snapshot) bool { return v.Jobs[0].Max == 1 })
 	out := check(t, 0, "set", "--job", "app:x", "--max-job", "1")
 	if !strings.Contains(out, "Job limits  app:x 1") || !strings.Contains(out, "RUN   JOB") {
 		t.Fatal(out)
@@ -280,5 +295,38 @@ func TestWatchMemberCaps(t *testing.T) {
 	}
 	if len(v.Groups[0].Progress.Jobs) != watchMemberLimit {
 		t.Fatal("shared event changed")
+	}
+}
+
+// A v0.4.11 pool sends no tasks[].run, max_weight, solo_gap_pct or memory
+// need source. The new client fills run from job and leaves the rest out,
+// rather than print zeros that claim run 0 or interludes off.
+func TestStatusFromOlderPool(t *testing.T) {
+	var v snapshot
+	old := `{"budget":4,"jobs":[{"id":3,"label":"h:a","memory_need_bytes":52428800}],"tasks":[{"job":3,"index":1},{"job":5,"index":2}]}`
+	if err := json.Unmarshal([]byte(old), &v); err != nil {
+		t.Fatal(err)
+	}
+	v.fillOlder()
+	data, _ := json.Marshal(v)
+	var back map[string]any
+	json.Unmarshal(data, &back)
+	if _, ok := back["max_weight"]; ok {
+		t.Error("max_weight:", string(data))
+	}
+	if _, ok := back["solo_gap_pct"]; ok {
+		t.Error("solo_gap_pct:", string(data))
+	}
+	if v.Tasks[0].Run != 3 || v.Tasks[1].Run != 5 {
+		t.Error("tasks[].run", v.Tasks)
+	}
+	if got := needsText(v.Jobs); got != "h:a 50 MiB" {
+		t.Errorf("%q", got)
+	}
+	// A v0.5 pool's gap of 0 (interludes off) still shows.
+	gap := 0
+	v = snapshot{MaxWeight: 4, SoloGap: &gap}
+	if data, _ = json.Marshal(v); !strings.Contains(string(data), `"solo_gap_pct":0`) {
+		t.Error(string(data))
 	}
 }

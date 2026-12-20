@@ -79,7 +79,11 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 		if msg != "" {
 			note(msg)
 		}
-		chosen = participants(ranked, r.Spec.Count)
+		var old []string
+		chosen, old = participants(ranked, r.Spec.Count)
+		if len(old) > 0 {
+			note(fmt.Sprintf("left out of the fan-out, since a share needs v0.5.0 or later: %s", strings.Join(old, ", ")))
+		}
 	} else {
 		i := slices.IndexFunc(hosts, func(h host) bool { return strings.EqualFold(h.Name, p.host) || strings.EqualFold(h.SSH, p.host) })
 		if i < 0 {
@@ -87,8 +91,8 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 		}
 		chosen = []hostView{{Name: hosts[i].Name, Local: hosts[i].Local, host: hosts[i]}}
 	}
-	if len(chosen) > 1 && (r.Detach || r.Progress) {
-		return fail(2, "--detach and --progress apply to one host. Name the host, or drop them to fan out")
+	if len(chosen) > 1 && (r.Detach || r.Progress || r.Spec.Max > 0) {
+		return fail(2, "--detach, --progress and --max apply to one host. Name the host, or drop them to fan out")
 	}
 	args := append(append([]string{"run"}, forwarded(f, raw)...), "-l", r.Spec.Label)
 	if len(chosen) > 1 {
@@ -100,9 +104,7 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 	}
 	if h.Local {
 		if p.dir != "" {
-			if r.Dir, err = filepath.Abs(p.dir); err != nil {
-				return fail(2, err)
-			}
+			r.Dir = localDir(p.dir)
 		}
 		return -1
 	}
@@ -203,22 +205,59 @@ func (v hostView) unfit(tags []string) string {
 }
 
 // participants are the ranked hosts a batch of count tasks spreads over:
-// every host with CPUs to spare, or else the best one.
-func participants(ranked []hostView, count int) []hostView {
+// every host with CPUs to spare, or else the best one. A host whose pool
+// predates v0.5.0 cannot number a share of a batch (--index-base), so a
+// fan-out leaves it out and names it in old. A batch that would then have
+// one host left runs on the best host alone, as a single placement.
+func participants(ranked []hostView, count int) (chosen []hostView, old []string) {
 	n := 1
 	for count > 1 && n < len(ranked) && ranked[n].Score > 0 {
 		n++
 	}
-	return ranked[:n]
+	if n == 1 {
+		return ranked[:1], nil
+	}
+	for _, v := range ranked[:n] {
+		if v.predates(fanOutRelease) {
+			old = append(old, v.Name+" ("+v.Version+")")
+		} else {
+			chosen = append(chosen, v)
+		}
+	}
+	if len(chosen) < 2 {
+		return ranked[:1], nil
+	}
+	return chosen, old
+}
+
+// fanOutRelease is the first release that takes a share of a batch.
+const fanOutRelease = "v0.5.0"
+
+// predates reports whether the host's pool is a tagged release before
+// release. An unknown version (no pool, or an untagged build) does not; a
+// chunk it cannot run comes back unstarted and goes to another host.
+func (v hostView) predates(release string) bool {
+	older, err := newer(v.Version, release)
+	return err == nil && older
 }
 
 type chunk struct{ base, n int } // tasks base+1 to base+n
 type chunkResult struct {
-	host  int
-	chunk chunk
-	code  int
-	took  time.Duration
+	host    int
+	chunk   chunk
+	code    int
+	took    time.Duration
+	refused bool // nothing of it started; it went back to the queue
 }
+
+// How a chunk ended, for the hosts still to run chunks.
+type chunkEnd int
+
+const (
+	ran     chunkEnd = iota
+	lost             // the connection broke after admission: the host takes no more
+	refused          // the host failed before its pool admitted the chunk: it takes no more, and the chunk goes back
+)
 
 // chunkSize spreads total tasks so that each host can come back for about
 // four chunks: enough for faster hosts to take more.
@@ -226,41 +265,84 @@ func chunkSize(total, hosts int) int { return max(1, total/(hosts*4)) }
 
 // pullChunks hands out chunks of total tasks to hosts. Each host runs up to
 // inFlight chunks and asks for the next as one finishes, so faster hosts
-// take more. A host whose connection was lost takes no more, and nothing
-// new starts once ctx ends. Results come in index order.
-func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx context.Context, host int, c chunk) (code int, lost bool)) []chunkResult {
+// take more. A host whose connection was lost takes no more. A host that
+// refused a chunk takes no more either, and the chunk goes to the next host
+// that asks, so a host that fails fast cannot swallow the batch. Nothing new
+// starts once ctx ends. Results come in index order.
+func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx context.Context, host int, c chunk) (code int, how chunkEnd)) []chunkResult {
 	var mu sync.Mutex
+	wake := sync.NewCond(&mu)
+	stop := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		wake.Broadcast()
+		mu.Unlock()
+	})
+	defer stop()
 	var results []chunkResult
-	next, lost := 0, make([]bool, hosts)
+	var again []chunk // refused chunks, handed out first
+	next, busy, out := 0, 0, make([]bool, hosts)
+	// claim takes the next chunk for host h, waiting while a chunk in
+	// flight elsewhere may yet come back.
+	claim := func(h int) (chunk, bool) {
+		for {
+			switch {
+			case out[h] || ctx.Err() != nil:
+				return chunk{}, false
+			case len(again) > 0:
+				c := again[0]
+				again = again[1:]
+				return c, true
+			case next < total:
+				c := chunk{next, min(size, total-next)}
+				next += c.n
+				return c, true
+			case busy == 0:
+				return chunk{}, false
+			}
+			wake.Wait()
+		}
+	}
 	var wg sync.WaitGroup
 	for h := range hosts {
 		for range inFlight {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				mu.Lock()
+				defer mu.Unlock()
 				for {
-					mu.Lock()
-					if lost[h] || next >= total || ctx.Err() != nil {
-						mu.Unlock()
+					c, ok := claim(h)
+					if !ok {
 						return
 					}
-					c := chunk{next, min(size, total-next)}
-					next += c.n
+					busy++
 					mu.Unlock()
 					start := time.Now()
-					code, gone := run(ctx, h, c)
+					code, how := run(ctx, h, c)
 					mu.Lock()
-					results = append(results, chunkResult{h, c, code, time.Since(start)})
-					lost[h] = lost[h] || gone
-					mu.Unlock()
+					busy--
+					results = append(results, chunkResult{h, c, code, time.Since(start), how == refused})
+					if how != ran {
+						out[h] = true
+					}
+					if how == refused {
+						again = append(again, c)
+					}
+					wake.Broadcast()
 				}
 			}()
 		}
 	}
 	wg.Wait()
-	slices.SortFunc(results, func(a, b chunkResult) int { return a.chunk.base - b.chunk.base })
+	slices.SortStableFunc(results, func(a, b chunkResult) int { return a.chunk.base - b.chunk.base })
 	return results
 }
+
+// admittedMarker is the line a chunk's client writes to stderr once its
+// pool admits the chunk (the hidden run flag --chunk). A chunk that ends
+// without it never started a task: the host is down, has an older ripsaw,
+// lacks the directory or its env file, or its pool refused the run.
+const admittedMarker = "ripsaw: chunk admitted\n"
 
 // fanOut runs a batch as chunks over several hosts, each a ripsaw run with
 // --index-base and --count-total, so every task sees its place in the whole.
@@ -278,29 +360,26 @@ func (p *placement) fanOut(hosts []hostView, r *request, args []string) int {
 	}
 	dir := r.Dir
 	if p.dir != "" {
-		if dir, err = filepath.Abs(p.dir); err != nil {
-			return fail(2, err)
-		}
+		dir = localDir(p.dir)
 	}
 	var mu sync.Mutex // whole lines from every chunk
 	announced := make([]bool, len(hosts))
 	ctx, done := leaveOnSignal()
-	results := pullChunks(ctx, len(hosts), total, size, func(ctx context.Context, i int, c chunk) (int, bool) {
+	results := pullChunks(ctx, len(hosts), total, size, func(ctx context.Context, i int, c chunk) (int, chunkEnd) {
 		h := hosts[i].host
 		stdout := &lineWriter{mu: &mu, w: os.Stdout}
-		stderr := &lineWriter{mu: &mu, w: os.Stderr, prefix: h.Name + ": "}
+		stderr := &lineWriter{mu: &mu, w: os.Stderr, prefix: h.Name + ": ", marker: []byte(admittedMarker)}
 		defer stdout.flush()
 		defer stderr.flush()
-		a := append(slices.Clip(args), "-n", strconv.Itoa(c.n), "--index-base", strconv.Itoa(c.base), "--count-total", strconv.Itoa(total), "--")
+		a := append(slices.Clip(args), "--chunk", "-n", strconv.Itoa(c.n), "--index-base", strconv.Itoa(c.base), "--count-total", strconv.Itoa(total), "--")
 		a = append(a, r.Args...)
 		var code int
 		var err error
 		if h.Local {
-			cmd := exec.CommandContext(ctx, self, a...)
-			cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, stderr
-			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-			cmd.WaitDelay = 5 * time.Second
-			code, err = exitCode(cmd.Run())
+			// The same watch as a remote chunk's: if this client dies, even
+			// by SIGKILL, the chunk's stdin closes and its client leaves.
+			script := fmt.Sprintf("cd %s || exit 125\n%s", shellQuote(dir), followStdin(shellQuote(self), a))
+			code, err = runOn(ctx, localShell, h, script, stdout, stderr)
 		} else {
 			mu.Lock()
 			first := !announced[i]
@@ -311,17 +390,48 @@ func (p *placement) fanOut(hosts []hostView, r *request, args []string) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 		}
-		return code, !h.Local && code == 255
+		stderr.flush()
+		switch {
+		case !stderr.seen:
+			return code, refused
+		case !h.Local && code == 255:
+			return code, lost
+		}
+		return code, ran
 	})
 	done()
 	return summarize(os.Stderr, hosts, results, total)
 }
 
+// localShell runs a placed chunk's script on this host.
+func localShell(ctx context.Context, _ host, script string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", script)
+}
+
+// localDir is --dir on this host, resolved as on a remote one: ~ and a
+// relative path start from the home directory.
+func localDir(dir string) string {
+	if dir == "~" {
+		return home()
+	}
+	dir = strings.TrimPrefix(dir, "~/")
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(home(), dir)
+	}
+	return filepath.Clean(dir)
+}
+
 // summarize prints a line per host and returns the batch's exit code: 0 if
-// every chunk ran and succeeded, else the first failed chunk's code.
+// every chunk ran and succeeded, else the first failed chunk's code. Chunks
+// a host refused count as never started; when nothing ran at all, the first
+// refusal's code is the batch's.
 func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) int {
-	code, ran := 0, 0
+	code, ran, refusal := 0, 0, 0
 	for _, r := range results {
+		if r.refused {
+			refusal = cmp.Or(refusal, r.code, 1)
+			continue
+		}
 		ran += r.chunk.n
 		if code == 0 {
 			code = r.code
@@ -330,9 +440,13 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 	for i, h := range hosts {
 		var chunks, tasks, failed int
 		var took time.Duration
-		var codes []string
+		var codes, refusals []string
 		for _, r := range results {
-			if r.host == i {
+			switch {
+			case r.host != i:
+			case r.refused:
+				refusals = append(refusals, strconv.Itoa(r.code))
+			default:
 				chunks, tasks, took = chunks+1, tasks+r.chunk.n, max(took, r.took)
 				if r.code != 0 {
 					failed++
@@ -344,11 +458,17 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 		if failed > 0 {
 			outcome = fmt.Sprintf("%d failed (exit %s)", failed, strings.Join(codes, ", "))
 		}
-		fmt.Fprintf(w, "ripsaw: %s: %d chunks, %d tasks, %s, longest %s\n", h.Name, chunks, tasks, outcome, took.Round(time.Millisecond))
+		if chunks > 0 || len(refusals) == 0 {
+			fmt.Fprintf(w, "ripsaw: %s: %d chunks, %d tasks, %s, longest %s\n", h.Name, chunks, tasks, outcome, took.Round(time.Millisecond))
+		}
+		if len(refusals) > 0 {
+			fmt.Fprintf(w, "ripsaw: %s: left out after %d chunks ended before its pool admitted them (exit %s); other hosts took them\n",
+				h.Name, len(refusals), strings.Join(refusals, ", "))
+		}
 	}
 	if ran < total {
 		fmt.Fprintf(w, "ripsaw: %d of %d tasks never started\n", total-ran, total)
-		code = cmp.Or(code, 1)
+		code = cmp.Or(code, refusal, 1)
 	}
 	return code
 }
@@ -356,12 +476,14 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 // runScript is the remote side of a placed run. It sources the host's env
 // file, enters a directory (--dir, else the caller's path if the host has
 // it, else the same path under the host's home, else the host's root) and
-// runs ripsaw. Its stdin is the connection: when that closes, the client
-// gets SIGTERM, so its pool cancels the job as for any client that leaves.
+// runs ripsaw. A relative --dir starts from the host's home.
 func runScript(h host, cwd, home, dir string, args []string, announce bool) string {
 	var b strings.Builder
 	b.WriteString(sourceEnv(h, ""))
 	if dir != "" {
+		if dir != "~" && !strings.HasPrefix(dir, "~/") && !filepath.IsAbs(dir) {
+			dir = "~/" + dir
+		}
 		fmt.Fprintf(&b, "cd %s || exit 125\n", shellPath(dir))
 	} else {
 		try := []string{"cd " + shellQuote(cwd) + " 2>/dev/null"}
@@ -377,11 +499,20 @@ func runScript(h host, cwd, home, dir string, args []string, announce bool) stri
 	if announce {
 		fmt.Fprintf(&b, "printf 'ripsaw: on %%s in %%s\\n' %s \"$PWD\" >&2\n", shellQuote(h.Name))
 	}
+	b.WriteString(followStdin(shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)), args))
+	return b.String()
+}
+
+// followStdin runs a ripsaw client that follows the script's stdin, the
+// connection: when that closes, the client gets SIGTERM, so its pool
+// cancels the job as for any client that leaves. The client itself reads
+// /dev/null. exe is already quoted for the shell.
+func followStdin(exe string, args []string) string {
 	quoted := make([]string, len(args))
 	for i, a := range args {
 		quoted[i] = shellQuote(a)
 	}
-	fmt.Fprintf(&b, `exec 3<&0 </dev/null
+	return fmt.Sprintf(`exec 3<&0 </dev/null
 %s %s 3<&- &
 p=$!
 { cat >/dev/null 2>&1; kill -TERM $p 2>/dev/null; } <&3 >/dev/null 2>&1 &
@@ -390,8 +521,7 @@ exec 3<&-
 wait $p; c=$?
 kill $w 2>/dev/null
 exit $c
-`, shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)), strings.Join(quoted, " "))
-	return b.String()
+`, exe, strings.Join(quoted, " "))
 }
 
 // runOn runs a script on a host through shell and returns its exit code.
@@ -412,7 +542,7 @@ func runOn(ctx context.Context, shell func(context.Context, host, string) *exec.
 		return 1, err
 	}
 	code, err := exitCode(cmd.Wait())
-	if code == 255 && err == nil {
+	if code == 255 && err == nil && !h.Local {
 		err = fmt.Errorf("lost the connection to %s, or its command exited 255", h.Name)
 	}
 	return code, err
@@ -467,16 +597,27 @@ func home() string {
 }
 
 // lineWriter passes on whole lines, so the output of chunks running at once
-// never splits a line.
+// never splits a line. It drops each marker line and notes that it saw one.
+// A marker ends in a newline, so a whole one is always in the buffer, even
+// in the middle of a task's partial line.
 type lineWriter struct {
 	mu     *sync.Mutex
 	w      io.Writer
 	prefix string
 	buf    []byte
+	marker []byte
+	seen   bool
 }
 
 func (l *lineWriter) Write(p []byte) (int, error) {
 	l.buf = append(l.buf, p...)
+	for len(l.marker) > 0 {
+		i := bytes.Index(l.buf, l.marker)
+		if i < 0 {
+			break
+		}
+		l.buf, l.seen = append(l.buf[:i], l.buf[i+len(l.marker):]...), true
+	}
 	if i := bytes.LastIndexByte(l.buf, '\n'); i >= 0 {
 		l.emit(l.buf[:i+1])
 		l.buf = append(l.buf[:0], l.buf[i+1:]...)
