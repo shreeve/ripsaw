@@ -34,6 +34,10 @@ type request struct {
 	Affinity   string `json:",omitempty"` // requested CPU list for status, applied by the worker
 	Reserve    string `json:",omitempty"` // CPUs a solo reserves, where the pool can pin others away
 	Detach     bool   `json:",omitempty"`
+	// A slice of a larger batch, from a fan-out: RIPSAW_INDEX counts from
+	// IndexBase+1 and RIPSAW_COUNT is CountTotal.
+	IndexBase  int `json:",omitempty"`
+	CountTotal int `json:",omitempty"`
 	Progress   bool
 	Notices    bool // understands intermediate notices without progress updates
 	Receipt    bool `json:",omitempty"` // wants its job ID before the result
@@ -200,6 +204,10 @@ func send(c *net.UnixConn, r request) error {
 	if run && r.Spec.DiskNeed != 0 {
 		r.Op = "disk-need"
 	}
+	// An older pool must not number a slice from 1.
+	if run && (r.IndexBase != 0 || r.CountTotal != 0) {
+		r.Op = "slice"
+	}
 	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
 		return err
 	}
@@ -287,7 +295,7 @@ func (c *client) receive() error {
 			c.Op = "set-job"
 		}
 	}
-	if c.Op == "need" || c.Op == "disk-need" {
+	if c.Op == "need" || c.Op == "disk-need" || c.Op == "slice" {
 		c.Op = "run" // the request's own Detach applies
 	} else {
 		c.Detach = c.Op == "detach" || c.Op == "detach-after"
@@ -313,4 +321,12 @@ func (c *client) receive() error {
 		return errors.New("unexpected file descriptors")
 	}
 	return nil
+}
+
+// countTotal is RIPSAW_COUNT: the whole batch a slice belongs to.
+func (r request) countTotal() int {
+	if r.CountTotal != 0 {
+		return r.CountTotal
+	}
+	return r.IndexBase + r.Spec.Count
 }
