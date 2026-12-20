@@ -558,6 +558,8 @@ func (s *server) request(c *client) (stop bool) {
 		}
 	case "status":
 		c.finish(reply{Status: s.status()})
+	case "cpu":
+		c.finish(reply{CPU: s.cpuReading(c.pid())})
 	case "set":
 		if c.Changes == (changes{}) {
 			c.finish(reply{Error: "no settings supplied", Code: 2})

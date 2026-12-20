@@ -114,6 +114,27 @@ The prefix before `:` identifies the project for fairness. Here the build and li
 
 The [runner guide](RUNNERS.md) includes a complete agent prompt, batch patterns, cancellation rules, and checks for uncertain results.
 
+### Share builds through a jobserver
+
+Three `make -j10` builds admitted in quiet moments can still run 30 compilers at once. With `--jobserver`, drop `-j` and let the pool size each build:
+
+```sh
+ripsaw run --jobserver -l app:build -- make
+ripsaw run --jobserver -l app:build -- ninja -C out
+ripsaw run --jobserver -l app:build -- cargo build --release
+```
+
+The command gets a GNU make jobserver in `MAKEFLAGS` and `CARGO_MAKEFLAGS` (`--jobserver-auth=fifo:PATH`). Every jobserver client runs one job for free and takes a token for each extra job. About twice a second the client asks the pool for its available CPUs. While some are spare and nothing queued waits for them, it adds tokens: half the spare CPUs at a time, and only once the build has used the ones it has. While the pool is over budget, or another task waits for a CPU, it takes tokens back as the build returns them. So a build grows into idle CPUs and shrinks when other work arrives, and three builds share the host instead of each running `-j10`. `--jobserver-max N` caps the build at N jobs, its free one included (default: the host's CPUs). The FIFO is private to that one run and removed when the client exits; one left by a killed client is removed by the next `--jobserver` run.
+
+| Tool | Works | Notes |
+| --- | --- | --- |
+| GNU make 4.4 or newer | yes | Verified with 4.4.1. On macOS install it with Homebrew (`gmake`). |
+| macOS `/usr/bin/make` (3.81) | no | Ignores the FIFO and runs one job at a time. |
+| ninja 1.13 or newer | yes | Verified with 1.13.2. Prints `Jobserver mode detected`. |
+| cargo, rustc | yes | Verified with cargo 1.98 (Linux) and 1.100 (macOS). Build scripts see `CARGO_MAKEFLAGS`. |
+
+An explicit `-jN` on the command line overrides the jobserver: make warns `-jN forced in submake`. Tokens limit jobs, not memory; keep `--memory-need` for heavy links. `--jobserver` needs the client attached, so it cannot be combined with `--detach`, and only the outermost `ripsaw run` can serve one. An older pool cannot report its CPUs; the build then runs one job at a time and the client says so.
+
 ### Batch independent inputs
 
 `-n 12` runs the command **twelve times**. For a single parallel build, submit once and keep its normal flags.
@@ -231,6 +252,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --on 6` | Choose an exact CPU list or [named group](PLATFORMS.md#linux-cpu-placement) on Linux. |
 | `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
+| `run --jobserver [--jobserver-max N]` | Give make, ninja or cargo a [jobserver](#share-builds-through-a-jobserver) that follows the pool's spare CPUs. |
 | `run --progress` | Print counts and throughput to stderr. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The job survives client exit. Read `result.json` for the actual result. |
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |

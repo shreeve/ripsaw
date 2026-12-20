@@ -30,7 +30,7 @@ func TestHomebrewFormula(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(formula, "@") || strings.Contains(formula, "Template") ||  !strings.Contains(formula, `license "MIT"`) {
+	if strings.Contains(formula, "@") || strings.Contains(formula, "Template") || !strings.Contains(formula, `license "MIT"`) {
 		t.Fatalf("formula:\n%s", formula)
 	}
 	for _, p := range platforms {
