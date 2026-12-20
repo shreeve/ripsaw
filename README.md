@@ -77,6 +77,10 @@ ripsaw run -- echo 'Hello from Ripsaw'
 
 Keep the PATH line in your shell profile if needed. For an offline install or a pinned version, see [installation options](#installation-options).
 
+**Homebrew.** Each release also carries a formula, `ripsaw.rb`: `curl -fsSLO https://github.com/shreeve/ripsaw/releases/latest/download/ripsaw.rb && brew install --formula ./ripsaw.rb`. Update a Homebrew install with `brew upgrade`, not `ripsaw update`. See [contrib/homebrew](contrib/homebrew/README.md).
+
+**From source.** With Go 1.24 or later, `go install github.com/shreeve/ripsaw/cmd/ripsaw@latest` builds the CLI into `$(go env GOPATH)/bin`. Use `ripsaw update` only for installs made by the installer.
+
 ## Try it
 
 Run this in a quiet shell. Three commands go to sleep. Check their CPU use, then submit a fourth command while the first three are still alive.

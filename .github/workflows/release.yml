@@ -78,6 +78,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
@@ -104,10 +108,13 @@ jobs:
           sums="ripsaw-$tag-checksums.txt"
           sha256sum "${assets[@]}" > "$sums"
           sha256sum -c "$sums"
+          # The Homebrew formula for this release, for a tap to copy.
+          ../src/scripts/homebrew-formula.sh "$tag" . > ripsaw.rb
+          ruby -c ripsaw.rb
           # This release's changelog section, when it has one, leads the notes.
           changes=$(cat release-notes.md 2>/dev/null || true)
           if [[ -n $changes ]]; then changes+=$'\n\n'; fi
           gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
             --title "Ripsaw $tag" --generate-notes \
             --notes "${changes}Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. The app updates itself (Ripsaw → Check for Updates…), then brings the CLI and pool to the same release. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
-            "${assets[@]}" "$sums" appcast.xml
+            "${assets[@]}" "$sums" appcast.xml ripsaw.rb
