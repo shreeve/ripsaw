@@ -2,7 +2,9 @@ package pool
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
+	"time"
 )
 
 const mib = 1 << 20
@@ -198,5 +200,147 @@ func TestLearnedNeedAdmitsBurstMix(t *testing.T) {
 	declared, learned := starts(false), starts(true)
 	if learned < 4*declared-8 {
 		t.Fatalf("declared admitted %d, learned %d", declared, learned)
+	}
+}
+
+// v0.5.0 review: five fast failures of e:big at 20 MiB turned the next
+// run's declared 8 GiB into 64 MiB. Only a task that exited 0 teaches its
+// label: not a failure, a -t kill, a memory kill or a cancelled run.
+func TestLearnedNeedOnlyFromCleanExits(t *testing.T) {
+	p := New(8, 0, tick)
+	j := p.Add(Spec{Project: "e", Label: "e:big", Count: 20, MemoryNeed: 8 * gib})
+	for _, code := range []int{1, 2, 124, 137, 125, 130} {
+		x := launch(t, p, start)
+		x.Saw(20 * mib)
+		p.Finish(x, code, tick)
+	}
+	cancelled := p.Add(Spec{Project: "e", Label: "e:big", Count: 5, MemoryNeed: 8 * gib})
+	var live []*Task
+	for range 5 {
+		x := p.Next(start)
+		if x == nil {
+			break
+		}
+		live = append(live, x)
+	}
+	p.Cancel(cancelled)
+	for _, x := range live {
+		x.Saw(20 * mib)
+		p.Finish(x, 0, tick)
+	}
+	k := p.Add(Spec{Project: "e", Label: "e:big", Count: 100, MemoryNeed: 8 * gib})
+	if need, from := needOf(k); need != 8*gib || from != "declared" {
+		t.Fatal("learned from tasks that did not finish:", need>>20, "MiB", from)
+	}
+	if peak, _ := j.MemoryPeaks(); peak != 20*mib {
+		t.Fatal("the run's own history lost its peaks:", peak)
+	}
+}
+
+// v0.5.0 review: a run killed at --memory-max 1G was resubmitted with
+// --memory-need 12G --memory-max 16G, and peaks held to 1 GiB made its need
+// 1.25 GiB, so a 64 GiB host started all 16 tasks offered. A run learns only
+// from peaks taken under a hard limit at least as large as its own.
+func TestLearnedNeedIgnoresSmallerCaps(t *testing.T) {
+	p := New(32, 0, tick)
+	small := p.Add(Spec{Project: "e", Label: "e:big", Count: 5, MemoryCap: gib})
+	run(t, p, small, 5, 3*gib) // clamped to 1 GiB, yet exited 0
+	if need, from := needOf(small); need != gib || from != "cap" {
+		t.Fatal(need, from)
+	}
+	big := p.Add(Spec{Project: "e", Label: "e:big", Count: 100, MemoryNeed: 12 * gib, MemoryCap: 16 * gib})
+	if need, from := needOf(big); need != 12*gib || from != "declared" {
+		t.Fatal("peaks under a 1 GiB limit undercut a 16 GiB run:", need>>20, "MiB", from)
+	}
+	capOnly := p.Add(Spec{Project: "e", Label: "e:big", Count: 1, MemoryCap: 16 * gib})
+	if need, from := needOf(capOnly); need != 16*gib || from != "cap" {
+		t.Fatal(need, from)
+	}
+	unlimited := p.Add(Spec{Project: "e", Label: "e:big", Count: 1, MemoryNeed: 12 * gib})
+	if need, from := needOf(unlimited); need != 12*gib || from != "declared" {
+		t.Fatal("peaks under a limit undercut a run with none:", need>>20, "MiB", from)
+	}
+	started, at := 0, start.Add(time.Second)
+	for range 16 {
+		at = at.Add(tick)
+		settle(p, at, false)
+		use := map[*Task]uint64{}
+		for x := range p.Live {
+			use[x] = 100 * mib
+		}
+		p.SetMemory(64*gib-uint64(len(p.Live))*100*mib, true, use)
+		if x := p.Next(at); x != nil {
+			started++
+		}
+	}
+	if started > 5 {
+		t.Fatalf("started %d tasks that may each use 12-16 GiB on a 64 GiB host", started)
+	}
+}
+
+// Peaks from runs with no limit, or a larger one, still teach a run with a
+// limit, so the burst mix keeps its learned need.
+func TestLearnedNeedFromLargerCaps(t *testing.T) {
+	p := New(16, 0, tick)
+	free := p.Add(Spec{Project: "e", Label: "e:check", Count: 5, MemoryNeed: gib})
+	run(t, p, free, 5, 184*mib)
+	wide := p.Add(Spec{Project: "e", Label: "e:check", Count: 5, MemoryNeed: gib, MemoryCap: 8 * gib})
+	if need, from := needOf(wide); need != 256*mib || from != "learned" {
+		t.Fatal(need, from)
+	}
+	if p90, n := wide.Learned(); p90 != 184*mib || n != 5 {
+		t.Fatal(p90, n)
+	}
+}
+
+// A task handed over by a pool that saved no peak teaches nothing: its
+// readings so far are lost, so its peak would be too low.
+func TestLearnedNeedSkipsTasksWithoutTheirPeak(t *testing.T) {
+	p := New(8, 0, tick)
+	j := p.Add(Spec{Project: "e", Label: "e:h", Count: 10, MemoryNeed: 4 * gib})
+	var live []*Task
+	for i := range 5 {
+		live = append(live, startMeasured(t, p, start.Add(time.Duration(i)*tick)))
+	}
+	saved := p.Save(live)
+	for i := range saved.Tasks {
+		saved.Tasks[i].Peak = 0 // as a pool before v0.5.0 saves them
+	}
+	q := New(8, 0, tick)
+	jobs, tasks, err := q.Restore(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range tasks {
+		exitWith(q, x, 100*mib)
+	}
+	if need, from := needOf(jobs[j.ID]); need != 4*gib || from != "declared" {
+		t.Fatal(need, from)
+	}
+}
+
+// v0.5.0 review: past 1,024 labels the least recently used profile was
+// evicted even while an outstanding run still learned into it, so its
+// peaks went to an orphan that was never saved.
+func TestProfileInUseNotEvicted(t *testing.T) {
+	p := New(8, 0, tick)
+	old := p.Add(Spec{Project: "a", Label: "a:old", Count: 10, MemoryNeed: gib, Max: 1})
+	first := launch(t, p, start)
+	// Each other label learns a peak, so a:old is the least recently used.
+	for i := range maxProfiles {
+		k := p.Add(Spec{Project: "b", Label: "b:" + strconv.Itoa(i), Count: 1})
+		x := p.Next(start)
+		if x == nil || x.Job != k {
+			t.Fatal("expected a start of", k.ID, p.JobBlocked(k))
+		}
+		exitWith(p, x, mib)
+	}
+	exitWith(p, first, 100*mib)
+	run(t, p, old, 4, 100*mib)
+	if _, n := p.Learned("a:old"); n != 5 {
+		t.Fatal("the outstanding run's profile was evicted:", n)
+	}
+	if len(p.profiles) > maxProfiles+1 {
+		t.Fatal(len(p.profiles))
 	}
 }

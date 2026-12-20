@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -182,4 +183,176 @@ func TestInterludeSurvivesHandover(t *testing.T) {
 	if again.SoloGap() != DefaultSoloGap {
 		t.Fatal(again.SoloGap())
 	}
+}
+
+// v0.5.0 review: a 3-hour solo released while the only ordinary run waited
+// for disk space it would never get, and the next solo waited out a whole
+// hour's interlude on an empty pool. An interlude lasts only while ordinary
+// work could use it.
+func TestInterludeEndsWhenOrdinaryWorkCannotStart(t *testing.T) {
+	p := New(4, 0, tick)
+	p.SetSpace(map[uint64]uint64{1: gib})
+	p.Add(Spec{Project: "timing", Count: 1, Solo: true})
+	owner := launch(t, p, start)
+	next := p.Add(Spec{Project: "timing", Count: 1, Solo: true})
+	held := p.Add(Spec{Project: "rig", Count: 5, DiskNeed: 100 * gib, DiskDevice: 1})
+	p.Finish(owner, 0, tick)
+	released := start.Add(3 * time.Hour)
+	if x := p.Next(released); x == nil || x.Job != next {
+		t.Fatal("an empty pool held the solo for a run that cannot start:", p.JobBlocked(next), p.JobBlocked(held))
+	}
+}
+
+// The same with the waiting work capped by --max: one task ran for the
+// whole interlude while three CPUs stayed idle.
+func TestInterludeEndsWhenOrdinaryWorkIsCapped(t *testing.T) {
+	p := New(4, 0, tick)
+	p.Add(Spec{Project: "timing", Count: 1, Solo: true})
+	owner := launch(t, p, start)
+	next := p.Add(Spec{Project: "timing", Count: 1, Solo: true})
+	capped := p.Add(Spec{Project: "rig", Count: 1000, Max: 1})
+	p.Finish(owner, 0, tick)
+	released := start.Add(3 * time.Hour)
+	x := launch(t, p, released)
+	if x.Job != capped {
+		t.Fatal(x.Job.ID)
+	}
+	at := released.Add(time.Second)
+	settle(p, at, true)
+	if p.Next(at) != nil || p.JobBlocked(next) != "draining other tasks" {
+		t.Fatal("the interlude held the solo with three CPUs idle:", p.JobBlocked(next), p.JobBlocked(capped))
+	}
+	p.Finish(x, 0, tick)
+	if y := launch(t, p, at); y.Job != next {
+		t.Fatal(y.Job.ID)
+	}
+}
+
+// waitKind is one kind of ordinary run for TestNoIdleWithWorkWaiting.
+type waitKind struct {
+	name string
+	spec Spec
+	use  uint64 // memory each task uses
+}
+
+// Every combination of two kinds of waiting run, arriving before or after
+// a solo releases, with and without an interlude: the pool is never empty
+// while a run could start on its own, and an interlude never holds the
+// next solo with a CPU free unless an ordinary run could use it. Interlude,
+// turns, memory turns and disk turns together must not idle the host.
+func TestNoIdleWithWorkWaiting(t *testing.T) {
+	const total = 16 * gib
+	kinds := []waitKind{
+		{name: "plain", spec: Spec{Project: "p"}},
+		{name: "max 1", spec: Spec{Project: "m", Max: 1}},
+		{name: "max-job 1", spec: Spec{Project: "l", Label: "l:shared", MaxLabel: 1}},
+		{name: "memory", spec: Spec{Project: "mem", Label: "mem:big", MemoryNeed: 12 * gib, MemoryPinned: true}, use: 12 * gib},
+		{name: "memory small", spec: Spec{Project: "mem2", Label: "mem:small", MemoryNeed: 4 * gib, MemoryPinned: true}, use: 4 * gib},
+		{name: "disk tight", spec: Spec{Project: "d", DiskNeed: 9 * gib, DiskDevice: 1}},
+		{name: "disk never", spec: Spec{Project: "dn", DiskNeed: 100 * gib, DiskDevice: 1}},
+		{name: "after solo", spec: Spec{Project: "a"}},
+	}
+	passingHolds := map[string]bool{"": true, "cpu": true, "live limit": true, "measuring launch": true, "incomplete CPU reading": true}
+	for _, gap := range []int{0, DefaultSoloGap} {
+		for _, late := range []bool{false, true} {
+			for _, a := range kinds {
+				for _, b := range kinds {
+					name := a.name + "+" + b.name
+					if late {
+						name += " late"
+					}
+					t.Run(name+" gap "+strconv.Itoa(gap), func(t *testing.T) {
+						p := New(4, 0, tick)
+						p.SetSoloGap(gap)
+						space := map[uint64]uint64{1: 10 * gib}
+						p.SetSpace(space)
+						use := map[*Job]uint64{}
+						ends := map[*Task]time.Time{}
+						lasts := map[*Job]time.Duration{}
+						first := p.Add(Spec{Project: "timing", Label: "t:one", Count: 1, Solo: true})
+						lasts[first] = 40 * time.Second
+						second := p.Add(Spec{Project: "timing", Label: "t:two", Count: 1, Solo: true})
+						lasts[second] = 5 * time.Second
+						var never []*Job
+						add := func() {
+							for i, k := range []waitKind{a, b} {
+								s := k.spec
+								s.Count = 6
+								if s.Label == "" {
+									s.Label = s.Project + ":" + strconv.Itoa(i)
+								}
+								if k.name == "after solo" {
+									s.After = []int{second.ID}
+								}
+								j := p.Add(s)
+								use[j], lasts[j] = k.use, time.Duration(3+4*i)*time.Second
+								if k.name == "disk never" {
+									never = append(never, j)
+								}
+							}
+						}
+						if !late {
+							add()
+						}
+						for step := 0; len(p.Jobs) > 0; step++ {
+							now := start.Add(time.Duration(step) * time.Second)
+							if step > 3000 {
+								t.Fatalf("work left at %v: %d runs", now.Sub(start), len(p.Jobs))
+							}
+							for x, end := range ends {
+								if !now.Before(end) {
+									delete(ends, x)
+									p.Finish(x, 0, tick)
+								}
+							}
+							if late && step == 41 {
+								add()
+							}
+							if step == 600 {
+								for _, j := range never {
+									p.Withdraw(j)
+								}
+							}
+							used, reading := uint64(0), map[*Task]uint64{}
+							for x := range p.Live {
+								reading[x] = use[x.Job]
+								used += use[x.Job]
+							}
+							p.SetMemory(total-min(total, used), true, reading)
+							p.SetSpace(space)
+							settle(p, now, true)
+							for x := p.Next(now); x != nil; x = p.Next(now) {
+								ends[x] = now.Add(lasts[x.Job])
+							}
+							if len(p.Live) == 0 {
+								for _, j := range p.Jobs {
+									alone := j.DiskNeed == 0 || space[j.DiskDevice] >= j.DiskNeed
+									if j.Waiting() > 0 && j.Prerequisite() == nil && alone {
+										t.Fatalf("idle at %v with run %d (%s) able to start: held %q, solo held %q",
+											now.Sub(start), j.ID, j.Label, p.JobBlocked(j), heldSolo(p))
+									}
+								}
+							}
+							if heldSolo(p) == Interlude && p.Free() >= 1 {
+								ok := false
+								for _, j := range p.Jobs {
+									ok = ok || !j.Solo && j.Waiting() > 0 && passingHolds[p.JobBlocked(j)]
+								}
+								if !ok {
+									t.Fatalf("the interlude held the solo at %v with %.0f CPUs free and no run to use them", now.Sub(start), p.Free())
+								}
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func heldSolo(p *Pool) string {
+	if j := p.Solo(); j != nil {
+		return p.JobBlocked(j)
+	}
+	return ""
 }

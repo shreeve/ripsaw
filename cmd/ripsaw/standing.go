@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/pool"
@@ -19,7 +20,9 @@ import (
 // beside the socket, so each RIPSAW_HOME keeps its own, and the pool
 // writes it itself: it needs no HOME. A handover carries it in the
 // handover state instead. A file that cannot be read means the defaults:
-// it must never prevent work.
+// it must never prevent work. A file with an invalid value keeps its valid
+// ones, and is set aside as state.json.bad before the pool writes a good
+// one, so the owner can still see what was lost.
 const standingFile = "state.json"
 
 // standingEvery bounds how often learning rewrites the file.
@@ -72,18 +75,44 @@ func (w *standingStore) close() {
 	}
 }
 
+// writeStanding replaces the file whole: the new contents reach the disk
+// before the rename, and the rename before it returns, so a power loss
+// leaves the old file or the new one, never an empty one.
 func writeStanding(path string, st pool.Standing) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
+// readStanding decodes the file. A value of the wrong type leaves that
+// field at its default and is reported with the rest decoded; broken JSON
+// gives nothing.
 func readStanding(path string) (pool.Standing, error) {
 	var st pool.Standing
 	f, err := os.Open(path)
@@ -95,18 +124,47 @@ func readStanding(path string) (pool.Standing, error) {
 	}
 	defer f.Close()
 	err = json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&st)
+	var typed *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &typed) {
+		return pool.Standing{}, err
+	}
 	return st, err
 }
 
-// loadStanding reads the state file into a new pool, or keeps the defaults.
-func (s *server) loadStanding() {
-	st, err := readStanding(s.standing.path)
-	if err == nil {
-		err = s.pool.SetStanding(st)
+// loadStanding reads the state file into a new pool. What is valid
+// applies and the rest keeps its default. A file with anything invalid is
+// moved to state.json.bad, and the one line returned says so.
+func loadStanding(p *pool.Pool, path string) string {
+	st, err := readStanding(path)
+	if err = errors.Join(err, p.SetStanding(st)); err == nil {
+		return ""
 	}
-	if err != nil {
-		s.pool.SetStanding(pool.Standing{})
-		fmt.Fprintf(os.Stderr, "ripsaw: ignoring %s: %v\n", s.standing.path, err)
+	var why []string
+	for _, e := range unjoin(err) {
+		why = append(why, e.Error())
+	}
+	text := fmt.Sprintf("ripsaw: %s: %s; kept the valid settings", path, strings.Join(why, "; "))
+	if moved := os.Rename(path, path+".bad"); moved == nil {
+		text += ", moved the file to " + filepath.Base(path) + ".bad"
+	}
+	return text
+}
+
+// unjoin lists the errors errors.Join combined.
+func unjoin(err error) []error {
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, e := range many.Unwrap() {
+			out = append(out, unjoin(e)...)
+		}
+		return out
+	}
+	return []error{err}
+}
+
+func (s *server) loadStanding() {
+	if text := loadStanding(s.pool, s.standing.path); text != "" {
+		fmt.Fprintln(os.Stderr, text)
 	}
 }
 

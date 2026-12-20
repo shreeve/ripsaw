@@ -276,7 +276,7 @@ func (s *server) status() *snapshot {
 		row.MaxLabel = p.LabelLimit(j.Label)
 		row.WeightSource = weightSource(v.ProjectWeights[j.Project], j.Weight, row.RequestedWeight, v.MaxWeight)
 		if row.MemoryNeed > 0 {
-			row.MemoryP90, row.MemorySamples = p.Learned(j.Label)
+			row.MemoryP90, row.MemorySamples = j.Learned()
 		}
 		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)

@@ -197,13 +197,32 @@ final class OverviewTests: XCTestCase {
             + solo + #","counts":{"jobs":2,"running":0,"waiting":2},"groups":[{"label":"emdb:bench","jobs":1,"running":0,"waiting":1,"cpus":0,"holds":{"interlude":1}},{"label":"rig:unit","jobs":1,"running":0,"waiting":1,"cpus":0,"holds":{"solo job 5":1}}],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}}"#
     }
 
+    /// The pool sends an interlude as phase "waiting" with interlude_ms, which a v0.4.11 app
+    /// also reads; a v0.5.0 pool before the review sent phase "interlude". Both read the same.
     func testInterludeFramesAreRead() throws {
+        for solo in [#"{"id":5,"label":"emdb:bench","state":"waiting","interlude_ms":134000}"#,
+                     #"{"id":5,"label":"emdb:bench","state":"interlude","interlude_ms":134000}"#] {
+            try checkInterlude(solo)
+        }
         var f = Framer()
         var reading: Reading?
-        try f.append(Data((hello + "\n" + overview(#"{"id":5,"label":"emdb:bench","state":"interlude","interlude_ms":134000}"#) + "\n").utf8)) { e in
+        try f.append(Data((hello + "\n" + overview(#"{"id":5,"label":"emdb:bench","state":"waiting","ordinary_turns":2}"#) + "\n").utf8)) { e in
+            if case .reading(let r) = e { reading = r }
+        }
+        XCTAssertEqual(try XCTUnwrap(reading).pool.solo?.state,"waiting")
+        let status = try JSONDecoder().decode(Solo.self, from: Data(#"{"id":5,"label":"x:y","state":"waiting","interlude_ms":2000}"#.utf8))
+        XCTAssertEqual(status.state,"interlude")
+        XCTAssertEqual(status.interludeLeft,"2s left")
+    }
+
+    func checkInterlude(_ solo: String) throws {
+        var f = Framer()
+        var reading: Reading?
+        try f.append(Data((hello + "\n" + overview(solo) + "\n").utf8)) { e in
             if case .reading(let r) = e { reading = r }
         }
         let r = try XCTUnwrap(reading)
+        XCTAssertEqual(r.pool.solo?.state,"interlude")
         XCTAssertEqual(r.pool.solo?.interludeLeft,"2m 14s left")
         var h = History()
         _ = h.add(r,uptime:0)

@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 // restartPool stops the test pool and starts another in the same
@@ -132,7 +138,7 @@ func TestSoloInterlude(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := until(t, func(v snapshot) bool {
-		return v.Solo != nil && v.Solo.State == "interlude" && v.Solo.InterludeMS > 20_000 && v.Solo.InterludeMS <= 30_000 &&
+		return v.Solo != nil && v.Solo.State == "waiting" && v.Solo.InterludeMS > 20_000 && v.Solo.InterludeMS <= 30_000 &&
 			len(v.Jobs) == 2 && runsByJob(v)["rig:unit"].Done >= 3
 	})
 	if held := runsByJob(v)["t:next"].Held; held != "interlude" {
@@ -154,4 +160,73 @@ func TestSoloInterlude(t *testing.T) {
 	}
 	batch.Process.Kill()
 	batch.Wait()
+}
+
+// v0.5.0 review: one invalid value discarded the whole state file, and the
+// pool then overwrote it with defaults: every standing weight and learned
+// peak was lost, with one line on stderr as the only trace. The valid
+// values now apply and the file is set aside as state.json.bad.
+func TestStandingFileKeepsValidValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, standingFile)
+	bad := `{"max_weight":6,"solo_gap_pct":40,"project_weights":{"emdb":2,"rig":0},` +
+		`"memory":[{"label":"a:b","peaks":[104857600,104857600,104857600,104857600,104857600],"caps":[0,0,0,0,0]},` +
+		`{"label":"a:c","peaks":[1],"caps":[0,0]}]}`
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := pool.New(4, 0, 100*time.Millisecond)
+	text := loadStanding(p, path)
+	if strings.Count(text, "\n") != 0 || !strings.Contains(text, `invalid weight 0 for project "rig"`) ||
+		!strings.Contains(text, `"a:c"`) || !strings.Contains(text, "state.json.bad") {
+		t.Fatal(text)
+	}
+	if p.MaxWeight() != 6 || p.SoloGap() != 40 || p.ProjectWeights()["emdb"] != 2 || len(p.ProjectWeights()) != 1 {
+		t.Fatal("lost valid settings:", p.MaxWeight(), p.SoloGap(), p.ProjectWeights())
+	}
+	if _, n := p.Learned("a:b"); n != 5 {
+		t.Fatal("lost valid peaks:", n)
+	}
+	if kept, err := os.ReadFile(path + ".bad"); err != nil || string(kept) != bad {
+		t.Fatal("the bad file was not set aside:", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	// A value of the wrong type loses only that value; broken JSON is set
+	// aside too, and the defaults apply.
+	os.WriteFile(path, []byte(`{"max_weight":"six","solo_gap_pct":40}`), 0600)
+	p = pool.New(4, 0, 100*time.Millisecond)
+	if text := loadStanding(p, path); text == "" || p.SoloGap() != 40 || p.MaxWeight() != pool.DefaultMaxWeight {
+		t.Fatal(text, p.SoloGap(), p.MaxWeight())
+	}
+	os.WriteFile(path, []byte(`{"max_weight":6,`), 0600)
+	p = pool.New(4, 0, 100*time.Millisecond)
+	if text := loadStanding(p, path); text == "" || p.MaxWeight() != pool.DefaultMaxWeight {
+		t.Fatal(text)
+	}
+	if text := loadStanding(p, path); text != "" {
+		t.Fatal("a missing file is the defaults, not an error:", text)
+	}
+}
+
+// The file is replaced whole, through a synced temporary file.
+func TestStandingFileWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, standingFile)
+	p := pool.New(4, 0, 100*time.Millisecond)
+	p.SetMaxWeight(7)
+	for range 2 {
+		if err := writeStanding(path, p.Standing()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := pool.New(4, 0, 100*time.Millisecond)
+	if text := loadStanding(q, path); text != "" || q.MaxWeight() != 7 {
+		t.Fatal(text, q.MaxWeight())
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatal("left files behind:", entries)
+	}
 }

@@ -80,6 +80,7 @@ type SavedTask struct {
 	Wide            bool          `json:"wide,omitempty"`
 	LastRead        time.Time     `json:"last_read"`
 	Away            bool          `json:"away,omitempty"`
+	Peak            uint64        `json:"memory_peak,omitempty"` // absent from pools before v0.5.0
 }
 
 type SavedProject struct {
@@ -108,7 +109,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, t := range tasks {
 		s.Tasks = append(s.Tasks, SavedTask{Job: t.Job.ID, Index: t.Index, Try: t.Try, Started: t.Started, CPU: t.CPU,
 			Rate: t.Rate, Previous: t.previous, Pending: t.Pending, PreviousPending: t.previousPending,
-			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away})
+			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away, Peak: t.Peak})
 	}
 	for name, pr := range p.projects {
 		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight, Asked: pr.asked})
@@ -203,7 +204,8 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
 			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
-			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, Away: v.Away}
+			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, Away: v.Away,
+			Peak: min(v.Peak, MaxMemoryNeed), partial: v.Peak == 0}
 		p.Live[t] = struct{}{}
 		j.Running++
 		if t.Pending {
@@ -218,6 +220,12 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		if j := jobs[v.ID]; j.Running != v.Running {
 			return nil, nil, fmt.Errorf("run %d has %d saved tasks, expected %d", v.ID, j.Running, v.Running)
 		}
+	}
+	// A pool before v0.5.0 knew no --max-weight, and a project's weight
+	// changes otherwise only once it has nothing outstanding: Emdb, always
+	// submitting at 60, would keep 60 for good (v0.5.0 review).
+	for name, pr := range p.projects {
+		p.reweigh(name, pr)
 	}
 	return jobs, tasks, nil
 }

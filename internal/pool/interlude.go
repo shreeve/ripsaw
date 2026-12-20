@@ -12,9 +12,14 @@ import "time"
 //
 // where run is the solo's time from its first start to its release and gap
 // is set --solo-gap. Ordinary work thus gets at least that share of the
-// time. The interlude ends early once no ordinary job waits. The one start
-// owed to each job waiting at the release still holds afterwards (turns).
-// A partitioned solo left other CPUs to everyone else, so it opens none.
+// time. It opens, and lasts, only while an ordinary run could start now or
+// is held only until running tasks are read or exit: a run held by its own
+// limit (--max, --max-job), memory or disk space, or --after cannot use the
+// time, so holding the solo for it would idle the host (v0.5.0 review: a
+// solo held for an hour on an empty pool behind a run waiting for disk
+// space, the v0.4.11 freeze again). The one start owed to each run waiting
+// at the release still holds afterwards (turns). A partitioned solo left
+// other CPUs to everyone else, so it opens none.
 
 // Interlude is the hold reason of the next solo while an interlude lasts.
 const Interlude = "interlude"
@@ -41,16 +46,29 @@ func (g *interlude) open() bool { return g.pending || !g.ends.IsZero() }
 // release opens an interlude after solo j, if it ran on the whole host and
 // ordinary work waits. The pool has no clock: the next dispatch sets the end.
 func (p *Pool) release(j *Job) {
-	if j.next > 0 && len(j.Reserve) == 0 && p.soloGap > 0 && p.ordinaryWaits() {
+	if j.next > 0 && len(j.Reserve) == 0 && p.soloGap > 0 && p.ordinaryCanStart() {
 		p.gap = interlude{pending: true, began: j.began}
 	}
 }
 
-func (p *Pool) ordinaryWaits() bool {
+// ordinaryCanStart means an ordinary run waits that could use the time: it
+// could start now, or is held only by the pool's CPU or live limit or by
+// readings of its running tasks, which clear as they run or exit.
+func (p *Pool) ordinaryCanStart() bool {
 	for _, j := range p.Jobs {
-		if !j.Solo && j.Waiting() > 0 && j.Prerequisite() == nil {
+		if !j.Solo && j.Waiting() > 0 && passing(p.JobBlocked(j)) {
 			return true
 		}
+	}
+	return false
+}
+
+// passing holds clear with no change to a run's own limits or needs.
+func passing(why string) bool {
+	switch why {
+	case "", "cpu", "live limit", "measuring launch", "incomplete CPU reading", DiskWait,
+		"memory pressure", "memory warning", "memory reading unavailable":
+		return true
 	}
 	return false
 }
@@ -61,7 +79,7 @@ func (p *Pool) advanceInterlude(now time.Time) {
 	if g.pending {
 		*g = interlude{ends: p.InterludeEnds(now)}
 	}
-	if !g.ends.IsZero() && (!now.Before(g.ends) || !p.ordinaryWaits()) {
+	if !g.ends.IsZero() && (!now.Before(g.ends) || !p.ordinaryCanStart()) {
 		g.ends = time.Time{}
 	}
 }

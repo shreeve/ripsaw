@@ -136,3 +136,31 @@ func TestSoloLegacyClient(t *testing.T) {
 		t.Fatal("old client would treat solo release as job completion")
 	}
 }
+
+// v0.5.0 review: the feed and status sent the new solo state "interlude",
+// which a v0.4.11 app rejects ("Unknown solo phase", then reconnects in a
+// loop) and a v0.4.11 status prints as an active solo. On the wire the
+// solo waits, and interlude_ms says it is an interlude.
+func TestInterludeOnTheWire(t *testing.T) {
+	s := &server{pool: pool.New(4, 0, 100*time.Millisecond), jobs: map[*pool.Job]*batch{}}
+	now := time.Now()
+	s.pool.Add(pool.Spec{Project: "t", Label: "t:one", Count: 1, Solo: true})
+	owner := s.pool.Next(now)
+	s.pool.Add(pool.Spec{Project: "t", Label: "t:two", Count: 1, Solo: true})
+	s.pool.Add(pool.Spec{Project: "rig", Label: "rig:unit", Count: 10})
+	s.pool.Finish(owner, 0, time.Millisecond)
+	if s.pool.Next(now) == nil {
+		t.Fatal("the batch did not start")
+	}
+	v := s.soloStatus()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"state":"waiting"`)) || !bytes.Contains(data, []byte(`"interlude_ms":`)) || bytes.Contains(data, []byte(`"interlude"`)) {
+		t.Fatal(string(data))
+	}
+	if msg := v.message(); !strings.Contains(msg, "waits for the interlude (") {
+		t.Fatal(msg)
+	}
+}

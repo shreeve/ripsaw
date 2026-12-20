@@ -13,7 +13,9 @@ type soloView struct {
 	State string `json:"state"`
 	Turns int    `json:"ordinary_turns,omitempty"`
 	// Time left in the interlude, when ordinary work runs as usual before
-	// this solo may take the pool.
+	// this solo may take the pool. State is then "waiting": a v0.4.11
+	// viewer knows no other phase for a solo that waits, and its app drops
+	// the feed on an unknown one. A v0.5 client shows the interlude.
 	InterludeMS int64  `json:"interlude_ms,omitempty"`
 	Draining    int    `json:"draining,omitempty"`
 	Why         string `json:"why,omitempty"`
@@ -59,7 +61,7 @@ func (s *server) soloStatus() *soloView {
 	}
 	now := time.Now()
 	if ends := s.pool.InterludeEnds(now); !ends.IsZero() {
-		v.State, v.InterludeMS, v.Draining = "interlude", max(1, ends.Sub(now).Milliseconds()), 0
+		v.State, v.InterludeMS, v.Turns, v.Draining = "waiting", max(1, ends.Sub(now).Milliseconds()), s.pool.Turns(), 0
 		return v
 	}
 	if n := s.pool.Turns(); n > 0 {
@@ -204,7 +206,7 @@ func (v *soloView) message() string {
 	}
 	elsewhere += "."
 	switch {
-	case v.State == "interlude":
+	case v.InterludeMS > 0:
 		return fmt.Sprintf("%s waits for the interlude (%s left) so other work can run.", v.title(), v.left())
 	case v.State == "waiting":
 		return fmt.Sprintf("%s waiting. Remaining ordinary starts before draining: %d.", v.title(), v.Turns)
@@ -241,7 +243,7 @@ func (s *server) notifySolo() {
 				continue
 			}
 			notice = prev.title() + " ended. Normal scheduling resumed."
-		case prev != nil && prev.ID == next.ID && prev.State == next.State:
+		case prev != nil && prev.ID == next.ID && prev.phase() == next.phase():
 			continue
 		case next.ID != j.ID && j.Waiting() == 0:
 			continue
@@ -254,6 +256,15 @@ func (s *server) notifySolo() {
 		b.solo = next
 		b.client.out <- reply{More: true, Notice: notice}
 	}
+}
+
+// phase is the solo's state, with the interlude told apart from the
+// ordinary turns, which share "waiting" on the wire.
+func (v *soloView) phase() string {
+	if v.InterludeMS > 0 {
+		return "interlude"
+	}
+	return v.State
 }
 
 // left is the time left in the interlude, to the second.

@@ -62,7 +62,7 @@ type Job struct {
 	after                 []*Job    // prerequisites outstanding at submission
 	removed               bool      // every attempt has exited
 	began                 time.Time // its first start
-	label                 *peaks    // its label's recent task peaks, shared
+	label                 *profile  // its label's recent task peaks, shared
 	peaks                 peaks     // its own tasks' recent peaks
 }
 
@@ -92,6 +92,7 @@ type Task struct {
 	wide            bool
 	lastRead        time.Time
 	rebase          bool // restored by a handover: the next reading is a baseline
+	partial         bool // restored without its peak so far: its label does not learn from it
 	// Away means every thread runs outside the reserved CPUs of the
 	// partitioned solo. Next sets it for a start under a reservation, which
 	// the server must launch outside those CPUs. The server sets it for an
@@ -129,17 +130,17 @@ type Pool struct {
 	idleKnown       bool
 	free            uint64 // memory new work can use, from the latest reading
 	freeKnown       bool
-	firstHeld       *Job              // the first job held for memory, from the latest reading
-	space           map[uint64]uint64 // free disk space by device, from the latest reading
-	spaceFirst      map[uint64]*Job   // the first job held for disk space, by device
-	reserve         uint64            // set --disk-reserve, or zero for SpaceMargin
-	profiles        map[string]*peaks // recent task peaks by label
-	seq             uint64            // counts peaks learned, to order profiles by use
-	changed         bool              // standing state changed since Standing was last read
-	weights         map[string]int    // set --project weights, kept until none
-	maxWeight       int               // set --max-weight, the limit on a submitted weight
-	soloGap         int               // set --solo-gap, percent
-	gap             interlude         // ordinary work's time between solos
+	firstHeld       *Job                // the first job held for memory, from the latest reading
+	space           map[uint64]uint64   // free disk space by device, from the latest reading
+	spaceFirst      map[uint64]*Job     // the first job held for disk space, by device
+	reserve         uint64              // set --disk-reserve, or zero for SpaceMargin
+	profiles        map[string]*profile // recent task peaks by label
+	seq             uint64              // counts peaks learned, to order profiles by use
+	changed         bool                // standing state changed since Standing was last read
+	weights         map[string]int      // set --project weights, kept until none
+	maxWeight       int                 // set --max-weight, the limit on a submitted weight
+	soloGap         int                 // set --solo-gap, percent
+	gap             interlude           // ordinary work's time between solos
 }
 
 func New(budget, maxLive int, period time.Duration) *Pool {
@@ -934,7 +935,7 @@ func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
 	delete(p.Live, x)
 	p.releaseIO(x)
 	j := x.Job
-	p.learn(x)
+	p.learn(x, code)
 	p.reconcile(x, max(cpu, time.Millisecond))
 	j.Running--
 	if x.wide {

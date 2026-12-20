@@ -2,6 +2,7 @@ package pool
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -148,5 +149,41 @@ func TestMemoryTurnFollowsWeight(t *testing.T) {
 	busy(3)
 	if p.JobBlocked(needB) != MemoryNeed || p.JobBlocked(needA) != MemoryTurn {
 		t.Fatal(p.JobBlocked(needA), p.JobBlocked(needB))
+	}
+}
+
+// v0.5.0 review: after a handover from v0.4.11, a project kept its old
+// weight until it had nothing outstanding. Emdb, submitting at 60 without
+// a pause, would have kept 60 against Rig's 1. Restore applies the limit to
+// busy projects at once, keeping each one's place in line.
+func TestRestoreAppliesMaxWeight(t *testing.T) {
+	old := New(4, 0, tick)
+	old.SetMaxWeight(WeightLimit) // a v0.4.11 pool clamped nothing
+	emdb := old.Add(Spec{Project: "emdb", Label: "emdb:x", Count: 100, Weight: 60})
+	old.Add(Spec{Project: "rig", Label: "rig:x", Count: 100, Weight: 1})
+	x := launch(t, old, start)
+	saved := old.Save([]*Task{x})
+	saved.Standing = nil // as v0.4.11 saves it
+	for i := range saved.Projects {
+		saved.Projects[i].Asked = 0
+	}
+	for i := range saved.Jobs {
+		saved.Jobs[i].Asked = 0
+	}
+	service := map[string]float64{}
+	for _, v := range saved.Projects {
+		service[v.Name] = v.Service
+	}
+	p := New(4, 0, tick)
+	jobs, _, err := p.Restore(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := jobs[emdb.ID]
+	if j.Weight != DefaultMaxWeight || j.ProjectWeight() != DefaultMaxWeight || j.Asked != 60 {
+		t.Fatal("a busy project kept its old weight:", j.Weight, j.ProjectWeight(), j.Asked)
+	}
+	if got, want := p.projects["emdb"].service, service["emdb"]*DefaultMaxWeight/60; math.Abs(got-want) > 1e-9 {
+		t.Fatal("service not rescaled:", got, want)
 	}
 }

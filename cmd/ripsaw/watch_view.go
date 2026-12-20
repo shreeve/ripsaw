@@ -354,7 +354,7 @@ func (g *watchGroup) facts(p *pool.Pool, runs []*pool.Job, standing map[string]i
 	}
 	if needed != nil {
 		g.MemoryNeed, g.MemoryNeedSource = needed.NeedSource()
-		g.MemoryP90, g.MemorySamples = p.Learned(g.Label)
+		g.MemoryP90, g.MemorySamples = needed.Learned()
 	}
 }
 

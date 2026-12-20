@@ -154,13 +154,17 @@ detached run and a stream of new submissions across the switch
 
 On burst on 2026-12-19, reservations, not CPU, limited the host: free minus reserved memory stayed at 1–5 GiB while 16–62 CPUs idled and thousands of tasks waited for `memory turn`. Tasks used 35–60% of what they reserved; emdb:check declared 1 GiB and used at most 0.18 GiB. The need only ever rose, to the largest use any task of the run reached, so one outlier inflated every later task, and rig's one-task runs each started again from the declared worst case. That is the recurring mistake above in a new form: a past peak charged as every task's future use.
 
-A job's need is now learned from its recent tasks' p90 peak, with a 25% margin, and replaces the declared need once five tasks have run; `N!` pins a need for a known-spiky workload. `--memory-max` and the pressure guard still stop a task that grows past its reservation. See [learned memory needs](DESIGN.md#learned-memory-needs). Thanks to the 12-19 review for the snapshots.
+A job's need is now learned from its recent tasks' p90 peak, with a 25% margin, and replaces the declared need once five tasks have run; `N!` pins a need for a known-spiky workload. `--memory-max` and the pressure guard still stop a task that grows past its reservation. See [learned memory needs](DESIGN.md#learned-memory-needs).
+
+The v0.5.0 review showed the learned need repeating the mistake downward: it learned from fast failures and from peaks held down by a smaller `--memory-max`, so an agent's usual OOM retry with a larger limit got a need of 1.25 GiB and sixteen 16 GiB tasks started on a 64 GiB host. A sample now has to be a clean exit under a limit at least as large as the run's own. Thanks to the 12-19 review for the snapshots.
 
 ## Back-to-back solos idled a host
 
 On pup on 2026-12-19, Emdb's host-wide disk-timing solos ran one after another all day, and the host was 91–97% idle in many hours while Rig and Trig waited 26 run-hours. Each solo was correct, and so was the turn rule from [a chain of short measurements](#a-chain-of-short-measurements): each waiting run got one start between solos. A batch got one task per solo, and each solo then drained that task. The turn bounded who starts next, not how much of the host ordinary work gets.
 
 A host-wide solo that ran now leaves an [interlude](DESIGN.md#interludes-between-solos) of at least 30 seconds and 25% of the time to ordinary work, which runs as usual. The turns remain as a floor. Test the share with back-to-back solos and a waiting batch, the early end when nothing waits, and a solo submitted just after the release, as a loop does.
+
+The v0.5.0 review found the v0.4.11 freeze again: the interlude counted every waiting run, so a run waiting for disk space it would never get held the next solo for an hour on an empty pool, and a `--max 1` run held it with three CPUs idle. Any new hold on the solo must end when the work it holds for cannot start; `TestNoIdleWithWorkWaiting` checks every pair of waiting kinds.
 
 ## A submitter set its own priority
 

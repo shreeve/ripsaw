@@ -71,7 +71,10 @@ a solo release from a gap or disconnect.
   two aggregate windows. `holds` maps reasons to waiting input counts.
   `held` is present when one reason accounts for the entire waiting group.
 - `solo` is null for shared use. Otherwise it gives `id` (the run ID), `label` (the job name), optional
-  `why`, and `state`. `waiting` yields `ordinary_turns` starts, `draining`
+  `why`, and `state`. `waiting` yields `ordinary_turns` starts, or with
+  `interlude_ms` (v0.5.0) waits out an interlude of that many milliseconds
+  while ordinary work runs; the phase stays `waiting` so that older viewers
+  read it. `draining`
   reports the number of other live commands under `draining`, `active`
   restricts launches to this run and `ending` keeps the restriction until
   cleanup finishes. While draining, `oldest_start_ms`, `oldest_job`,
@@ -181,7 +184,7 @@ details show without local status, with the names status uses:
 | `requested_weight` | The largest `run --weight` of its runs not in force, if any. |
 | `weight_source` | `standing` (`set --project`), `capped` (by `--max-weight`) or `submitted`. |
 | `memory_need_bytes`, `memory_need_source` | The memory one task needs and where it comes from (`learned`, `declared`, `pinned` or `cap`), from a running run first. Absent: memory never holds it. |
-| `memory_p90_bytes`, `memory_samples` | With a need: the job's learned p90 peak and how many tasks it comes from. |
+| `memory_p90_bytes`, `memory_samples` | With a need: the learned p90 peak and how many tasks it comes from, counting only the clean exits that run may learn from (peaks under a `--memory-max` at least as large as its own). |
 | `memory_bytes`, `memory_tasks` | Memory its running tasks use now, and how many of them reported a reading. |
 
 Each overview also carries `label_limits` (standing `set --job` limits for

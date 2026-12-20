@@ -25,6 +25,8 @@ struct Solo: Codable, Equatable {
     // A solo given --on that got its CPUs: other runs keep the rest.
     var cpus: String?
     /// While other work has its interlude before this solo may start draining (v0.5.0).
+    /// The pool sends the interlude as phase "waiting" with interlude_ms, so a v0.4.11
+    /// app keeps reading the feed; decoding turns that into phase "interlude".
     var interlude_ms: Int?
     var exclusive: Bool { state == "active" || state == "ending" }
     /// The phases a feed may name. An unknown phase means a feed the app can't read.
@@ -41,6 +43,27 @@ struct Solo: Codable, Equatable {
         case "ending": return "Solo ending" + on
         default: return "Unknown solo state"
         }
+    }
+}
+
+extension Solo {
+    private enum Keys: String, CodingKey {
+        case id, label, state, why, draining, ordinary_turns, oldest_start_ms, oldest_job, cpus, interlude_ms
+    }
+    /// Reads a solo as the feed and status send it. A waiting solo with time left in an
+    /// interlude is in the interlude; a v0.5.0 pool before the review named that phase itself.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let state = try c.decode(String.self, forKey: .state)
+        let interlude = try c.decodeIfPresent(Int.self, forKey: .interlude_ms)
+        self.init(id: try c.decode(Int.self, forKey: .id), label: try c.decode(String.self, forKey: .label),
+                  state: state == "waiting" && (interlude ?? 0) > 0 ? "interlude" : state,
+                  why: try c.decodeIfPresent(String.self, forKey: .why),
+                  draining: try c.decodeIfPresent(Int.self, forKey: .draining),
+                  ordinary_turns: try c.decodeIfPresent(Int.self, forKey: .ordinary_turns),
+                  oldest_start_ms: try c.decodeIfPresent(Int.self, forKey: .oldest_start_ms),
+                  oldest_job: try c.decodeIfPresent(Int.self, forKey: .oldest_job),
+                  cpus: try c.decodeIfPresent(String.self, forKey: .cpus), interlude_ms: interlude)
     }
 }
 

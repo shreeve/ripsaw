@@ -491,6 +491,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		}
 		s.watchExit(t, r.pid)
 	}
+	s.reweighGroups() // Restore applied --max-weight to busy projects
 	return nil
 }
 

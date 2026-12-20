@@ -2,6 +2,7 @@ package pool
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,10 +18,12 @@ type Standing struct {
 	Memory    []LabelPeaks   `json:"memory,omitempty"` // least recently used first
 }
 
-// LabelPeaks are a label's recent task peaks in bytes, oldest first.
+// LabelPeaks are a label's recent task peaks in bytes, oldest first, and
+// the hard limit each ran under, zero for none.
 type LabelPeaks struct {
 	Label string   `json:"label"`
 	Peaks []uint64 `json:"peaks"`
+	Caps  []uint64 `json:"caps"`
 }
 
 // Standing copies the standing state and clears Changed.
@@ -30,7 +33,11 @@ func (p *Pool) Standing() Standing {
 	s := Standing{MaxWeight: p.maxWeight, SoloGap: &gap, Weights: p.ProjectWeights()}
 	for label, w := range p.profiles {
 		if len(w.ring) > 0 {
-			s.Memory = append(s.Memory, LabelPeaks{label, w.list()})
+			v := LabelPeaks{Label: label}
+			for _, x := range w.list() {
+				v.Peaks, v.Caps = append(v.Peaks, x.peak), append(v.Caps, x.cap)
+			}
+			s.Memory = append(s.Memory, v)
 		}
 	}
 	slices.SortFunc(s.Memory, func(a, b LabelPeaks) int {
@@ -42,39 +49,64 @@ func (p *Pool) Standing() Standing {
 // Changed reports whether the standing state changed since it was read.
 func (p *Pool) Changed() bool { return p.changed }
 
-// SetStanding loads a standing state into a pool with no jobs.
+// SetStanding loads a standing state into a pool with no jobs. An invalid
+// value is left out, its default applies, and the error names it; every
+// valid value still applies. A label's peaks without their hard limits come
+// from a v0.5.0 build that learned from failed tasks too, and are dropped.
 func (p *Pool) SetStanding(s Standing) error {
 	if len(p.Jobs) != 0 {
 		return fmt.Errorf("standing state needs an empty pool")
 	}
+	var bad []error
+	p.maxWeight = DefaultMaxWeight
 	if s.MaxWeight < 0 || s.MaxWeight > WeightLimit {
-		return fmt.Errorf("invalid weight limit %d", s.MaxWeight)
-	}
-	for name, w := range s.Weights {
-		if w < 1 || w > WeightLimit {
-			return fmt.Errorf("invalid weight %d for project %q", w, name)
-		}
-	}
-	if g := s.SoloGap; g != nil && (*g < 0 || *g > MaxSoloGap) {
-		return fmt.Errorf("invalid solo gap %d%%", *g)
+		bad = append(bad, fmt.Errorf("invalid weight limit %d", s.MaxWeight))
+	} else {
+		p.maxWeight = cmp.Or(s.MaxWeight, DefaultMaxWeight)
 	}
 	p.soloGap = DefaultSoloGap
-	if s.SoloGap != nil {
-		p.soloGap = *s.SoloGap
+	if g := s.SoloGap; g != nil && (*g < 0 || *g > MaxSoloGap) {
+		bad = append(bad, fmt.Errorf("invalid solo gap %d%%", *g))
+	} else if g != nil {
+		p.soloGap = *g
 	}
-	p.maxWeight = cmp.Or(s.MaxWeight, DefaultMaxWeight)
-	p.weights = maps.Clone(s.Weights)
+	p.weights = nil
+	for _, name := range slices.Sorted(maps.Keys(s.Weights)) {
+		if w := s.Weights[name]; w < 1 || w > WeightLimit {
+			bad = append(bad, fmt.Errorf("invalid weight %d for project %q", w, name))
+		} else {
+			if p.weights == nil {
+				p.weights = make(map[string]int)
+			}
+			p.weights[name] = w
+		}
+	}
 	clear(p.profiles)
 	for _, v := range s.Memory[max(0, len(s.Memory)-maxProfiles):] {
-		w := p.profile(v.Label)
-		for _, peak := range v.Peaks[max(0, len(v.Peaks)-peakWindow):] {
-			if peak > MaxMemoryNeed {
-				return fmt.Errorf("invalid memory peak %d for %q", peak, v.Label)
+		if len(v.Caps) == 0 {
+			continue
+		}
+		if len(v.Caps) != len(v.Peaks) {
+			bad = append(bad, fmt.Errorf("%d memory peaks with %d limits for %q", len(v.Peaks), len(v.Caps), v.Label))
+			continue
+		}
+		var keep []sample
+		for i, peak := range v.Peaks {
+			if peak > MaxMemoryNeed || v.Caps[i] > MaxMemoryNeed {
+				bad = append(bad, fmt.Errorf("invalid memory peak %d (limit %d) for %q", peak, v.Caps[i], v.Label))
+				continue
 			}
-			w.add(peak)
+			keep = append(keep, sample{peak, v.Caps[i]})
+		}
+		if len(keep) == 0 {
+			continue
+		}
+		w := p.profile(v.Label)
+		for _, x := range keep[max(0, len(keep)-peakWindow):] {
+			w.add(x)
 		}
 		p.seq++
 		w.used = p.seq
 	}
-	return nil
+	return errors.Join(bad...)
 }
