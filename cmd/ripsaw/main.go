@@ -26,7 +26,8 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
              [-r retries] [-t duration] [--weight n] [--memory-max size]
              [--memory-need size[!]] [--disk-need size] [--on cpus]
-             [--solo [--why reason]] [--after ID]... [--progress | --detach] -- command [args...]
+             [--solo [--why reason]] [--after ID]... [--jobserver [--jobserver-max n]]
+             [--progress | --detach] -- command [args...]
   ripsaw run --host NAME|auto [--tag T]... [--dir D] [run options] -- command [args...]
   ripsaw hosts [--json]
   ripsaw status [--json]
@@ -193,6 +194,7 @@ func cli(args []string) int {
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		f.IntVar(&r.IndexBase, "index-base", 0, "number this batch's tasks from B+1 in RIPSAW_INDEX, as one slice of a larger batch")
 		f.IntVar(&r.CountTotal, "count-total", 0, "RIPSAW_COUNT for a slice: the size of the whole batch (default --index-base plus -n)")
+		jobserver := addJobserverFlags(f)
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
@@ -224,6 +226,11 @@ func cli(args []string) int {
 			return fail(1, err)
 		}
 		r.Env = os.Environ()
+		stop, err := jobserver.start(&r)
+		if err != nil {
+			return fail(2, err)
+		}
+		defer stop()
 		if os.Getenv("RIPSAW_ACTIVE") == "1" {
 			if on != "" {
 				return fail(2, "request --on on the outermost run")
@@ -426,6 +433,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 				return
 			}
 			fmt.Fprintf(os.Stderr, "\nripsaw: %v received, leaving %s. The pool cancels a job whose client disconnects.\n", sig, jobName(job.Load()))
+			closeJobserver()
 			signal.Reset(sig)
 			syscall.Kill(os.Getpid(), sig.(syscall.Signal))
 		}()

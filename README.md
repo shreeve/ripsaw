@@ -16,7 +16,8 @@
   <a href="#try-it">Try it</a> ·
   <a href="RUNNERS.md">Agent guide</a> ·
   <a href="#commands">CLI reference</a> ·
-  <a href="https://github.com/shreeve/ripsaw/releases/latest">Releases</a>
+  <a href="https://github.com/shreeve/ripsaw/releases/latest">Releases</a> ·
+  <a href="LICENSE">MIT license</a>
 </p>
 
 A build can use six CPUs while compiling, drop to zero while waiting for a file, then use six again. Counting it as one running process misses both extremes. Now imagine three coding agents doing that in separate worktrees.
@@ -76,6 +77,10 @@ ripsaw run -- echo 'Hello from Ripsaw'
 
 Keep the PATH line in your shell profile if needed. For an offline install or a pinned version, see [installation options](#installation-options).
 
+**Homebrew.** Each release also carries a formula, `ripsaw.rb`: `curl -fsSLO https://github.com/shreeve/ripsaw/releases/latest/download/ripsaw.rb && brew install --formula ./ripsaw.rb`. Update a Homebrew install with `brew upgrade`, not `ripsaw update`. See [contrib/homebrew](contrib/homebrew/README.md).
+
+**From source.** With Go 1.24 or later, `go install github.com/shreeve/ripsaw/cmd/ripsaw@latest` builds the CLI into `$(go env GOPATH)/bin`. Use `ripsaw update` only for installs made by the installer.
+
 ## Try it
 
 Run this in a quiet shell. Three commands go to sleep. Check their CPU use, then submit a fourth command while the first three are still alive.
@@ -108,6 +113,27 @@ The prefix before `:` identifies the project for fairness. Here the build and li
 > Use the shared Ripsaw pool for builds and tests. From the project directory, wrap the usual foreground command once with `ripsaw run --` and preserve its flags. Use `-n N` only for independent inputs. If blocked, inspect `ripsaw status --json` and explain the job’s `held` reason. Leave shared settings alone, keep the client connected, and report the exit code.
 
 The [runner guide](RUNNERS.md) includes a complete agent prompt, batch patterns, cancellation rules, and checks for uncertain results.
+
+### Share builds through a jobserver
+
+Three `make -j10` builds admitted in quiet moments can still run 30 compilers at once. With `--jobserver`, drop `-j` and let the pool size each build:
+
+```sh
+ripsaw run --jobserver -l app:build -- make
+ripsaw run --jobserver -l app:build -- ninja -C out
+ripsaw run --jobserver -l app:build -- cargo build --release
+```
+
+The command gets a GNU make jobserver in `MAKEFLAGS` and `CARGO_MAKEFLAGS` (`--jobserver-auth=fifo:PATH`). Every jobserver client runs one job for free and takes a token for each extra job. About twice a second the client asks the pool for its available CPUs. While some are spare and nothing queued waits for them, it adds tokens: half the spare CPUs at a time, and only once the build has used the ones it has. While the pool is over budget, or another task waits for a CPU, it takes tokens back as the build returns them. So a build grows into idle CPUs and shrinks when other work arrives, and three builds share the host instead of each running `-j10`. `--jobserver-max N` caps the build at N jobs, its free one included (default: the host's CPUs). The FIFO is private to that one run and removed when the client exits; one left by a killed client is removed by the next `--jobserver` run.
+
+| Tool | Works | Notes |
+| --- | --- | --- |
+| GNU make 4.4 or newer | yes | Verified with 4.4.1. On macOS install it with Homebrew (`gmake`). |
+| macOS `/usr/bin/make` (3.81) | no | Ignores the FIFO and runs one job at a time. |
+| ninja 1.13 or newer | yes | Verified with 1.13.2. Prints `Jobserver mode detected`. |
+| cargo, rustc | yes | Verified with cargo 1.98 (Linux) and 1.100 (macOS). Build scripts see `CARGO_MAKEFLAGS`. |
+
+An explicit `-jN` on the command line overrides the jobserver: make warns `-jN forced in submake`. Tokens limit jobs, not memory; keep `--memory-need` for heavy links. `--jobserver` needs the client attached, so it cannot be combined with `--detach`, and only the outermost `ripsaw run` can serve one. An older pool cannot report its CPUs; the build then runs one job at a time and the client says so.
 
 ### Batch independent inputs
 
@@ -226,6 +252,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --on 6` | Choose an exact CPU list or [named group](PLATFORMS.md#linux-cpu-placement) on Linux. |
 | `run --weight N` | Ask for a project weight when its first job arrives, at most the pool's `--max-weight` (4 unless set). The weight holds while the project remains active, unless `set --project` sets one. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
+| `run --jobserver [--jobserver-max N]` | Give make, ninja or cargo a [jobserver](#share-builds-through-a-jobserver) that follows the pool's spare CPUs. |
 | `run --progress` | Print counts and throughput to stderr. |
 | `run --host NAME\|auto` | Run on another host from the [host list](#run-on-other-hosts) over ssh. `auto` picks the host with the most CPUs to spare and spreads `-n` over several. |
 | `run --index-base B --count-total N` | Number this batch's tasks B+1 onward, with `RIPSAW_COUNT` N, as one slice of a larger batch. |
@@ -517,3 +544,7 @@ GitHub and in the Mac app's update window. From a clean checkout, run
 The policy in [internal/pool](internal/pool) takes explicit times and readings. [internal/meter](internal/meter) supplies platform data. [internal/cgroup](internal/cgroup) reads CPU limits and manages delegated Linux workers. [cmd/ripsaw](cmd/ripsaw) owns execution, the private Unix socket and the terminal.
 
 A separate [Lean 4 model](lean) checks admission, refunds, memory pressure, solo access and the tradeoff between bounded concurrency and idle capacity. CI also compares the Go scheduler with cases generated from those definitions. Lean is optional for Go development.
+
+## License
+
+Ripsaw is released under the [MIT license](LICENSE). Copyright (c) 2026 Steve Shreeve.

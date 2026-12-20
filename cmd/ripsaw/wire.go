@@ -68,6 +68,9 @@ type reply struct {
 	MaxLabel   int    `json:"max_label,omitempty"`
 	MemoryNeed uint64 `json:"memory_need_bytes,omitempty"`
 	Cancelled  int    `json:"cancelled,omitempty"`
+
+	// A jobserver's reading of the pool's CPUs.
+	CPU *cpuReading `json:"cpu,omitempty"`
 }
 
 func endpoint() (string, error) { return poolEndpoint(true) }

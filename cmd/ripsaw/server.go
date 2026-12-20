@@ -573,6 +573,8 @@ func (s *server) request(c *client) (stop bool) {
 		}
 	case "status":
 		c.finish(reply{Status: s.status()})
+	case "cpu":
+		c.finish(reply{CPU: s.cpuReading(c.pid())})
 	case "set":
 		d := c.Changes
 		if d.ProjectWeight != nil {

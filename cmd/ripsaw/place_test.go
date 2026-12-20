@@ -276,7 +276,7 @@ func TestRunScriptFollowsConnection(t *testing.T) {
 		code, _ := runOn(ctx, localShell, h, runScript(h, "/", "", "", []string{"run", "sleep"}, false), os.Stdout, os.Stderr)
 		done <- code
 	}()
-	waitFor(t, exe+".pid")
+	waitForFile(t, exe+".pid")
 	cancel()
 	select {
 	case code := <-done:
@@ -286,10 +286,10 @@ func TestRunScriptFollowsConnection(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the remote client outlived its connection")
 	}
-	waitFor(t, exe+".term")
+	waitForFile(t, exe+".term")
 }
 
-func waitFor(t *testing.T, path string) {
+func waitForFile(t *testing.T, path string) {
 	t.Helper()
 	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
