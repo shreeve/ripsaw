@@ -3,8 +3,12 @@
 class Ripsaw < Formula
   desc "Shared CPU budget for builds, tests and AI coding agents"
   homepage "https://github.com/shreeve/ripsaw"
-  version "@VERSION@"
   license "MIT"
+
+  livecheck do
+    url :stable
+    strategy :github_latest
+  end
 
   on_macos do
     on_arm do

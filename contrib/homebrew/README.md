@@ -13,19 +13,22 @@ curl -fsSLO https://github.com/shreeve/ripsaw/releases/latest/download/ripsaw.rb
 brew install --formula ./ripsaw.rb
 ```
 
-## Publishing to a tap (not set up yet)
+## Publishing to the tap (not set up yet)
 
-`brew install shreeve/tap/ripsaw` needs a public repository named
-`shreeve/homebrew-tap` holding `Formula/ripsaw.rb`. Creating it needs the
-owner's approval. Once it exists, each release needs the new `ripsaw.rb` copied
-into it, by hand or by a step at the end of the `publish` job that:
+The tap repository already exists: `shreeve/homebrew-tap`, which holds `cpuq`
+and other formulae. `brew install shreeve/tap/ripsaw` needs `Formula/ripsaw.rb`
+added there, which needs the owner's approval. After that, each release needs
+the new `ripsaw.rb` copied in, by hand or by a final step in the `publish` job
+that:
 
 1. checks out `shreeve/homebrew-tap` with a token that can push to it: a
    fine-grained personal access token or deploy key, limited to that repository
    and stored as a secret such as `HOMEBREW_TAP_TOKEN` (the workflow's own
    `GITHUB_TOKEN` cannot write to another repository);
 2. copies `dist/ripsaw.rb` to `Formula/ripsaw.rb`;
-3. commits "ripsaw X.Y.Z" and pushes.
+3. commits "Update Ripsaw to X.Y.Z" and pushes.
+
+Add a `ripsaw` entry to the tap's README at the same time.
 
 Run `brew audit --strict --online shreeve/tap/ripsaw` and
 `brew test shreeve/tap/ripsaw` after the first publish.
