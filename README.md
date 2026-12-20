@@ -221,14 +221,14 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --max N` | Limit live tasks in this job. No CPUs are set aside. |
 | `run --max-label N` | Limit live tasks across all jobs with the same full label. |
 | `run --memory-max 8G` | Apply a per-attempt memory ceiling on [delegated Linux](PLATFORMS.md#linux-pool-controls) or [macOS](PLATFORMS.md#macos-memory-watchdog). Without `--memory-need` it is also the memory each start waits for. |
-| `run --memory-need 6G` | Start each task only when that much memory is free, after what running tasks may still grow into. See [memory need](PLATFORMS.md#memory-need). |
+| `run --memory-need 6G` | Start each task only when that much memory is free, after what running tasks may still grow into. Once five tasks of the label have run, what they used replaces it; `6G!` pins it. See [memory need](PLATFORMS.md#memory-need). |
 | `run --disk-need 5G` | Start each task only when the working directory's filesystem has that much free, beyond what running tasks with a need may still write there and the host's reserve (`set --disk-reserve 15G`, 2 GiB unless set). See [disk need](PLATFORMS.md#disk-need). |
 | `run --on 6` | Choose an exact CPU list or [named group](PLATFORMS.md#linux-cpu-placement) on Linux. |
-| `run --weight N` | Set the project weight when its first job arrives. The weight holds while the project remains active. |
+| `run --weight N` | Ask for a project weight when its first job arrives, at most the pool's `--max-weight` (4 unless set). The weight holds while the project remains active, unless `set --project` sets one. |
 | `run -r N -t 30s` | Retry each failure up to N times behind fresh tasks. Timeout applies to each attempt. Both options default to off. |
 | `run --progress` | Print counts and throughput to stderr. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The job survives client exit. Read `result.json` for the actual result. |
-| `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle` or `--disk`. Add `--json` for a machine-readable snapshot. |
+| `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle`, `--disk`, `--max-weight` or `--solo-gap`. Add `--json` for a machine-readable snapshot. |
 | `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, jobs and tasks. |
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and job completion events. Use `--interval 1s` for a quieter feed. |
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. The pool hands over at once. |
@@ -237,8 +237,9 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `cancel --waiting ID [LABEL]` | Drop only the job's unstarted tasks. Running tasks finish; the job ends with them. |
 | `history [-n N] [--json] [ID]` | List recently ended jobs, newest first, or show one job's full record, without a running pool. See [job history](#job-history). |
 | `set --job ID --max N` | Change a running job's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
-| `set --job ID --memory-need SIZE` | Change a running job's `--memory-need`. `0` or `none` removes it, so `--memory-max` is the need again. May be combined with `--max`. |
+| `set --job ID --memory-need SIZE` | Change a running job's `--memory-need`; `SIZE!` pins it. `0` or `none` removes it, so the learned need or `--memory-max` applies. May be combined with `--max`. |
 | `set --label L --max-label N` | Set a standing `--max-label` for that exact label. It applies to outstanding and later jobs until set to `none`. |
+| `set --project P --weight N` | Give project P a standing weight at once, even with jobs outstanding. It beats any `run --weight` and is kept across restarts until set to `none`. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while jobs remain. |
 
@@ -251,12 +252,15 @@ ripsaw set --job 704 --max 4          # let job 704 run four tasks at once
 ripsaw set --job 704 --max none       # remove its limit
 ripsaw set --job 704 --memory-need 1G # its tasks need 1G, not their 8G --memory-max
 ripsaw set --label app:test --max-label 2
+ripsaw set --project rig --weight 8   # rig's next starts come first, now
 ripsaw cancel --waiting 704 app:test  # drop what has not started; let the rest finish
 ```
 
 `set --job` changes one job's `--max` or `--memory-need` in place, or both at once. A higher limit starts more tasks on the next scheduling pass. A lower one never stops a task: new starts wait until the live count drops below it. It is refused for an unknown or finished job. Status (`jobs[].max`, `max_label`), the watch feed and `result.json` (`max`, `max_label`) show the current value, and the job's own client gets a notice.
 
-A new `--memory-need` takes effect on the next scheduling pass too: a lower need starts waiting tasks at once if they now fit, so a job whose `--memory-max` far exceeds its real use need not be cancelled and resubmitted. The job's running tasks set aside memory by the new need at once. A need above the job's `--memory-max` is refused, since a task can never use it. A task's largest measured use still wins: a need lowered below it stays at that use. Status (`jobs[].memory_need_bytes`) and `result.json` (`memory_need_bytes`) show the need in force.
+A new `--memory-need` takes effect on the next scheduling pass too: a lower need starts waiting tasks at once if they now fit, so a job whose `--memory-max` far exceeds its real use need not be cancelled and resubmitted. The job's running tasks set aside memory by the new need at once. A need above the job's `--memory-max` is refused, since a task can never use it. Like a submitted need, it gives way to the [learned need](PLATFORMS.md#memory-need) once the label has one, unless pinned with a trailing `!` (`--memory-need 2G!`); the reply says so. Status (`jobs[].memory_need_bytes`, `memory_need_source`) and `result.json` (`memory_need_bytes`) show the need in force.
+
+`set --project` gives a project a standing weight. It applies at once to the project's outstanding jobs, its cgroup's `cpu.weight` on delegated Linux, and later submissions, and it beats any `run --weight`. The project's recent CPU time is rescaled as for a new batch, so it neither jumps the queue nor stalls: its next starts follow the new weight within a few seconds. `--weight none` returns the weight to the project's submissions. A submitted `--weight` is clamped to `set --max-weight N` (default 4), so no submitter can take most of a shared host by asking; the host owner raises the limit or sets project weights. Standing weights, `--max-weight` and `--solo-gap` are kept in `state.json` beside the pool's socket, so they survive restarts and updates. Status shows a `Project weights` line with each standing weight and each clamped request, and JSON adds `project_weights`, `max_weight` and `jobs[].requested_weight`.
 
 `set --label` sets a standing limit for that exact label. It replaces `--max-label` on every outstanding job with the label and also holds later submissions, after those jobs finish. A later submission can ask a lower `--max-label` while it is outstanding; a higher one is capped. `--max-label none` removes the standing limit and the outstanding jobs' values. A label with no outstanding job is accepted, and the reply says the limit applies to later submissions, so check the spelling. Status lists standing limits (`label_limits`, and a `Label limits` line).
 
@@ -266,7 +270,7 @@ Standing limits survive `ripsaw update`, and an idle pool with one does not exit
 
 ## Job history
 
-Every job that ends, succeeded, failed or cancelled, leaves one JSON line in `jobs.jsonl` beside the pool's socket (`$RIPSAW_HOME`, or `ripsaw` in your user cache directory), so it outlives an idle pool. The record holds the ID, label, command, working directory, submit, first start and end times, task counts, outcome, exit code and reason, the submitting client's PID, and for a cancellation the PID and directory of the client that ran `cancel`. It never holds the environment. `ripsaw history` lists the last 20 jobs: ID, outcome, end time, label, directory and the start of the command. `ripsaw history 704` prints one job's full record, `-n` shows more, and `--json` prints the records as stored. The first start and end time bound when a job ran, so two jobs that ran at once can be told apart afterwards; a job cancelled before any task started has no start. Job IDs restart with the pool, so an ID shows its newest job unless `-n` asks for more. Past 4 MiB the file moves to `jobs.jsonl.1`, replacing the older one. A record that cannot be written is dropped and never delays work.
+Every job that ends, succeeded, failed or cancelled, leaves one JSON line in `jobs.jsonl` beside the pool's socket (`$RIPSAW_HOME`, or `ripsaw` in your user cache directory), so it outlives an idle pool. The record holds the ID, label, command, working directory, submit, first start and end times, task counts, outcome, exit code and reason, the submitting client's PID, for a cancellation the PID and directory of the client that ran `cancel`, and the largest memory peak of its tasks and their p90 (`memory_peak`, `memory_p90`). It never holds the environment. `ripsaw history` lists the last 20 jobs: ID, outcome, end time, label, directory and the start of the command. `ripsaw history 704` prints one job's full record, `-n` shows more, and `--json` prints the records as stored. The first start and end time bound when a job ran, so two jobs that ran at once can be told apart afterwards; a job cancelled before any task started has no start. Job IDs restart with the pool, so an ID shows its newest job unless `-n` asks for more. Past 4 MiB the file moves to `jobs.jsonl.1`, replacing the older one. A record that cannot be written is dropped and never delays work.
 
 ## Adjust a running pool
 
@@ -282,7 +286,7 @@ ripsaw status --json
 
 `set` starts a pool if needed. Only supplied fields change, together in one operation. Lowering a limit pauses new starts as needed. Running tasks keep their PIDs and the queue keeps its place. Raising a limit can release queued work immediately. CPU measurement stays active even with a fixed concurrency limit.
 
-Settings last for the life of that pool. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `ripsaw serve --trace` when no pool is running.
+Settings last for the life of that pool, except `--max-weight`, `--solo-gap` and `--disk-reserve`, which are kept for later pools. Use `set --idle 0` to keep it alive until stopped. For foreground diagnostics, start `ripsaw serve --trace` when no pool is running.
 
 ## When storage is busy
 
@@ -324,7 +328,7 @@ ripsaw: note: solo waits for 2 running tasks; oldest is emdb:test job 525, runni
 
 A task without `-t` gives no bound (`no time limit`). `status --json` carries the same line in `solo.wait`.
 
-Solo requests run in arrival order. When one ends, every ordinary job waiting at that moment gets a chance to launch one attempt before the next solo takes over. New arrivals cannot extend that turn. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
+Solo requests run in arrival order. When one that ran on the whole pool ends while ordinary work waits, an **interlude** opens: ordinary jobs run as usual, and the next solo may not take the pool until it ends, after `max(30s, run × gap / (1 − gap))` where run is the solo's own run time and gap is `set --solo-gap` (25% unless set). So back-to-back solos leave ordinary work at least that share of the time. The interlude ends early once no ordinary job waits. Every ordinary job waiting when the solo ended still gets at least one start before the next solo takes over; new arrivals cannot extend that turn. `set --solo-gap 0` keeps only those turns. A partitioned solo opens no interlude. Status shows `SOLO job 9 (perf:timing) waits for the interlude (2m14s left) so other work can run.` and `solo.interlude_ms`. A long-running task can delay a solo run, and a long solo run can delay everyone else. Use `cancel ID` to withdraw a request or end a run. A timeout (`-t`) applies to each running attempt. Solo access covers only commands in the same pool. Other programs can still affect timings.
 
 ### Reserve some CPUs instead of the pool
 

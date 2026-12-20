@@ -150,6 +150,22 @@ detached job and a stream of new submissions across the switch
 (`TestHandoverKeepsConnectedJob`), a failed check or exec
 (`TestHandoverRollback`) and a delegated cgroup pool (`TestDelegatedPool`).
 
+## Declared needs held memory nobody used
+
+On burst on 2026-12-19, reservations, not CPU, limited the host: free minus reserved memory stayed at 1–5 GiB while 16–62 CPUs idled and thousands of tasks waited for `memory turn`. Tasks used 35–60% of what they reserved; emdb:check declared 1 GiB and used at most 0.18 GiB. The need only ever rose, to the largest use any task of the job reached, so one outlier inflated every later task, and rig's one-task jobs each started again from the declared worst case. That is the recurring mistake above in a new form: a past peak charged as every task's future use.
+
+A label's need is now learned from its recent tasks' p90 peak, with a 25% margin, and replaces the declared need once five tasks have run; `N!` pins a need for a known-spiky workload. `--memory-max` and the pressure guard still stop a task that grows past its reservation. See [learned memory needs](DESIGN.md#learned-memory-needs). Thanks to the 12-19 review for the snapshots.
+
+## Back-to-back solos idled a host
+
+On pup on 2026-12-19, Emdb's host-wide disk-timing solos ran one after another all day, and the host was 91–97% idle in many hours while Rig and Trig waited 26 job-hours. Each solo was correct, and so was the turn rule from [a chain of short measurements](#a-chain-of-short-measurements): each waiting job got one start between solos. A batch got one task per solo, and each solo then drained that task. The turn bounded who starts next, not how much of the host ordinary work gets.
+
+A host-wide solo that ran now leaves an [interlude](DESIGN.md#interludes-between-solos) of at least 30 seconds and 25% of the time to ordinary work, which runs as usual. The turns remain as a floor. Test the share with back-to-back solos and a waiting batch, the early end when nothing waits, and a solo submitted just after the release, as a loop does.
+
+## A submitter set its own priority
+
+On burst on 2026-12-19, Emdb ran at `--weight 60` against Rig's 1, and a project's weight could change only when it had nothing outstanding. The only lever for urgent Rig work was capping Emdb's jobs by hand, which freed no memory until their running tasks ended. A submitted weight is now clamped to `--max-weight` (default 4), and `set --project` changes a weight at once and keeps it. See [project weights](DESIGN.md#project-weights).
+
 ## How to recognize a regression
 
 Start with one question. **Which queued command could safely run right now,
