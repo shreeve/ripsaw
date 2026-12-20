@@ -5,7 +5,6 @@ import (
 	"context"
 	"flag"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -96,17 +95,28 @@ func TestRankHosts(t *testing.T) {
 	}
 }
 
-// A fan-out uses the hosts with CPUs to spare, or the best one.
+// A fan-out uses the hosts with CPUs to spare, or the best one. It leaves
+// out a host whose pool predates v0.5.0, which cannot number a share; if one
+// host would be left, the batch runs on the best host alone.
 func TestParticipants(t *testing.T) {
 	ranked := []hostView{{Name: "a", Score: 9}, {Name: "b", Score: 0.5}, {Name: "c", Score: 0}, {Name: "d", Score: -4}}
-	if got := participants(ranked, 100); len(got) != 2 || got[1].Name != "b" {
-		t.Fatal(got)
+	if got, old := participants(ranked, 100); len(got) != 2 || got[1].Name != "b" || old != nil {
+		t.Fatal(got, old)
 	}
-	if got := participants(ranked, 1); len(got) != 1 {
+	if got, _ := participants(ranked, 1); len(got) != 1 {
 		t.Fatal("one task goes to one host:", got)
 	}
-	if got := participants(ranked[2:], 100); len(got) != 1 || got[0].Name != "c" {
+	if got, _ := participants(ranked[2:], 100); len(got) != 1 || got[0].Name != "c" {
 		t.Fatal("the best host when none has CPUs to spare:", got)
+	}
+	mixed := []hostView{{Name: "pup", Score: 12, Version: "v0.4.11"}, {Name: "a", Score: 9, Version: "v0.5.0"},
+		{Name: "b", Score: 5, Version: "9a23cca"}, {Name: "c", Score: 3}, {Name: "d", Score: 2, Version: "v0.5.1"}}
+	got, old := participants(mixed, 100)
+	if len(got) != 4 || got[0].Name != "a" || !reflect.DeepEqual(old, []string{"pup (v0.4.11)"}) {
+		t.Fatal(got, old)
+	}
+	if got, old = participants(mixed[:2], 100); len(got) != 1 || got[0].Name != "pup" || old != nil {
+		t.Fatal("one new host left: the best host alone, which needs no --index-base:", got, old)
 	}
 }
 
@@ -124,14 +134,14 @@ func TestChunkSize(t *testing.T) {
 func TestPullChunks(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[int]int{}
-	results := pullChunks(context.Background(), 2, 100, 5, func(_ context.Context, host int, c chunk) (int, bool) {
+	results := pullChunks(context.Background(), 2, 100, 5, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		mu.Lock()
 		for i := c.base + 1; i <= c.base+c.n; i++ {
 			seen[i]++
 		}
 		mu.Unlock()
 		time.Sleep(time.Duration(1+host*15) * time.Millisecond)
-		return 0, false
+		return 0, ran
 	})
 	taken := [2]int{}
 	for _, r := range results {
@@ -151,32 +161,130 @@ func TestPullChunks(t *testing.T) {
 		}
 	}
 
-	results = pullChunks(context.Background(), 2, 40, 4, func(_ context.Context, host int, c chunk) (int, bool) {
+	results = pullChunks(context.Background(), 2, 40, 4, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		time.Sleep(2 * time.Millisecond)
 		if host == 1 {
-			return 255, true
+			return 255, lost
 		}
-		return 0, false
+		return 0, ran
 	})
-	lost, done := 0, 0
+	gone, done := 0, 0
 	for _, r := range results {
 		if r.host == 1 {
-			lost += r.chunk.n
+			gone += r.chunk.n
 		} else {
 			done += r.chunk.n
 		}
 	}
-	if lost > 2*4 || lost+done != 40 {
-		t.Fatalf("a lost host keeps pulling: lost %d, done %d", lost, done)
+	if gone > 2*4 || gone+done != 40 {
+		t.Fatalf("a lost host keeps pulling: lost %d, done %d", gone, done)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	results = pullChunks(ctx, 1, 40, 4, func(context.Context, int, chunk) (int, bool) {
+	results = pullChunks(ctx, 1, 40, 4, func(context.Context, int, chunk) (int, chunkEnd) {
 		cancel()
-		return 130, false
+		return 130, ran
 	})
 	if len(results) > 2 {
 		t.Fatal("a cancelled fan-out starts no more chunks:", len(results))
+	}
+}
+
+// A host that fails before its pool admits a chunk (down, an older ripsaw,
+// no such directory) fails in milliseconds. It must not swallow the batch:
+// it takes no more chunks, and the ones it refused run elsewhere, even the
+// last ones, while other hosts are still busy. Only real task failures make
+// the batch's exit code.
+func TestPullChunksRefused(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[int]int{}
+	results := pullChunks(context.Background(), 3, 40, 3, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+		if host == 0 {
+			return 125, refused
+		}
+		mu.Lock()
+		for i := c.base + 1; i <= c.base+c.n; i++ {
+			seen[i]++
+		}
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		return 0, ran
+	})
+	bad := 0
+	for _, r := range results {
+		if r.host == 0 {
+			bad++
+			if !r.refused {
+				t.Fatal("not marked refused", r)
+			}
+		}
+	}
+	if bad > inFlight || len(seen) != 40 {
+		t.Fatalf("the failing host took %d chunks; %d of 40 indices ran", bad, len(seen))
+	}
+	for i, n := range seen {
+		if n != 1 {
+			t.Fatalf("index %d ran %d times", i, n)
+		}
+	}
+	var out strings.Builder
+	hosts := []hostView{{Name: "nodir"}, {Name: "a"}, {Name: "b"}}
+	if code := summarize(&out, hosts, results, 40); code != 0 || !strings.Contains(out.String(), "nodir: left out after") ||
+		strings.Contains(out.String(), "never started") {
+		t.Fatal(code, out.String())
+	}
+
+	// A chunk refused at the end, after the others finished their share,
+	// still goes to a host that is left.
+	results = pullChunks(context.Background(), 2, 4, 1, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+		if host == 0 {
+			time.Sleep(30 * time.Millisecond)
+			return 2, refused
+		}
+		return 0, ran
+	})
+	ran := 0
+	for _, r := range results {
+		if !r.refused {
+			ran += r.chunk.n
+		}
+	}
+	if ran != 4 {
+		t.Fatal("late refusals were dropped:", results)
+	}
+
+	// Every host refused: nothing ran, and the refusal's code is the batch's.
+	results = pullChunks(context.Background(), 2, 10, 2, func(context.Context, int, chunk) (int, chunkEnd) { return 2, refused })
+	out.Reset()
+	if code := summarize(&out, hosts[:2], results, 10); code != 2 || !strings.Contains(out.String(), "10 of 10 tasks never started") {
+		t.Fatal(code, out.String())
+	}
+}
+
+// The marker is taken out of a chunk's stderr wherever it lands, even in
+// the middle of a task's partial line, and split across writes.
+func TestLineWriterMarker(t *testing.T) {
+	var mu sync.Mutex
+	var out bytes.Buffer
+	w := &lineWriter{mu: &mu, w: &out, prefix: "a: ", marker: []byte(admittedMarker)}
+	half := len(admittedMarker) / 2
+	w.Write([]byte("one\npar"))
+	w.Write([]byte(admittedMarker[:half]))
+	w.Write([]byte(admittedMarker[half:] + "tial\n"))
+	w.flush()
+	if !w.seen || out.String() != "a: one\na: partial\n" {
+		t.Fatalf("%v %q", w.seen, out.String())
+	}
+}
+
+// --dir resolves the same way here as on a remote host: from the home
+// directory unless absolute.
+func TestLocalDir(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	for in, want := range map[string]string{"~": "/home/me", "~/x": "/home/me/x", "rel/y": "/home/me/rel/y", "/abs/z/": "/abs/z"} {
+		if got := localDir(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -221,10 +329,6 @@ printf '%s|%s|' "$PWD" "$MARK"; printf '[%s]' "$@"; echo`
 	return exe, dir
 }
 
-func localShell(ctx context.Context, _ host, script string) *exec.Cmd {
-	return exec.CommandContext(ctx, "sh", "-c", script)
-}
-
 func runShell(t *testing.T, script string) (string, string, int) {
 	t.Helper()
 	var out, errout bytes.Buffer
@@ -261,6 +365,10 @@ func TestRunScript(t *testing.T) {
 	out, _, _ = runShell(t, runScript(h, "/nowhere/at/all", "", "~/code", args, false))
 	if out != filepath.Join(home, "code")+tail {
 		t.Fatalf("--dir: %q", out)
+	}
+	// A relative --dir starts from the home directory, as localDir does here.
+	if out, _, _ = runShell(t, runScript(h, dir, "", "code/proj", args, false)); out != filepath.Join(home, "code", "proj")+tail {
+		t.Fatalf("relative --dir: %q", out)
 	}
 	h.Root = ""
 	if _, errout, code = runShell(t, runScript(h, "/nowhere/at/all", "", "", args, false)); code != 125 || !strings.Contains(errout, "root") {
@@ -412,4 +520,62 @@ func TestFanOutAcrossHosts(t *testing.T) {
 		t.Fatal(c.ProcessState.ExitCode(), errout.String())
 	}
 	check(t, 2, "run", "-n", "6", "--host", "auto", "--detach", "--", "true")
+	// Each chunk is its own run, so --max would multiply by the chunks.
+	if out := check(t, 2, "run", "-n", "6", "--host", "auto", "--max", "1", "--", "true"); !strings.Contains(out, "--max") {
+		t.Fatal(out)
+	}
+}
+
+// A host that refuses its chunks before admission, here one whose ripsaw
+// predates --index-base, is left out at its first refusal, and the other
+// hosts run every task. Its pool reports no release, so only the refusal
+// shows it.
+func TestFanOutSkipsRefusingHost(t *testing.T) {
+	startPool(t, 2)
+	base := fakeHosts(t, `[{"name":"here","local":true},
+		{"name":"a","ssh":"a","ripsaw":"RIPSAW"},
+		{"name":"old","ssh":"old","ripsaw":"OLD"}]`, "a", "old")
+	old := filepath.Join(base, "old-ripsaw")
+	os.WriteFile(old, []byte("#!/bin/sh\n[ \"$1\" = status ] && exec '"+os.Args[0]+"' \"$@\"\n"+
+		"echo 'flag provided but not defined: -index-base' >&2\nexit 2\n"), 0755)
+	config := filepath.Join(os.Getenv("HOME"), ".config", "ripsaw", "config.json")
+	b, _ := os.ReadFile(config)
+	os.WriteFile(config, bytes.ReplaceAll(b, []byte("OLD"), []byte(old)), 0600)
+	hostPool(t, base, "a", 2)
+	hostPool(t, base, "old", 2)
+	log := filepath.Join(base, "ran")
+	c := command("run", "-n", "24", "--host", "auto", "--", "sh", "-c", `echo "$RIPSAW_INDEX" >> `+log)
+	var errout bytes.Buffer
+	c.Stderr = &errout
+	if err := c.Run(); err != nil {
+		t.Fatal(err, errout.String())
+	}
+	data, _ := os.ReadFile(log)
+	lines := strings.Fields(string(data))
+	slices.Sort(lines)
+	if len(lines) != 24 || len(slices.Compact(lines)) != 24 {
+		t.Fatalf("ran %q\n%s", lines, errout.String())
+	}
+	for _, want := range []string{"over here, a, old", "old: left out after", "old: flag provided"} {
+		if !strings.Contains(errout.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errout.String())
+		}
+	}
+}
+
+// Local chunks follow the fan-out client as remote ones do: kill -9 of the
+// client ends them, and their pool cancels the runs.
+func TestFanOutLocalChunksFollowClient(t *testing.T) {
+	startPool(t, 2)
+	base := fakeHosts(t, `[{"name":"here","local":true},{"name":"a","ssh":"a","ripsaw":"RIPSAW"}]`, "a")
+	hostPool(t, base, "a", 2)
+	c := command("run", "-n", "4", "--host", "auto", "--", "sleep", "60")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Process.Kill(); c.Wait() })
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
+	c.Process.Kill()
+	c.Wait()
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 0 && len(v.Jobs) == 0 })
 }

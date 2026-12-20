@@ -188,28 +188,45 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	var label, project string
 	var need uint64
 	var pinned, aliased bool
+	// Each of --run, --job and --label names the one run or job to change.
+	var targets []string
+	target := func(t string) {
+		if !slices.Contains(targets, t) {
+			targets = append(targets, t)
+		}
+	}
+	// A run ID has no leading zero: before v0.5, set --job read 010 as
+	// octal, run 8.
+	runID := func(raw string) (int, error) {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || raw[0] == '0' {
+			return 0, errors.New("expected a positive run ID without leading zeros")
+		}
+		target("run " + raw)
+		return n, nil
+	}
+	jobName := func(raw string) error {
+		if !validJob(raw) {
+			return errors.New("expected a project:name job")
+		}
+		label = raw
+		target("job " + raw)
+		return nil
+	}
 	if r.Op == "set" {
-		f.Func("run", "change --max or --memory-need of this outstanding run", func(raw string) error {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				return errors.New("expected a positive run ID")
-			}
-			run = n
-			return nil
+		f.Func("run", "change --max or --memory-need of this outstanding run", func(raw string) (err error) {
+			run, err = runID(raw)
+			return err
 		})
 		// --job takes a job name, or as before v0.5 a run ID: all digits
 		// is a run ID. --label and --max-label are the names before v0.5.
-		f.Func("job", "set a standing --max-job for this job (project:name), kept for later runs", func(raw string) error {
+		f.Func("job", "set a standing --max-job for this job (project:name), kept for later runs", func(raw string) (err error) {
 			if raw != "" && strings.Trim(raw, "0123456789") == "" {
-				n, err := strconv.Atoi(raw)
-				if err != nil || n <= 0 {
-					return errors.New("expected a positive run ID or a project:name job")
-				}
-				run, aliased = n, true
-				return nil
+				run, err = runID(raw)
+				aliased = true
+				return err
 			}
-			label = raw
-			return nil
+			return jobName(raw)
 		})
 		f.Func("memory-need", "with --run, that run's --memory-need, e.g. 2G, or 2G! to pin it (0 or none removes it)", func(raw string) error {
 			if raw == "none" || raw == "0" {
@@ -220,7 +237,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			need, pinned, err = needSize(raw)
 			return err
 		})
-		f.StringVar(&label, "label", "", "old name for --job NAME")
+		f.Func("label", "old name for --job NAME", jobName)
 		for _, name := range []string{"max-job", "max-label"} {
 			f.Func(name, "with --job, the new limit (0 or none removes it)", limit(&labelLimit))
 		}
@@ -275,6 +292,9 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	}
 	if err := cfg.groups.Validate(); err != nil {
 		return cfg, fail(2, err)
+	}
+	if len(targets) > 1 {
+		return cfg, fail(2, fmt.Sprintf("set names %s: change one run or job at a time", strings.Join(targets, " and ")))
 	}
 	var seen []string
 	f.Visit(func(opt *flag.Flag) {

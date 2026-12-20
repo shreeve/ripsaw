@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,7 +24,14 @@ import (
 // FIFO lets make, ninja or cargo run one more job beside its free one. The
 // client tops the FIFO up while the pool has spare CPUs and nothing waits for
 // them, and takes tokens back while the pool is over budget or other work
-// waits. One FIFO per client, so a token a killed build leaks dies with it.
+// waits. One FIFO per client. When none of the client's tasks is live, no
+// build can hold a token, so the client takes back any a killed try leaked.
+//
+// GNU make 4.2 and 4.3 know only the older form, two inherited file
+// descriptors, and abort on a FIFO. When the command is such a make, or is
+// not make while the make on PATH is, the task starts through
+// ripsaw _jobserver-fds, which opens the FIFO as two descriptors and passes
+// make (and cargo) --jobserver-auth=R,W instead.
 
 const jobserverTick = 500 * time.Millisecond
 
@@ -79,13 +88,19 @@ type jobserver struct {
 	once      sync.Once
 }
 
-func openJobserver(slots int, read func() (cpuReading, error)) (*jobserver, error) {
-	sweepJobservers()
+// jobserverBase is where FIFOs go: the temporary directory, unless MAKEFLAGS
+// could not carry its path, which make splits on spaces.
+func jobserverBase() string {
 	base := os.TempDir()
-	if strings.ContainsAny(base, " \t\n\\") { // MAKEFLAGS splits on spaces
+	if strings.ContainsAny(base, " \t\n\\") {
 		base = "/tmp"
 	}
-	dir, err := os.MkdirTemp(base, fmt.Sprintf("ripsaw-jobserver-%d-", os.Getpid()))
+	return base
+}
+
+func openJobserver(slots int, read func() (cpuReading, error)) (*jobserver, error) {
+	sweepJobservers()
+	dir, err := os.MkdirTemp(jobserverBase(), fmt.Sprintf("ripsaw-jobserver-%d-", os.Getpid()))
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +144,12 @@ func makeflags(old, fifo string) string {
 			vars = words[i:]
 			break
 		}
+		// make 3.81 writes an unlimited -j as a j in its first word of letters.
+		if i == 0 && !strings.HasPrefix(w, "-") && !strings.Contains(w, "=") {
+			if w = strings.ReplaceAll(w, "j", ""); w == "" {
+				continue
+			}
+		}
 		if n, ok := strings.CutPrefix(w, "-j"); ok && (n == "" || isDigits(n)) ||
 			w == "--jobs" || strings.HasPrefix(w, "--jobs=") || strings.HasPrefix(w, "--jobserver-") {
 			continue
@@ -169,6 +190,9 @@ func (js *jobserver) loop(tick time.Duration) {
 			note(err.Error())
 			return
 		}
+		if err == nil && r.Running == 0 && js.Issued() > 0 {
+			js.reclaim()
+		}
 		if err == nil {
 			step := tokenStep(r, js.Issued(), js.slots)
 			if step > 0 && js.take() {
@@ -201,6 +225,15 @@ func (js *jobserver) give(n int) {
 	if w, _ := syscall.Write(js.fd, []byte(strings.Repeat("+", n))); w > 0 {
 		js.issued.Add(int64(w))
 	}
+}
+
+// reclaim empties the FIFO and counts no tokens out. It runs only while no
+// task of this client is live, so no build holds one: any not in the FIFO
+// went with a try that was killed while holding it.
+func (js *jobserver) reclaim() {
+	for js.take() {
+	}
+	js.issued.Store(0)
 }
 
 // absorb takes back up to n tokens as the build returns them, competing with
@@ -243,6 +276,10 @@ func (js *jobserver) Close() {
 // up, such as by SIGKILL. The directory name carries the client's PID.
 func sweepJobservers() {
 	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "ripsaw-jobserver-*"))
+	if base := jobserverBase(); base != os.TempDir() {
+		more, _ := filepath.Glob(filepath.Join(base, "ripsaw-jobserver-*"))
+		dirs = append(dirs, more...)
+	}
 	for _, dir := range dirs {
 		var pid int
 		if _, err := fmt.Sscanf(filepath.Base(dir), "ripsaw-jobserver-%d-", &pid); err != nil || pid <= 0 {
@@ -302,6 +339,15 @@ func (o *jobserverFlags) start(r *request) (func(), error) {
 		return nil, err
 	}
 	r.Env = js.env(r.Env)
+	if pipeOnlyMake(r.Path) {
+		self, err := os.Executable()
+		if err != nil {
+			js.Close()
+			return nil, err
+		}
+		r.Args = append([]string{"ripsaw", "_jobserver-fds", js.path, r.Path}, r.Args...)
+		r.Path = self
+	}
 	js.start(jobserverTick)
 	openedJobserver.Store(js)
 	return js.Close, nil
@@ -333,4 +379,57 @@ func askPool() (cpuReading, error) {
 		return cpuReading{}, errOldPool
 	}
 	return cpuReading{}, errors.New("no reading") // e.g. a pool handing over
+}
+
+var makeVersion = regexp.MustCompile(`^GNU Make (\d+)\.(\d+)`)
+
+// pipeOnlyMake reports whether the build's make takes a jobserver only as
+// file descriptors: GNU make 4.2 or 4.3, which abort on a FIFO. That is the
+// command when it is make, else the make on PATH, which a script or cargo
+// build script runs.
+func pipeOnlyMake(command string) bool {
+	path := command
+	switch filepath.Base(command) {
+	case "make", "gmake", "gnumake":
+	default:
+		var err error
+		if path, err = exec.LookPath("make"); err != nil {
+			return false
+		}
+	}
+	out, _ := exec.Command(path, "--version").Output()
+	m := makeVersion.FindSubmatch(out)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(string(m[1]))
+	minor, _ := strconv.Atoi(string(m[2]))
+	return major == 4 && (minor == 2 || minor == 3)
+}
+
+// execJobserverFDs runs inside the task: it opens the FIFO as a read and a
+// write descriptor that survive exec, rewrites the FIFO jobserver in
+// MAKEFLAGS and CARGO_MAKEFLAGS to --jobserver-auth=R,W, and becomes the
+// command.
+func execJobserverFDs(fifo, path string, args []string) error {
+	// Nonblocking, so a FIFO whose client has gone cannot hang the open.
+	rfd, err := syscall.Open(fifo, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("jobserver: %w", err)
+	}
+	if err = syscall.SetNonblock(rfd, false); err != nil {
+		return fmt.Errorf("jobserver: %w", err)
+	}
+	wfd, err := syscall.Open(fifo, syscall.O_WRONLY, 0) // never blocks: rfd reads
+	if err != nil {
+		return fmt.Errorf("jobserver: %w", err)
+	}
+	old, auth := "--jobserver-auth=fifo:"+fifo, fmt.Sprintf("--jobserver-auth=%d,%d", rfd, wfd)
+	env := os.Environ()
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "MAKEFLAGS=") || strings.HasPrefix(kv, "CARGO_MAKEFLAGS=") {
+			env[i] = strings.ReplaceAll(kv, old, auth)
+		}
+	}
+	return syscall.Exec(path, args, env)
 }
