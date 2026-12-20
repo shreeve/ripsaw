@@ -1,0 +1,192 @@
+import XCTest
+@testable import RipsawCore
+
+/// The v0.5.0 Overview: open rows, run lists, the details popover's facts
+/// and the solo interlude.
+final class OverviewTests: XCTestCase {
+    func testJobRowsStartClosedAndSeveralStayOpen() {
+        var rows = OpenRows()
+        XCTAssertFalse(rows.isOpen("label:rig:views",host:""))
+        rows.toggle("label:rig:views",host:"")
+        rows.toggle("label:emdb:disk",host:"")
+        XCTAssertTrue(rows.isOpen("label:rig:views",host:""))
+        XCTAssertTrue(rows.isOpen("label:emdb:disk",host:""))
+        // Each host keeps its own.
+        XCTAssertFalse(rows.isOpen("label:rig:views",host:"pup"))
+        rows.toggle("label:rig:views",host:"")
+        XCTAssertFalse(rows.isOpen("label:rig:views",host:""))
+        XCTAssertTrue(rows.isOpen("label:emdb:disk",host:""))
+    }
+
+    func testOpenJobsSurviveARelaunchButRunsDoNot() {
+        var rows = OpenRows()
+        rows.set("label:rig:views",open:true,host:"")
+        rows.setRun("job:42",open:true,host:"")
+        let again = OpenRows(saved:rows.saved)
+        XCTAssertTrue(again.isOpen("label:rig:views",host:""))
+        XCTAssertFalse(again.isRunOpen("job:42",host:""))
+        XCTAssertTrue(rows.isRunOpen("job:42",host:""))
+        XCTAssertEqual(OpenRows(saved:nil),OpenRows())
+    }
+
+    func testOptionClickGivesEveryJobTheClickedRowsNewState() {
+        var rows = OpenRows()
+        let all = ["label:a","label:b","label:c"]
+        rows.set("label:b",open:true,host:"")
+        // a was closed, so everything opens.
+        rows.toggleAll("label:a",visible:all,host:"")
+        XCTAssertTrue(all.allSatisfy { rows.isOpen($0,host:"") })
+        rows.toggleAll("label:c",visible:all,host:"")
+        XCTAssertFalse(all.contains { rows.isOpen($0,host:"") })
+        XCTAssertFalse(rows.anyOpen(host:""))
+    }
+
+    func testOpenSetIsBounded() {
+        var rows = OpenRows()
+        for i in 0..<(OpenRows.kept + 10) { rows.set("label:\(i)",open:true,host:"") }
+        XCTAssertEqual(rows.saved[""]?.count,OpenRows.kept)
+        XCTAssertFalse(rows.isOpen("label:0",host:""))
+        XCTAssertTrue(rows.isOpen("label:\(OpenRows.kept + 9)",host:""))
+    }
+
+    private func run(_ id: Int, running: Int = 0, waiting: Int = 0, submitted: Int? = nil, started: Int? = nil) -> Group {
+        var p = InputProgress(total:running + waiting + 1,done:1,failed:0,withdrawn:0,job_id:id)
+        p.submitted_ms = submitted
+        p.first_start_ms = started
+        return Group(label:"rig:views",jobs:1,live:running,queued:waiting,cpus:nil,progress:p,member:true)
+    }
+
+    func testRunsListRunningFirstThenLongestWaiting() {
+        let runs = [run(1),
+                    run(2,waiting:3,submitted:500),
+                    run(3,running:1,started:900),
+                    run(4,waiting:1,submitted:100),
+                    run(5,running:2,waiting:1,started:300),
+                    run(6,waiting:2)]
+        let order = RunList.ordered(runs).compactMap { $0.progress?.job_id }
+        XCTAssertEqual(order,[5,3,4,2,6,1])
+    }
+
+    func testBigJobsShowTwentyRunsThenMore() {
+        let runs = (1...57).map { run($0,waiting:1,submitted:$0) }
+        let list = RunList(feed:runs)
+        XCTAssertEqual(list.shown.count,20)
+        XCTAssertEqual(list.shown.first?.progress?.job_id,1)
+        XCTAssertEqual(list.more,37)
+        XCTAssertEqual(list.next,37)
+        XCTAssertEqual(RunList(feed:runs,limit:list.shown.count + list.next).more,0)
+        XCTAssertEqual(RunList(feed:(1...500).map { run($0) },limit:20).next,RunList.step)
+    }
+
+    func testLocalStatusListsRunsTheFeedLeftOut() {
+        // The feed lists 16 and omits 4; local status knows all 20.
+        let feed = (1...16).map { run($0,running:1,started:$0) }
+        let local = (1...20).map { run($0,waiting:1,submitted:$0) }
+        let list = RunList(feed:feed,local:local,omitted:4)
+        XCTAssertEqual(list.shown.count,20)
+        XCTAssertEqual(list.unlisted,0)
+        // The feed's own entries win: run 1 stays running.
+        XCTAssertEqual(list.shown.first?.live,1)
+        // A remote host can only say how many more there are.
+        XCTAssertEqual(RunList(feed:feed,omitted:4).unlisted,4)
+    }
+
+    func testRunTimingNamesWaitAndRun() {
+        let clock: (Int) -> String = { "t\($0/1000)" }
+        XCTAssertEqual(runTiming(submitted:10_000,started:133_000,now:857_000,running:true,clock:clock),
+                       "Submitted t10 · waited 2m 03s · running 12m 04s")
+        XCTAssertEqual(runTiming(submitted:10_000,started:nil,now:70_000,running:false,clock:clock),
+                       "Submitted t10 · waiting 1m 00s")
+        XCTAssertNil(runTiming(submitted:nil,started:nil,now:1,running:false))
+    }
+
+    let status = #"""
+    {"pid":1,"budget":8,"balance":4,"max_live":48,"sample_ms":100,
+     "label_limits":{"emdb:disk":2},"project_weights":{"emdb":3},"max_weight":4,"solo_gap_pct":25,
+     "jobs":[
+      {"id":7,"label":"emdb:disk","weight":3,"requested_weight":60,"total":10,"running":2,"waiting":8,"done":0,"failed":0,
+       "max_label":2,"memory_need_bytes":268435456,"memory_need_source":"learned","memory_p90_bytes":214748365,"memory_samples":140},
+      {"id":8,"label":"rig:views","weight":4,"requested_weight":9,"total":3,"running":1,"waiting":2,"done":0,"failed":0,
+       "memory_need_bytes":1073741824,"memory_need_source":"declared"},
+      {"id":9,"label":"rig:unit","weight":1,"total":3,"running":1,"waiting":2,"done":0,"failed":0}],
+     "tasks":[
+      {"pid":11,"job":7,"index":1,"try":1,"seconds":2,"pending":false,"cpus":1,"memory_bytes":104857600},
+      {"pid":12,"job":7,"index":2,"try":1,"seconds":2,"pending":false,"cpus":1,"memory_bytes":104857600}]}
+    """#
+
+    func testDetailsNameEachFigureAndItsSource() throws {
+        let s = try JSONDecoder().decode(Status.self,from:Data(status.utf8))
+        XCTAssertEqual(s.project_weights?["emdb"],3)
+        XCTAssertEqual(s.jobs[0].memory_need_source,"learned")
+        let tasks = Dictionary(grouping:s.tasks,by:\.job)
+        let pool = Pool(pid:1,budget:8,balance:4,charge:4,max_live:48,sample_ms:100,jobs:3,live:4,queued:12,starts:nil)
+
+        var disk = Group(label:"emdb:disk",jobs:1,live:2,queued:8,progress:InputProgress(total:10,done:0,failed:0,withdrawn:0,job_id:7))
+        disk.max_label = 2
+        disk.progress?.max = 4
+        let f = JobFacts(group:disk,runs:[],status:s,tasks:tasks,pool:pool)
+        XCTAssertEqual(f.limits.map(\.name),["Job limit","Run limit","Host limit"])
+        XCTAssertEqual(f.limits[0],.init(name:"Job limit",value:"up to 2 at a time",source:"standing: ripsaw set --label emdb:disk --max-label 2"))
+        XCTAssertEqual(f.limits[1].value,"up to 4 at a time")
+        XCTAssertEqual(f.weight,.init(name:"Weight",value:"3 for emdb",source:"standing for emdb: ripsaw set --project emdb --weight 3"))
+        XCTAssertEqual(f.memory,.init(name:"Memory need",value:"256 MiB per task",source:"learned: p90 205 MiB × 1.25 from 140 tasks"))
+        XCTAssertEqual(f.memoryInUse?.value,"200 MiB")
+        XCTAssertNil(f.localOnly)
+
+        let views = JobFacts(group:Group(label:"rig:views",jobs:1,live:1,queued:2),runs:[],status:s,pool:nil)
+        XCTAssertEqual(views.weight?.source,"asked 9, capped by --max-weight 4")
+        XCTAssertEqual(views.memory?.value,"1.0 GiB per task")
+        XCTAssertEqual(views.limits,[])
+        let unit = JobFacts(group:Group(label:"rig:unit",jobs:1,live:1,queued:2),runs:[],status:s,pool:nil)
+        XCTAssertEqual(unit.weight?.source,"its project's run --weight")
+        XCTAssertEqual(unit.memory?.value,"none")
+    }
+
+    func testRemoteDetailsSayWhatTheFeedLacks() {
+        var g = Group(label:"emdb:disk",jobs:2,live:1,queued:3)
+        g.max_label = 1
+        var a = run(1,running:1), b = run(2,waiting:3)
+        a.progress?.max = 2; b.progress?.max = 6
+        let f = JobFacts(group:g,runs:[a,b],status:nil,pool:nil)
+        XCTAssertEqual(f.limits.map(\.value),["1 at a time","2–6 at a time, by run"])
+        XCTAssertEqual(f.limits[0].source,"shared by all its runs (--max-label)")
+        XCTAssertNil(f.weight)
+        XCTAssertNil(f.memory)
+        XCTAssertNotNil(f.localOnly)
+    }
+
+    let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250}"#
+    func overview(_ solo: String) -> String {
+        #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":101,"pid":3,"budget":4,"balance":4,"max_live":4,"sample_ms":100,"starts":0,"host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":"#
+            + solo + #","counts":{"jobs":2,"running":0,"waiting":2},"groups":[{"label":"emdb:bench","jobs":1,"running":0,"waiting":1,"cpus":0,"holds":{"interlude":1}},{"label":"rig:unit","jobs":1,"running":0,"waiting":1,"cpus":0,"holds":{"solo job 5":1}}],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}}"#
+    }
+
+    func testInterludeFramesAreRead() throws {
+        var f = Framer()
+        var reading: Reading?
+        try f.append(Data((hello + "\n" + overview(#"{"id":5,"label":"emdb:bench","state":"interlude","interlude_ms":134000}"#) + "\n").utf8)) { e in
+            if case .reading(let r) = e { reading = r }
+        }
+        let r = try XCTUnwrap(reading)
+        XCTAssertEqual(r.pool.solo?.interludeLeft,"2m 14s left")
+        var h = History()
+        _ = h.add(r,uptime:0)
+        XCTAssertEqual(h.blocker(for:r.groups[0],host:"pup"),
+                       "It waits for the interlude (2m 14s left) so other work can run, then wants pup to itself.")
+        XCTAssertEqual(h.blocker(for:r.groups[1],host:"pup"),
+                       "Blocked: emdb:bench (run 5) waits for the interlude (2m 14s left) so other work can run, then wants pup to itself.")
+        XCTAssertTrue(r.groups[0].holdWords(pool:r.pool)[0].why.contains("interlude (2m 14s left)"))
+        let facts = JobFacts(group:r.groups[0],runs:[],status:nil,pool:r.pool)
+        XCTAssertEqual(facts.solo?.value,"Run 5 waits for the interlude (2m 14s left) so other work can run")
+
+        var bad = Framer()
+        XCTAssertThrowsError(try bad.append(Data((hello + "\n" + overview(#"{"id":5,"label":"emdb:bench","state":"bogus"}"#) + "\n").utf8)) { _ in })
+    }
+
+    func testSoloHoldsReadEitherName() {
+        XCTAssertEqual(soloHoldRun("solo job 12"),"12")
+        XCTAssertEqual(soloHoldRun("solo run 12"),"12")
+        XCTAssertNil(soloHoldRun("cpu"))
+        XCTAssertEqual(waitWords("solo run 12"),"blocked by solo run 12")
+    }
+}

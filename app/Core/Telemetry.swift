@@ -22,13 +22,20 @@ struct Solo: Codable, Equatable {
     var draining, ordinary_turns: Int?
     // While draining: the oldest other running task and its job.
     var oldest_start_ms, oldest_job: Int?
-    // A solo given --on that got its CPUs: other jobs keep the rest.
+    // A solo given --on that got its CPUs: other runs keep the rest.
     var cpus: String?
+    /// While other work has its interlude before this solo may start draining (v0.5.0).
+    var interlude_ms: Int?
     var exclusive: Bool { state == "active" || state == "ending" }
+    /// The phases a feed may name. An unknown phase means a feed the app can't read.
+    static let phases = ["waiting", "interlude", "draining", "active", "ending"]
+    /// "2m 14s left": the interlude's remaining time, when the feed sends it.
+    var interludeLeft: String? { interlude_ms.map { duration(Swift.max(1,($0 + 999) / 1000)) + " left" } }
     var title: String {
         let on = cpus.map { ($0.contains(where:{ $0 == "," || $0 == "-" }) ? " on CPUs " : " on CPU ") + $0 } ?? ""
         switch state {
         case "waiting": return "Solo waiting"
+        case "interlude": return "Solo waiting"
         case "draining": return "Draining" + on
         case "active": return "Solo active" + on
         case "ending": return "Solo ending" + on
@@ -99,6 +106,12 @@ struct Job: Decodable, Identifiable, Story {
     var command_more, retries, failed_more: Int?
     var failures: [Failure]?
     var share: Share?
+    // v0.5.0 local status: the run --weight asked when another is in force,
+    // and the memory need in force with where it comes from.
+    var requested_weight: Int?
+    var memory_max_bytes, memory_need_bytes, memory_p90_bytes: UInt64?
+    var memory_need_source: String?
+    var memory_samples: Int?
     var resolved: Int { done + failed }
     var commandLine: String? { commandText(command,command_more) }
 
@@ -135,6 +148,7 @@ struct Attempt: Decodable, Identifiable {
     let seconds, cpus: Double
     var pending: Bool
     var missed_samples: Int?
+    var memory_bytes: UInt64?
     var demand: Demand?
     var id: String { "\(job)/\(index)/\(self.try)/\(pid)" }
     var measured: Double? { pending || (missed_samples ?? 0) > 0 ? nil : cpus }
@@ -171,6 +185,10 @@ struct Status: Decodable {
     var available, charge, host_idle: Double?
     var cpu_limit: String?
     var done_total, failed_total: Int?
+    // v0.5.0: standing job limits (set --label --max-label), standing project
+    // weights, the cap on a submitted weight and the solo gap.
+    var label_limits, project_weights: [String:Int]?
+    var max_weight, solo_gap_pct: Int?
 }
 
 struct InputProgress: Codable, Story {
@@ -275,14 +293,14 @@ struct Group: Codable, Identifiable {
         return String(format:"%.1f each",cpus/Double(live))
     }
 
-    /// Why tasks wait, short, for a one-line job list: "1 at a time
+    /// Why tasks wait, short, for a one-line run list: "1 at a time
     /// (--max-label 1)", or with several reasons the count held by each.
     func holdLine(labelLive: Int? = nil) -> String? {
         guard queued > 0, !holds.isEmpty else { return nil }
         func name(_ k: String) -> String {
             switch k {
-            case "label limit": return max_label.map { "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max-label \($0))" } ?? "label limit"
-            case "job limit": return progress?.max.flatMap { $0 > 0 ? "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (--max \($0))" : nil } ?? "job limit"
+            case "label limit": return max_label.map { "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (\(Flag.jobLimit) \($0))" } ?? "job limit"
+            case "job limit": return progress?.max.flatMap { $0 > 0 ? "\($0 == 1 ? "1" : "up to \($0.formatted())") at a time (\(Flag.runLimit) \($0))" : nil } ?? "run limit"
             case "cpu": return "waiting for CPU"
             case "fair share": return share.map { "waiting its turn (\($0.share_project) next)" } ?? "waiting its turn"
             case "", "unreported": return "waiting"
@@ -294,8 +312,8 @@ struct Group: Codable, Identifiable {
             .map { name($0.key) + " (\($0.value.formatted()))" }.joined(separator:" · ")
     }
 
-    /// Each hold in plain words, most-held first. `label` is the label's row
-    /// when this is one of its jobs; `running` names the label's running jobs.
+    /// Each hold in plain words, most-held first. `label` is the job's row
+    /// when this is one of its runs; `running` names the job's running runs.
     func holdWords(label: Group? = nil, running: [Int] = [], pool: Pool? = nil) -> [HoldWords] {
         guard queued > 0 else { return [] }
         return holds.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map { k, n in
@@ -310,13 +328,15 @@ struct Group: Codable, Identifiable {
         return holds.keys.first ?? ""
     }
     /// Why the waiting tasks wait, in the glossary's words.
-    /// The fair-share terms for this row: its own, or a waiting job's.
+    /// The fair-share terms for this row: its own, or a waiting run's.
     var share: Share? { progress?.share ?? progress?.jobs?.first(where:{ $0.share != nil })?.share }
 
     var waitText: String {
         if holds.count > 1 { return "waiting (\(holds.count) reasons)" }
         if reason == "fair share", let s = share { return "waiting its turn: \(s.share_project) starts next" }
         // With the limit known, say it: "waiting: runs 1 at a time (--max-label 1)".
+        // "label limit" is the job's (name's) limit and "job limit" the run's:
+        // the feed keeps its v0.4 hold names through v0.5.x.
         if reason == "label limit" || reason == "job limit", let line = holdLine(), line.contains("--") { return "waiting: runs " + line }
         return waitWords(reason)
     }
@@ -366,14 +386,15 @@ func uptimeText(_ seconds: Int) -> String {
     return m > 0 ? "\(m)m" : "\(max(0, seconds))s"
 }
 
-/// The list header: "4 labels · 9 jobs · 7 running · 91 waiting", zero terms dropped.
-/// Labels show only when some label holds more than one job: "2 jobs · 2 running".
+/// The list header: "4 jobs · 9 runs · 7 running · 91 waiting", zero terms dropped.
+/// Runs show only when some job has more than one run: "2 jobs · 2 running".
+/// (The feed's `labels` count jobs and its `jobs` count runs.)
 func headerText(_ p: Pool, labels shown: Int) -> String {
     let labels = p.labels ?? shown
     if p.jobs == 0 { return "No jobs" }
     var parts = [String]()
-    if labels > 0 && labels != p.jobs { parts.append(taskCount(labels,"label")) }
-    parts.append(taskCount(p.jobs,"job"))
+    if labels > 0 { parts.append(taskCount(labels,"job")) }
+    if labels != p.jobs { parts.append(taskCount(p.jobs,"run")) }
     if p.live > 0 { parts.append("\(p.live.formatted()) running") }
     if p.queued > 0 { parts.append("\(p.queued.formatted()) waiting") }
     return parts.joined(separator:" · ")
@@ -461,6 +482,13 @@ struct Snapshot {
             var p = InputProgress(total:j.total,done:j.done,failed:j.failed,
                                   withdrawn:Swift.max(0,j.total-j.done-j.failed-j.running-j.waiting),job_id:j.id)
             p.share = j.share
+            p.submitted_ms = j.submitted_ms
+            p.first_start_ms = j.first_start_ms
+            p.max = j.max
+            p.timeout_ms = j.timeout_ms
+            p.finished_n = j.finished_n
+            p.finished_wall_ms = j.finished_wall_ms
+            p.finished_cpu_ms = j.finished_cpu_ms
             return Group(label:j.label,jobs:1,live:j.running,queued:j.waiting,cpus:nil,
                          holds:j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:],
                          progress:p,band:group.band,member:true,max_label:group.max_label ?? j.max_label)
@@ -485,7 +513,7 @@ struct Snapshot {
             guard seen.insert(j.id).inserted, j.total > 0, j.running >= 0, j.waiting >= 0,
                   j.done >= 0, j.failed >= 0, j.done <= j.total - j.failed,
                   j.waiting <= j.total, j.running <= j.total else {
-                throw MonitorError.failure("Inconsistent job counters")
+                throw MonitorError.failure("Inconsistent run counters")
             }
             let a = tasks[j.id] ?? []
             let present = a.count == j.running && a.allSatisfy { $0.measured != nil }
@@ -505,7 +533,7 @@ struct Snapshot {
             let rest = sorted.filter { $0.label != s.solo?.label }
             top += rest.filter { $0.live > 0 }
             top += rest.filter { $0.live == 0 }
-            var other = Group(label: "More labels", other: true)
+            var other = Group(label: "More jobs", other: true)
             for item in top.dropFirst(16) { other.combine(item) }
             groups = Array(top.prefix(16)) + [other]
         }
@@ -556,7 +584,7 @@ extension Reading {
         guard p.pid > 0, p.budget > 0, p.max_live > 0, p.sample_ms > 0,
               p.charge >= 0, abs(p.charge - (Double(p.budget) - p.balance)) < 0.00001,
               p.starts.map({ UInt64($0) != nil }) ?? true, (p.starts_per_sec ?? 0) >= 0,
-              ["shared", "waiting", "draining", "active", "ending"].contains(phase),
+              (phase == "shared" || Solo.phases.contains(phase)),
               groups.count <= 17, Set(groups.map(\.id)).count == groups.count,
               groups.filter({$0.other != true}).count <= 16 else { throw bad }
         var j = 0, l = 0, q = 0
@@ -605,8 +633,8 @@ func waitWords(_ reason: String) -> String {
     case "", "unreported": return "waiting"
     case "cpu": return "waiting for CPU"
     case "fair share": return "waiting its turn"
-    case "job limit": return "waiting: at its at-a-time limit"
-    case "label limit": return "waiting: label limit reached"
+    case "job limit", "run limit": return "waiting: run limit reached"
+    case "label limit": return "waiting: job limit reached"
     case "live limit": return "waiting: host's running-task limit reached"
     case "memory pressure", "memory warning": return "waiting for memory"
     case "memory need": return "waiting for room in memory"
@@ -617,10 +645,11 @@ func waitWords(_ reason: String) -> String {
     case "disk space": return "waiting for disk space"
     case "disk turn": return "waiting while an earlier task gets disk space"
     case "measuring launch": return "waiting while its first tasks are measured"
-    case "draining other tasks": return "waiting for other jobs' tasks to end"
-    case "waiting for ordinary jobs": return "letting other jobs take a turn first"
+    case "draining other tasks": return "waiting for other runs' tasks to end"
+    case "waiting for ordinary jobs": return "letting other runs take a turn first"
+    case "interlude": return "letting other work run before its solo"
     default:
-        if reason.hasPrefix("solo job ") { return "blocked by " + reason }
+        if let run = soloHoldRun(reason) { return "blocked by solo run " + run }
         return "waiting: " + reason
     }
 }
@@ -639,6 +668,10 @@ struct JobDetail {
 
     var id: Int?
     var command: String?
+    /// Where a detached run writes its results (local status only).
+    var folder: String?
+    /// "Submitted 3:04 PM · waited 2m 03s · running 12m 04s".
+    var timing: String?
     var limits: String?
     var running: [Running] = []
     var moreRunning = 0
@@ -646,10 +679,15 @@ struct JobDetail {
     var moreFailures = 0
 
     /// `sent` is the command the feed gave earlier for this job, if any.
-    init(group: Group, job: Job?, tasks: [Attempt], sent: String? = nil) {
+    init(group: Group, job: Job?, tasks: [Attempt], sent: String? = nil, now: Int? = nil) {
         let p = group.progress
         id = job?.id ?? p?.job_id
         command = job?.commandLine ?? p?.commandLine ?? sent
+        folder = job?.output_dir
+        if let now {
+            timing = runTiming(submitted:job?.submitted_ms ?? p?.submitted_ms, started:job?.first_start_ms ?? p?.first_start_ms,
+                               now:now, running:group.live > 0)
+        }
         // Newer servers always send finished_n, so a missing limit means none.
         let story: Story? = job.map { $0 as Story } ?? p.map { $0 as Story }
         if let story, story.finished_n != nil {
@@ -703,18 +741,18 @@ struct HoldWords: Equatable {
         switch reason {
         case "label limit":
             let live = label?.live ?? g.live
-            let jobs = running.isEmpty ? "" : " (" + (running.count == 1 ? "job " : "jobs ") +
+            let runs = running.isEmpty ? "" : " (" + (running.count == 1 ? "run " : "runs ") +
                 running.prefix(3).map(String.init).joined(separator:", ") + (running.count > 3 ? ", …" : "") + ")"
             guard let n = g.max_label else {
-                return HoldWords(why:"Runs a limited number at a time —",setting:"a --max-label is set for \(g.label).",
-                                 after:"\(live.formatted()) running now\(jobs).")
+                return HoldWords(why:"Runs a limited number at a time —",setting:"a job limit (\(Flag.jobLimit)) is set for \(g.label).",
+                                 after:"\(live.formatted()) running now\(runs).")
             }
-            return HoldWords(why:times(n),setting:"--max-label \(n) is set for \(g.label).",after:"\(live.formatted()) running now\(jobs).")
-        case "job limit":
+            return HoldWords(why:times(n),setting:"\(Flag.jobLimit) \(n) is set for \(g.label).",after:"\(live.formatted()) running now\(runs).")
+        case "job limit", "run limit":
             guard let n = g.progress?.max, n > 0 else {
-                return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set --max.",after:"\(g.live.formatted()) running now.")
+                return HoldWords(why:"Runs a limited number at a time —",setting:"its submitter set \(Flag.runLimit).",after:"\(g.live.formatted()) running now.")
             }
-            return HoldWords(why:times(n),setting:"its submitter set --max \(n).",after:"\(g.live.formatted()) running now.")
+            return HoldWords(why:times(n),setting:"its submitter set \(Flag.runLimit) \(n).",after:"\(g.live.formatted()) running now.")
         case "cpu":
             guard let p = pool else { return HoldWords(why:"Waiting for a free CPU; a task starts when 1.0 is free.") }
             let free = String(format:"%.1f",p.spare).replacingOccurrences(of:"-",with:"−")
@@ -734,7 +772,7 @@ struct HoldWords: Equatable {
                              setting:shares + ", so \(s.share_project) starts next.")
         case "live limit":
             let n = pool?.max_live
-            return HoldWords(why:"Waiting for a slot: this host runs at most " + (n.map { taskCount($0,"task") } ?? "a set number of tasks") + " at once, across all jobs.",
+            return HoldWords(why:"Waiting for a slot: this host runs at most " + (n.map { taskCount($0,"task") } ?? "a set number of tasks") + " at once, across all runs.",
                              setting:"ripsaw set --max" + (n.map { " \($0)" } ?? "") + ".")
         case "memory pressure", "memory warning":
             return HoldWords(why:"Waiting for memory: the host is short of memory, so no new tasks start until it eases. Running tasks continue.")
@@ -750,7 +788,7 @@ struct HoldWords: Equatable {
         case "measuring launch":
             return HoldWords(why:"Waiting while its first tasks are measured, so Ripsaw learns how much CPU each one uses.")
         case "disk I/O":
-            return HoldWords(why:"Waiting for disk: this label's tasks read or write heavily, so new ones start at a slower pace.",
+            return HoldWords(why:"Waiting for disk: this job's tasks read or write heavily, so new ones start at a slower pace.",
                              setting:"Disk pacing (ripsaw set --disk auto).")
         case "disk space":
             return HoldWords(why:"Waiting for disk space: each task may write more than is free on its disk after the space set aside for running tasks.",
@@ -758,14 +796,18 @@ struct HoldWords: Equatable {
         case "disk turn":
             return HoldWords(why:"Waiting its turn for disk space: an earlier task needs more room than is free, so it starts first and no one takes the space it waits for.")
         case "draining other tasks":
-            return HoldWords(why:"Runs alone next: waiting for other jobs' running tasks to end.",setting:"Its submitter used --solo.")
+            return HoldWords(why:"Runs alone next: waiting for other runs' running tasks to end.",setting:"Its submitter used --solo.")
         case "waiting for ordinary jobs":
-            return HoldWords(why:"Runs alone next: jobs that were waiting each get a turn first.",setting:"Its submitter used --solo.")
+            return HoldWords(why:"Runs alone next: runs that were waiting each get a turn first.",setting:"Its submitter used --solo.")
+        case "interlude":
+            let left = pool?.solo?.interludeLeft.map { " (\($0))" } ?? ""
+            return HoldWords(why:"Runs alone next: other work runs for an interlude\(left) first, so the host isn't held by solos back to back.",
+                             setting:"The solo gap (ripsaw set --solo-gap).")
         case "", "unreported":
             return HoldWords(why:"Waiting; this host's Ripsaw didn't say why.")
         default:
-            if reason.hasPrefix("solo job ") {
-                return HoldWords(why:"Waiting for \(reason) to run alone; other jobs start again when it ends.",setting:"That job used --solo.")
+            if let run = soloHoldRun(reason) {
+                return HoldWords(why:"Waiting for solo run \(run) to run alone; other runs start again when it ends.",setting:"That run used --solo.")
             }
             let w = waitWords(reason)
             return HoldWords(why:w.prefix(1).uppercased() + w.dropFirst() + ".")
@@ -773,11 +815,11 @@ struct HoldWords: Equatable {
     }
 }
 
-/// One job inside an open label, saying what it is rather than repeating
-/// the label's counts: "Job 9332 · running 12m 04s · 1.2 CPUs", or
-/// "Job 9334 · 3 finished · 1 running · 5 waiting · 1.4 CPUs".
-func jobLine(_ job: Group, now stamp: Int, cpus: Double?, hold: String?) -> String {
-    var parts = ["Job " + String(job.progress?.job_id ?? 0)]
+/// One run inside an open job, saying what it is rather than repeating
+/// the job's counts: "Run 9332 · running 12m 04s · 1.2 CPUs", or
+/// "Run 9334 · 3 finished · 1 running · 5 waiting · 1.4 CPUs".
+func runLine(_ job: Group, now stamp: Int, cpus: Double?, hold: String?) -> String {
+    var parts = ["Run " + String(job.progress?.job_id ?? 0)]
     if let p = job.progress, p.total == 1 {
         if job.live > 0 {
             parts.append("running" + (p.first_start_ms.map { $0 > 0 && stamp >= $0 ? " " + duration((stamp-$0)/1000) : "" } ?? ""))
@@ -810,4 +852,221 @@ struct LoadAverage {
         } ?? Array(repeating:value,count:3)
         return values
     }
+}
+
+/// Flag names the app quotes. The v0.5 rename may rename these; the old
+/// names stay valid as aliases, so only this one place needs to change.
+enum Flag {
+    /// A job's (name's) shared task limit, standing or per run.
+    static let jobLimit = "--max-label"
+    /// One run's at-a-time limit.
+    static let runLimit = "--max"
+}
+
+/// The run a "solo job N" hold names, also as a renamed feed's "solo run N".
+func soloHoldRun(_ reason: String) -> String? {
+    for prefix in ["solo job ", "solo run "] where reason.hasPrefix(prefix) { return String(reason.dropFirst(prefix.count)) }
+    return nil
+}
+
+/// A run's times in words: "Submitted 3:04 PM · waited 2m 03s · running 12m 04s".
+/// Parts the feed didn't send are left out.
+func runTiming(submitted: Int?, started: Int?, now: Int, running: Bool,
+               clock: (Int) -> String = { Date(timeIntervalSince1970:Double($0)/1000).formatted(date:.omitted,time:.shortened) }) -> String? {
+    var parts = [String]()
+    let submitted = submitted.flatMap { $0 > 0 ? $0 : nil }, started = started.flatMap { $0 > 0 ? $0 : nil }
+    if let submitted { parts.append("Submitted " + clock(submitted)) }
+    if let started {
+        if let submitted, started >= submitted { parts.append("waited " + duration((started - submitted) / 1000)) }
+        if now >= started { parts.append((running ? "running " : "started ") + duration((now - started) / 1000) + (running ? "" : " ago")) }
+    } else if let submitted, now >= submitted {
+        parts.append("waiting " + duration((now - submitted) / 1000))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator:" · ")
+}
+
+/// Which Overview rows are open. Job rows (by Group.id) are kept per host
+/// and saved across launches; run rows last while the app runs. Each list
+/// keeps the most recently opened `kept` rows.
+struct OpenRows: Equatable {
+    static let kept = 64
+    private(set) var jobs: [String:[String]] = [:]
+    private(set) var runs: [String:[String]] = [:]
+
+    init(saved: [String:[String]]? = nil) {
+        jobs = (saved ?? [:]).mapValues { Array($0.suffix(Self.kept)) }.filter { !$0.value.isEmpty }
+    }
+
+    /// What to save: the open job rows by host.
+    var saved: [String:[String]] { jobs }
+
+    func isOpen(_ id: String, host: String) -> Bool { jobs[host]?.contains(id) == true }
+    func isRunOpen(_ id: String, host: String) -> Bool { runs[host]?.contains(id) == true }
+    func anyOpen(host: String) -> Bool { !(jobs[host] ?? []).isEmpty || !(runs[host] ?? []).isEmpty }
+
+    mutating func set(_ id: String, open: Bool, host: String) { Self.set(&jobs, id, open, host) }
+    mutating func setRun(_ id: String, open: Bool, host: String) { Self.set(&runs, id, open, host) }
+    mutating func toggle(_ id: String, host: String) { set(id, open:!isOpen(id, host:host), host:host) }
+    mutating func toggleRun(_ id: String, host: String) { setRun(id, open:!isRunOpen(id, host:host), host:host) }
+
+    /// Option-click: every visible job row takes the clicked row's new state,
+    /// as in a Finder outline.
+    mutating func toggleAll(_ clicked: String, visible: [String], host: String) {
+        let open = !isOpen(clicked, host:host)
+        for id in visible { set(id, open:open, host:host) }
+        set(clicked, open:open, host:host)
+    }
+
+    private static func set(_ table: inout [String:[String]], _ id: String, _ open: Bool, _ host: String) {
+        var list = table[host] ?? []
+        list.removeAll { $0 == id }
+        if open { list.append(id) }
+        if list.count > kept { list.removeFirst(list.count - kept) }
+        table[host] = list.isEmpty ? nil : list
+    }
+}
+
+/// The run rows under an open job: running first (longest running first),
+/// then waiting (longest waiting first), then the rest by ID. The feed lists
+/// at most 16 runs; on this Mac local status adds the rest.
+struct RunList {
+    /// Runs shown before "Show N more".
+    static let page = 20
+    /// The most one "Show N more" adds, so a huge job never lays out thousands of rows at once.
+    static let step = 200
+    var shown: [Group] = []
+    /// Runs listed but not shown yet: the "Show N more" count.
+    var more = 0
+    /// Runs the feed left out that no list here can show: "and N more runs".
+    var unlisted = 0
+
+    init(feed: [Group], local: [Group] = [], omitted: Int = 0, limit: Int = RunList.page) {
+        var all = feed
+        let known = Set(feed.compactMap { $0.progress?.job_id })
+        let extra = local.filter { $0.progress?.job_id.map { !known.contains($0) } ?? false }
+        all += extra
+        let sorted = Self.ordered(all)
+        shown = Array(sorted.prefix(Swift.max(0,limit)))
+        more = sorted.count - shown.count
+        unlisted = Swift.max(0, omitted - extra.count)
+    }
+
+    /// How many the next "Show N more" adds.
+    var next: Int { Swift.min(more, Self.step) }
+
+    static func ordered(_ runs: [Group]) -> [Group] {
+        func rank(_ g: Group) -> Int { g.live > 0 ? 0 : g.queued > 0 ? 1 : 2 }
+        func id(_ g: Group) -> Int { g.progress?.job_id ?? Int.max }
+        // When it started running, or was submitted. A run without that time
+        // follows those with one, by ID, which is submission order.
+        func since(_ g: Group) -> Int {
+            guard rank(g) < 2 else { return 0 }
+            let p = g.progress
+            return (rank(g) == 0 ? p?.first_start_ms : p?.submitted_ms).flatMap { $0 > 0 ? $0 : nil } ?? Int.max
+        }
+        return runs.sorted { a, b in
+            (rank(a), since(a), id(a)) < (rank(b), since(b), id(b))
+        }
+    }
+}
+
+/// A memory size: "640 MiB", "1.2 GiB".
+func sizeText(_ n: UInt64) -> String {
+    let mib = Double(n) / 1_048_576
+    if mib < 1024 { return "\(Int(mib.rounded()).formatted()) MiB" }
+    return String(format:"%.1f GiB", mib / 1024)
+}
+
+/// What a job's details popover says beyond holds and timing: its limits and
+/// where each comes from, its weight, memory need and memory in use. The
+/// watch feed carries the limits; weight, memory need and memory in use come
+/// only from local status (`status` and `tasks`), so on a remote host they
+/// stay nil and `localOnly` says why.
+struct JobFacts {
+    struct Line: Equatable {
+        let name: String
+        let value: String
+        var source: String?
+    }
+    var limits: [Line] = []
+    var weight: Line?
+    var memory: Line?
+    var memoryInUse: Line?
+    var solo: Line?
+    /// The figures the feed lacks, named, when local status isn't here.
+    var localOnly: String?
+
+    init(group g: Group, runs: [Group], status: Status?, tasks: [Int:[Attempt]] = [:], pool: Pool?) {
+        let mine = status?.jobs.filter { $0.label == g.label } ?? []
+        // Limits, each with the lever behind it.
+        if let n = g.max_label {
+            let source: String?
+            if let standing = status?.label_limits?[g.label], standing == n {
+                source = "standing: ripsaw set --label \(g.label) \(Flag.jobLimit) \(n)"
+            } else if status != nil {
+                source = "from a run's \(Flag.jobLimit) \(n)"
+            } else { source = "shared by all its runs (\(Flag.jobLimit))" }
+            limits.append(Line(name:"Job limit", value:Self.atATime(n), source:source))
+        }
+        let caps = (runs.isEmpty ? [g] : runs).compactMap { $0.progress?.max }.filter { $0 > 0 }
+        if let lo = caps.min(), let hi = caps.max() {
+            let value = lo == hi ? Self.atATime(lo) + (runs.count > 1 ? " each" : "") : "\(lo.formatted())–\(hi.formatted()) at a time, by run"
+            limits.append(Line(name:"Run limit", value:value, source:"its submitter's \(Flag.runLimit)"))
+        }
+        let timeouts = Set((runs.isEmpty ? [g] : runs).compactMap { $0.progress?.timeout_ms }.filter { $0 > 0 })
+        if timeouts.count == 1, let t = timeouts.first {
+            limits.append(Line(name:"Time limit", value:taskTime(Double(t)/1000) + " per task", source:"--timeout"))
+        }
+        if let p = pool {
+            limits.append(Line(name:"Host limit", value:taskCount(p.max_live,"task") + " at once, all runs", source:"ripsaw set --max"))
+        }
+        if let s = pool?.solo, s.label == g.label {
+            let state = s.state == "interlude" ? "waits for the interlude" + (s.interludeLeft.map { " (\($0))" } ?? "") + " so other work can run" : s.title.lowercased()
+            solo = Line(name:"Solo", value:"Run \(s.id) " + state)
+        }
+        guard let status else {
+            localOnly = "Weight, memory need and memory in use come from this Mac's own status. The watch feed doesn't carry them yet."
+            return
+        }
+        // The project's weight in force, and why it is that number.
+        let lead = mine.first { $0.running > 0 } ?? mine.first
+        if let j = lead, let w = j.weight {
+            let project = String(g.label.prefix { $0 != ":" })
+            let source: String
+            if let standing = status.project_weights?[project], standing == w {
+                source = "standing for \(project): ripsaw set --project \(project) --weight \(w)"
+            } else if let asked = mine.compactMap(\.requested_weight).first {
+                source = "asked \(asked), capped by --max-weight" + (status.max_weight.map { " \($0)" } ?? "")
+            } else {
+                source = "its project's run --weight"
+            }
+            weight = Line(name:"Weight", value:"\(w) for \(project)", source:source)
+        }
+        if let j = mine.first(where:{ $0.memory_need_bytes != nil && $0.running > 0 }) ?? mine.first(where:{ $0.memory_need_bytes != nil }),
+           let need = j.memory_need_bytes {
+            let source: String
+            switch j.memory_need_source {
+            case "learned"?:
+                source = "learned: p90 " + (j.memory_p90_bytes.map(sizeText) ?? "peak") + " × 1.25" +
+                    (j.memory_samples.map { " from " + taskCount($0,"task") } ?? "")
+            case "declared"?: source = "declared with --memory-need; learned use replaces it after 5 tasks"
+            case "pinned"?: source = "pinned with --memory-need SIZE!"
+            case "cap"?: source = "its --memory-max cap"
+            case let other?: source = other
+            case nil: source = "--memory-need"
+            }
+            memory = Line(name:"Memory need", value:sizeText(need) + " per task", source:source)
+        } else if !mine.isEmpty {
+            memory = Line(name:"Memory need", value:"none", source:"no --memory-need or --memory-max, so memory never holds it")
+        }
+        let ids = Set(mine.map(\.id))
+        let live = ids.flatMap { tasks[$0] ?? [] }
+        let used = live.compactMap(\.memory_bytes)
+        if !used.isEmpty {
+            memoryInUse = Line(name:"Memory in use", value:sizeText(used.reduce(0,+)),
+                               source:"across " + taskCount(used.count,"running task"))
+        }
+    }
+
+    static func atATime(_ n: Int) -> String { n == 1 ? "1 at a time" : "up to \(n.formatted()) at a time" }
 }

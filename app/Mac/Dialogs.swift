@@ -29,12 +29,12 @@ struct NewJob: View {
     @State private var error: String?
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("New job").font(.title2.bold())
+            Text("New run").font(.title2.bold())
             Picker("Mode",selection:$mode) {
                 Text("Shared").tag(0); Text("Batch").tag(1); Text("Solo").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
             Grid(alignment:.leading,horizontalSpacing:16,verticalSpacing:11) {
-                GridRow { Text("Label"); TextField("project:job · optional",text:$job.label) }
+                GridRow { Text("Job"); TextField("project:name · optional",text:$job.label) }
                 GridRow { Text("Executable"); TextField("/usr/bin/make",text:$job.executable) }
                 GridRow {
                     Text("Arguments")
@@ -59,17 +59,17 @@ struct NewJob: View {
                 }
                 GridRow { Text("Retries"); Stepper("\(job.retries)",value:$job.retries,in:0...1000) }
                 GridRow { Text("Timeout"); TextField("Per task try · e.g. 30s",text:$job.timeout) }
-                if mode == 2 { GridRow { Text("Reason"); TextField("Why does this job need the host to itself?",text:$job.why) } }
+                if mode == 2 { GridRow { Text("Reason"); TextField("Why does this run need the host to itself?",text:$job.why) } }
             }.textFieldStyle(.roundedBorder)
-            Text(mode == 2 ? "Running tasks of other jobs finish first. This job then has the host to itself." :
-                "This detached job continues after you close the app. The CLI starts Ripsaw if needed.")
+            Text(mode == 2 ? "Running tasks of other runs finish first. This run then has the host to itself." :
+                "This detached run continues after you close the app. The CLI starts Ripsaw if needed.")
                 .foregroundStyle(mode == 2 ? Ink.warn : Ink.muted).fixedSize(horizontal:false,vertical:true)
             if let error { Text(error).foregroundStyle(Ink.bad) }
             HStack {
                 Button("Cancel") { m.sheet = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if m.busy { ProgressView().controlSize(.small) }
-                Button(mode == 2 ? "Request Solo" : "Submit Job") {
+                Button(mode == 2 ? "Request Solo" : "Start Run") {
                     job.solo = mode == 2
                     if mode == 0 { job.count = 1; job.maxLive = 0 }
                     do { m.perform(try job.command(),directory:job.directory) }
@@ -159,7 +159,7 @@ struct OutputPanel: View {
         VStack(alignment:.leading,spacing:16) {
             Text("Detached output").font(.title2.bold())
             if let result {
-                Pair("Job",String(result.id)); Pair("Exit code",String(result.code))
+                Pair("Run",String(result.id)); Pair("Exit code",String(result.code))
                 if let error = result.error { Text(error).foregroundStyle(Ink.bad) }
             } else { Text("No final result yet. The outcome is unknown.").foregroundStyle(Ink.muted) }
             Text(m.output).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
@@ -186,10 +186,10 @@ struct Numbers: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
-            Text("A job is one submission of a number of tasks under a label. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the job's tasks. A retried task stays the same task.")
-            Text("The budget is the CPUs Ripsaw may hand out on this host. Free is the budget minus what jobs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 free. Running tasks are never slowed.")
+            Text("A job is a name such as rig:views. Each ripsaw run under it is a run: one submission of a number of tasks. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the run's tasks. A retried task stays the same task.")
+            Text("The budget is the CPUs Ripsaw may hand out on this host. Free is the budget minus what runs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 free. Running tasks are never slowed.")
             Divider()
-            Text("A job, top to bottom · example").bold()
+            Text("A run, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
                 Text("1,000 tasks · 0.3 CPU each · × 30 at a time = 9.0 CPUs of the budget")
                 Text("300 finished · 30 running · 670 waiting")
@@ -238,14 +238,15 @@ struct Tray: View {
                         Text(timer.clock(at:r.stamp)).monospacedDigit().bold()
                             .help(timer.origin == .exclusive ? "Time since exclusive access began" : "Time since the first solo task started")
                     } else if let n = s.draining { Text("waiting for " + taskCount(n,"running task")) }
-                    else if let n = s.ordinary_turns { Text(taskCount(n,"turn") + " for other jobs first") }
+                    else if s.state == "interlude" { Text("other work first" + (s.interludeLeft.map { " · " + $0 } ?? "")) }
+                    else if let n = s.ordinary_turns { Text(taskCount(n,"turn") + " for other runs first") }
                 }.padding(.horizontal,13).frame(height:38)
                     .foregroundStyle(s.exclusive ? Color.white : Ink.warn)
                     .background { if s.exclusive { Ink.red } else { themed("RSWarnbg") } }
                     .clipShape(RoundedRectangle(cornerRadius:9))
                 HStack(alignment:.firstTextBaseline,spacing:10) {
                     Text(s.label).font(.system(size:19,weight:.bold)).lineLimit(1)
-                    Text("Job "+String(s.id)).font(.system(size:15)).foregroundStyle(Ink.muted)
+                    Text("Run "+String(s.id)).font(.system(size:15)).foregroundStyle(Ink.muted)
                 }.frame(height:24).padding(.top,18)
                 if let reason = s.why {
                     Text(reason).lineLimit(3).font(.system(size:12)).foregroundStyle(Ink.muted).frame(minHeight:19).padding(.top,6)
@@ -255,7 +256,7 @@ struct Tray: View {
                 Pair("Jobs","\(decimal(r.used == nil ? nil : m.session.history.steady { $0.used })) of " + taskCount(r.pool.budget,"CPU")).frame(height:30)
                 Pair("Waiting",r.pool.queued.formatted()).frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,15)
-                Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other jobs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
+                Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other runs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")
                     .fixedSize(horizontal:false,vertical:true).font(.system(size:12)).lineSpacing(4).foregroundStyle(Ink.muted).frame(minHeight:37)
             } else if let r = m.current {
                 Pair("CPU",available(shownAvailable(m.session.history,r))).frame(height:30)
@@ -280,6 +281,6 @@ struct Tray: View {
         dismiss()
         openWindow(id:"main")
         NSApp.activate(ignoringOtherApps:true)
-        if let g { m.expanded = g.id }
+        if let g { m.setOpen(g.id,true) }
     }
 }

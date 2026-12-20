@@ -81,7 +81,7 @@ struct WatchFrame: Decodable {
         }
         var rows = try groups.map { try $0.group() }
         if omitted.jobs > 0 {
-            rows.append(Group(label: "More labels", jobs: omitted.jobs, live: omitted.running,
+            rows.append(Group(label: "More jobs", jobs: omitted.jobs, live: omitted.running,
                               queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
                               holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true))
         }
@@ -154,7 +154,7 @@ struct Framer {
         if frame.type == "overview" || frame.type == "solo" {
             let obj = try JSONSerialization.jsonObject(with: bytes) as? [String:Any]
             guard obj?["solo"] != nil else { throw MonitorError.failure("Missing solo field") }
-            if let phase = frame.solo?.state, !["waiting","draining","active","ending"].contains(phase) {
+            if let phase = frame.solo?.state, !Solo.phases.contains(phase) {
                 throw MonitorError.failure("Unknown solo phase")
             }
         }
@@ -187,7 +187,7 @@ struct Framer {
         case "solo" where !needsOverview:
             try receive(.solo(frame.solo, frame.ts_ms))
         case "job_finished" where !needsOverview:
-            guard let job = frame.job else { throw MonitorError.failure("Missing job outcome") }
+            guard let job = frame.job else { throw MonitorError.failure("Missing run outcome") }
             try receive(.finished(job))
         case "hello": throw MonitorError.failure("Unexpected watch restart")
         default: throw MonitorError.failure("Unknown observer record")
@@ -1005,15 +1005,17 @@ extension History {
         func running(_ g:Group) -> String {
             if let p = g.progress, let id = p.job_id {
                 let since = p.first_start_ms.map { ", running " + duration(Swift.max(0,r.stamp-$0)/1000) } ?? ""
-                return "\(g.label) (job \(id)\(since))"
+                return "\(g.label) (run \(id)\(since))"
             }
-            return "\(g.label) (" + taskCount(g.jobs,"job") + ", \(g.live.formatted()) running)"
+            return "\(g.label) (" + taskCount(g.jobs,"run") + ", \(g.live.formatted()) running)"
         }
         func solo(_ s:Solo, own:Bool) -> String {
-            let who = own ? "It" : "Blocked: \(s.label) (job \(s.id))"
+            let who = own ? "It" : "Blocked: \(s.label) (run \(s.id))"
             switch s.state {
             case "waiting":
-                return who + " wants \(place) to itself and lets other jobs take " + (s.ordinary_turns.map { taskCount($0,"more turn") } ?? "a turn") + " first."
+                return who + " wants \(place) to itself and lets other runs take " + (s.ordinary_turns.map { taskCount($0,"more turn") } ?? "a turn") + " first."
+            case "interlude":
+                return who + " waits for the interlude" + (s.interludeLeft.map { " (\($0))" } ?? "") + " so other work can run, then wants \(place) to itself."
             case "draining":
                 // Jobs with running tasks, from single-job rows and label lists.
                 var busy = [(id:Int,label:String)]()
@@ -1026,13 +1028,13 @@ extension History {
                     let name = busy.first { $0.id == id }.map { $0.label + " " } ?? ""
                     let age = s.oldest_start_ms.map { ", running " + duration(Swift.max(0,r.stamp-$0)/1000) } ?? ""
                     let others = busy.filter { $0.id != id }.count
-                    return who + " is waiting for \(name)(job \(id)\(age))" +
-                        (others > 0 ? " and \(others) other running " + (others == 1 ? "job" : "jobs") : "") +
+                    return who + " is waiting for \(name)(run \(id)\(age))" +
+                        (others > 0 ? " and \(others) other running " + (others == 1 ? "run" : "runs") : "") +
                         " to finish, then runs alone on \(place)."
                 }
                 let groups = r.groups.filter { $0.live > 0 && $0.label != s.label }
                 var names = groups.prefix(3).map(running)
-                if groups.count > 3 { names.append(taskCount(groups.count-3,"more label")) }
+                if groups.count > 3 { names.append(taskCount(groups.count-3,"more job")) }
                 if names.isEmpty, let n = s.draining { names = [taskCount(n,"running task")] }
                 let list = names.count > 1 ? names.dropLast().joined(separator:", ") + " and " + names.last! : names.first ?? "running tasks"
                 return who + " is waiting for \(list) to finish, then runs alone on \(place)."
@@ -1043,8 +1045,8 @@ extension History {
         let lines = group.holds.keys.sorted().map { reason -> String in
             let s = r.pool.solo
             switch reason {
-            case _ where reason.hasPrefix("solo job ") && s != nil: return solo(s!, own:false)
-            case "draining other tasks" where s != nil, "waiting for ordinary jobs" where s != nil: return solo(s!, own:true)
+            case _ where soloHoldRun(reason) != nil && s != nil: return solo(s!, own:false)
+            case "draining other tasks" where s != nil, "waiting for ordinary jobs" where s != nil, "interlude" where s != nil: return solo(s!, own:true)
             case "cpu":
                 let spare = r.pool.spare
                 return "Waiting for CPU: " + String(format:"%.1f",spare).replacingOccurrences(of:"-",with:"−") + " of \(r.pool.budget) free; a task starts at 1.0."

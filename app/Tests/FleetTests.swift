@@ -75,12 +75,12 @@ final class FleetTests: XCTestCase {
 
     func testHoldLine() {
         let r = reading(end,queued:8232,holds:["job limit":8000,"cpu":232])
-        XCTAssertEqual(HoldLine.make(r,free:12.1),HoldLine(text:"Waiting: at its at-a-time limit",severe:false))
+        XCTAssertEqual(HoldLine.make(r,free:12.1),HoldLine(text:"Waiting: run limit reached",severe:false))
         // No free CPU: the wait explains itself.
         XCTAssertNil(HoldLine.make(r,free:0.4))
         XCTAssertNil(HoldLine.make(reading(end),free:5))
         let unknown = reading(end,queued:5,holds:["unreported":4,"label limit":1])
-        XCTAssertEqual(HoldLine.make(unknown,free:3)?.text,"Waiting: label limit reached")
+        XCTAssertEqual(HoldLine.make(unknown,free:3)?.text,"Waiting: job limit reached")
         let guarded = reading(end,queued:3,holds:["memory pressure":3]) { $0.memory_guard = true; $0.memory_cause = "out-of-memory kill" }
         XCTAssertEqual(HoldLine.make(guarded,free:-1.4),HoldLine(text:"Work held: out-of-memory kill",severe:true))
     }
@@ -174,7 +174,7 @@ final class FleetTests: XCTestCase {
         XCTAssertEqual(card.cpu?.busy ?? 0,0.45,accuracy:0.001)
         XCTAssertEqual(card.disk ?? 0,38e6,accuracy:1)
         XCTAssertNil(card.network)
-        XCTAssertEqual(card.hold?.text,"Waiting: at its at-a-time limit")
+        XCTAssertEqual(card.hold?.text,"Waiting: run limit reached")
         XCTAssertEqual(card.chips.map(\.text),["Disk busy","Memory ok","3 failed in 15 min"])
         XCTAssertEqual(card.freeTone,.calm)
         XCTAssertTrue(card.accessibility.hasPrefix("pup, 22 CPUs, 12.1 free, 45 percent busy, 1 job"))

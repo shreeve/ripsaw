@@ -39,17 +39,17 @@ a config file the list contains only This Mac. A minimal example follows.
 The Overview icon beside the switcher (⌘A, outside a text field) opens a card for every host. Open
 the chevron, then use + to save an SSH alias and − to forget one. Removing the selected remote
 returns to the local Mac. The Telemetry switch beside each host pauses or
-resumes its observers without changing any jobs. New hosts collect by default.
+resumes its observers without changing any runs. New hosts collect by default.
 A paused host stays in the list and shows a pause icon. The setting is saved
 as `"paused": true` on that target. The app also recognizes `"active": false`
 and `"inactive": true`. Use Target → Reload Targets after external edits.
-⌘1 through ⌘9 follow file order. ⌘F filters visible labels or job details.
+⌘1 through ⌘9 follow file order. ⌘F filters the job list by name.
 Select a workload to see details. In a narrow window the side panel moves
 behind an Inspector button in the status bar. The status bar reads
 "Connected · Ripsaw 0.3.2 · running 3d 4h" (the pool's release and uptime, each
 left out when an older pool omits it) and says how long the feed has been quiet
 when it is stale. A host that has dropped offers Reconnect. ⌘R refreshes the current local snapshot or reconnects the observer.
-⌘N creates a detached local job. Use ⌘, for appearance, size and CLI settings.
+⌘N starts a detached local run. Use ⌘, for appearance, size and CLI settings.
 
 The theme menu in the header picks a color theme: Apple, Vibrant, Forest,
 Winter or Pastel, each in light and dark. ⌘T cycles to the next one. View → View
@@ -89,7 +89,7 @@ in both chart modes. The reader runs independently of the dashboard and
 buffers up to 128 samples per host (about 32 seconds) while the UI is busy.
 A gap in pool events leaves the separate CPU reader running. Pausing a host
 or reconnecting still starts a fresh counter baseline. When the dashboard
-falls behind, the watch batches adjacent job completions in order to leave
+falls behind, the watch batches adjacent run completions in order to leave
 room for CPU updates.
 
 The reader uses Mach on this Mac. On Linux, a second read-only SSH connection
@@ -97,7 +97,7 @@ runs a fixed Python 3 command to read /proc/stat. It requires no host
 installation when Python 3 is available. Switching hosts or chart modes keeps
 both streams running. A failed processor stream retries independently. No per-CPU history
 is inferred from a host total. CPU rows represent processing activity across
-all applications and do not identify which job ran on each processor.
+all applications and do not identify which run used each processor.
 
 The stacked CPU chart shows measured CPU equivalents by workload. The line is
 whole-machine usage. A triangle marks a reading above the scale. Hover for the
@@ -136,8 +136,29 @@ The numbers update immediately. A zero-bounce spring eases the CPU meter
 between samples on the same host and stream. Reduce Motion disables this
 animation and continuous scrolling.
 
-For observers that report progress, a row shows task counts across outstanding
-submissions with that exact label. Before the first finish, the row shows
+## Jobs, runs and tasks
+
+A job is a name such as `rig:views`. Each `ripsaw run` under it is a run, and a
+run has tasks. The list shows one row per job, closed at first. Click the row
+or its chevron to show its runs; Option-click opens or closes every job. Several
+jobs can stay open, and the open set is kept per host across refreshes and
+relaunches. A job with one run opens straight to that run's details. A job with
+more lists its runs, running first (longest running first) and then waiting
+(longest waiting first). The first 20 show, then "Show N more". The feed lists
+16 runs per job; on this Mac local status lists the rest, and a remote host
+says "and N more runs". Click a run to see its holds, command, results folder,
+timing, limits, running tasks and failures. The solo mark follows a run's name.
+
+Hover a job row for its ⓘ button (always present for VoiceOver, and as "Show
+Details" in the row's context menu and accessibility actions). Its popover says
+why the job's runs wait, its job, run, time and host limits and where each comes
+from, its project weight and memory need with their sources, and its CPU,
+memory in use, average task time and outlook. Weight, memory need and memory in
+use come from this Mac's status; the watch feed doesn't carry them, so a remote
+host's popover says so.
+
+For observers that report progress, a row shows task counts across a job's
+outstanding runs. Before the first finish, the row shows
 distinct starts (including queued retries) when the engine provides the count
 or every task is live. Otherwise it shows the current running count or the
 initial task total. From the first terminal outcome onward, the row shows
@@ -151,12 +172,12 @@ Below one task per second the row displays seconds per task. The rate counts
 successful and failed tasks and requires at least 10 seconds,
 three resolved tasks, ongoing work and recent progress. Estimated time left
 uses that same rate while a queue remains. Gaps, identity changes and overlap
-reset the estimate. Rows with only a label or multiple submissions omit timing.
+reset the estimate. Jobs with several runs omit timing.
 Elapsed time starts at the first launch reported by the host.
-Only an explicit successful completion of a matched job can fill and fade a row.
+Only an explicit successful completion of a matched run can fill and fade a row.
 The strip above the list totals tasks finished, with failures in red. A pool
 that reports totals gives counts since it started. For an older pool the app
-counts the jobs it saw end since it connected. The chart tooltip shows tasks
+counts the runs it saw end since it connected. The chart tooltip shows tasks
 started per second, counting attempts including retries over a rolling
 three-second window. The host panel's free figure is the spare CPU: the budget
 balance, never more than the host's idle CPU.
@@ -168,13 +189,13 @@ reported. Local host counters are used only for this Mac.
 ## Behavior and limits
 
 The viewer requests 250 ms updates for each active host, even in the menu bar. A read-only watch never starts the pool. A local CLI without watch
-support can provide a passive snapshot. The Jobs table loads full local details
-on demand and labels them with their capture time. Recent results come from
+support can provide a passive snapshot. Open rows load full local details
+on demand. Recent results come from
 terminal events. A disconnected view retains its last reading. Gaps break charts.
-The live protocol reports no CPU total for omitted running labels and no guaranteed
+The live protocol reports no CPU total for omitted running jobs and no guaranteed
 alignment between host and pool CPU windows. These readings are kept separate.
 
-Submitting a job explicitly runs the local CLI with detached output. Closing the
+Starting a run explicitly runs the local CLI with detached output. Closing the
 app leaves accepted work running. Use one argument per line. The output sheet
 reads a known result file and can reveal its directory. No remote controls are
 available. Pool settings are informational and cancellation is unavailable until

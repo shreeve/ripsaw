@@ -19,9 +19,22 @@ final class Monitor {
     }
     var windowWidth: CGFloat = 1240
     var filter = ""
-    /// The job row shown open, by Group.id. While one is open on this Mac's
-    /// host, local status refreshes every second for its tasks and command.
-    var expanded: String? { didSet { if expanded != oldValue { follow() } } }
+    /// Open job and run rows, by Group.id, per host. Job rows are saved across
+    /// launches. While a row that needs it is open on this Mac's host, local
+    /// status refreshes every second for tasks, commands and runs past the feed's 16.
+    private(set) var rows: OpenRows {
+        didSet {
+            guard rows != oldValue else { return }
+            if rows.saved != oldValue.saved && !previewing { UserDefaults.standard.set(rows.saved, forKey:"openJobs") }
+            follow()
+        }
+    }
+    /// The job (Group.id) whose details popover is showing.
+    var details: String? { didSet { if details != oldValue { follow() } } }
+    /// Runs shown under an open job past the first 20, by job Group.id.
+    var runLimits: [String:Int] = [:]
+    /// A row just opened, for the list to scroll into view.
+    var reveal: String?
     var busyDetail = false
     private var request = 0
     @ObservationIgnored private var follower: Task<Void,Never>?
@@ -36,6 +49,7 @@ final class Monitor {
     }
     #if DEBUG
     var previewTray: NSWindow?
+    /// Design checks: rows shown open whatever the open set says.
     var expandedAtLaunch: [String] = []
     /// Design checks: hosts and sessions for the Overview popover, and whether it opens at launch.
     var previewTargets: [SystemTarget]?
@@ -77,6 +91,7 @@ final class Monitor {
         appearance = d.string(forKey:"appearance") ?? "System"
         network = d.object(forKey:"network") as? Bool ?? true
         theme = Theme.current
+        rows = OpenRows(saved:d.dictionary(forKey:"openJobs") as? [String:[String]])
         do {
             try config.load()
             displayed.endpoint.displayName = targets.first?.name
@@ -100,6 +115,7 @@ final class Monitor {
             }
         }
         #endif
+        follow()
     }
 
     var paused: Bool { displayed.paused }
@@ -222,9 +238,11 @@ final class Monitor {
         problem = nil
         request += 1
         busyDetail = false
-        expanded = nil
+        details = nil
+        runLimits = [:]
         filter = ""
         output = ""
+        follow()
     }
 
     private func cancelPending() {
@@ -288,14 +306,50 @@ final class Monitor {
         #if DEBUG
         if expandedAtLaunch.contains(id) { return true }
         #endif
-        return expanded == id
+        return rows.isOpen(id,host:endpoint.alias)
+    }
+
+    func isRunOpen(_ id: String) -> Bool {
+        #if DEBUG
+        if expandedAtLaunch.contains(id) { return true }
+        #endif
+        return rows.isRunOpen(id,host:endpoint.alias)
+    }
+
+    /// Opens or closes a job row. With `all`, every listed job row follows it (Option-click).
+    func toggle(_ id: String, all: [String]? = nil) {
+        if let all { rows.toggleAll(id,visible:all,host:endpoint.alias); return }
+        rows.toggle(id,host:endpoint.alias)
+        if isOpen(id) { reveal = id }
+    }
+    func setOpen(_ id: String, _ open: Bool) {
+        rows.set(id,open:open,host:endpoint.alias)
+        if open { reveal = id }
+    }
+    func toggleRun(_ id: String) {
+        rows.toggleRun(id,host:endpoint.alias)
+        if isRunOpen(id) { reveal = id }
     }
 
     private var following: Bool {
         #if DEBUG
         if !expandedAtLaunch.isEmpty { return true }
         #endif
-        return expanded != nil
+        return details != nil || rows.anyOpen(host:endpoint.alias)
+    }
+
+    /// Local status is worth a refresh: a popover, an open run, a one-run job
+    /// shown open (its run's details), or an open job with runs the feed left out.
+    private var needsDetail: Bool {
+        #if DEBUG
+        if !expandedAtLaunch.isEmpty { return true }
+        #endif
+        if details != nil { return true }
+        guard let groups = current?.groups else { return false }
+        return groups.contains { g in
+            guard g.other != true, isOpen(g.id) else { return false }
+            return g.jobs == 1 || g.members.isEmpty || (g.progress?.omitted_jobs ?? 0) > 0 || g.members.contains { isRunOpen($0.id) }
+        }
     }
 
     private func follow() {
@@ -304,14 +358,14 @@ final class Monitor {
         guard following, !previewing, !endpoint.remote else { return }
         follower = Task { [weak self] in
             while let self, self.following, !Task.isCancelled {
-                self.refreshDetails()
+                if self.needsDetail { self.refreshDetails() }
                 try? await Task.sleep(for:.seconds(1))
             }
         }
     }
 
-    /// Cancels through the CLI's cancel path. The label guards against an ID
-    /// that a restarted Ripsaw gave to another job; an older CLI takes the ID alone.
+    /// Cancels a run through the CLI's cancel path. The job name guards against
+    /// an ID that a restarted Ripsaw gave to another run; an older CLI takes the ID alone.
     func cancel(job id: Int, label: String) {
         guard !previewing, !endpoint.remote, !busy, session.connected else { return }
         let source = endpoint

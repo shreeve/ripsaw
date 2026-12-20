@@ -271,7 +271,7 @@ struct HostCardView: View {
         case .exclusive(let label)?:
             pill("lock.fill","Exclusive",white:true).background(Ink.red,in:Capsule()).help("Exclusive solo run: " + label)
         case .next(let label)?:
-            pill("clock","Solo next",white:false).background(themed("RSWarnbg"),in:Capsule()).help("Draining for a solo run: " + label)
+            pill("clock","Solo next",white:false).background(themed("RSWarnbg"),in:Capsule()).help("A solo run comes next: " + label)
         case nil:
             EmptyView()
         }

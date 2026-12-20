@@ -1,112 +1,84 @@
 import SwiftUI
 
-/// An open row. A job shows what runs, why it waits, its limits, its slowest
-/// running tasks, its latest failures and a Cancel button. A label with
-/// several jobs lists them, one line each, then details one of them: the
-/// job with a running task, or the first. Live from the feed and, on this
-/// Mac's host, from local status refreshed every second.
+/// What an open row shows below it. A run shows why it waits, its command,
+/// folder and timing, its limits, its slowest running tasks, its latest
+/// failures and a Cancel button. A job with one run opens straight to that
+/// run. The "More jobs" row says why it has no detail. Live from the feed
+/// and, on this Mac's host, from local status refreshed every second.
 struct JobDetails: View {
     @Bindable var m: Monitor
     let group: Group
-    /// The label's row when `group` is one of its jobs.
-    var label: Group?
-    /// Inside an open label, whose own line already says why it waits.
-    var nested = false
+    /// The job's row when `group` is one of its runs.
+    var job: Group?
 
     var body: some View {
         if group.other == true {
-            Text("Labels past the busiest 16 share this row as one sum, so it has no per-job detail.")
+            Text("Jobs past the busiest 16 share this row as one sum, so it has no per-run detail.")
                 .foregroundStyle(Ink.muted).font(.system(size:ui(12)))
-        } else if group.jobs > 1 {
-            let jobs = group.members.isEmpty ? (m.session.detail?.members(of:group) ?? []) : group.members
-            VStack(alignment:.leading,spacing:ui(10)) {
-                HoldLines(words:holdWords(group,nil,running:jobs.filter { $0.live > 0 }.compactMap { $0.progress?.job_id }))
-                if jobs.isEmpty {
-                    if !m.session.supportsDetail { Text(oldPool).foregroundStyle(Ink.muted) }
-                } else {
-                    let stamp = m.session.current?.stamp ?? 0
-                    VStack(alignment:.leading,spacing:ui(6)) {
-                        ForEach(jobs) { job in
-                            VStack(alignment:.leading,spacing:ui(2)) {
-                                Text(jobLine(job,now:stamp,cpus:job.progress?.job_id.flatMap { m.session.detail?.cpus(job:$0) },
-                                             hold:job.holdLine(labelLive:group.live)))
-                                if let c = command(job) {
-                                    Text(c).font(.system(size:ui(11),design:.monospaced)).foregroundStyle(Ink.muted)
-                                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(c)
-                                }
-                            }
-                        }
-                        if let n = group.progress?.omitted_jobs, n > 0 { Text("and \(taskCount(n,"more job"))").foregroundStyle(Ink.muted) }
-                        if jobs.allSatisfy({ command($0) == nil }) && !m.session.supportsDetail {
-                            Text(oldPool).foregroundStyle(Ink.muted)
-                        }
-                    }
-                    let shown = jobs.first { $0.live > 0 } ?? jobs[0]
-                    Divider()
-                    Text("Job " + String(shown.progress?.job_id ?? 0)).fontWeight(.semibold)
-                    JobDetails(m:m,group:shown,label:group,nested:true)
-                }
-            }.font(.system(size:ui(12))).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
         } else {
-            let running = label.map { l in (l.members.isEmpty ? (m.session.detail?.members(of:l) ?? []) : l.members)
-                .filter { $0.live > 0 }.compactMap { $0.progress?.job_id } } ?? (group.live > 0 ? [group.progress?.job_id].compactMap { $0 } : [])
-            Single(m:m,group:group,holds:nested ? [] : holdWords(group,label,running:running),showCommand:!nested)
+            let running = job.map { runs(of:$0,m).filter { $0.live > 0 }.compactMap { $0.progress?.job_id } }
+                ?? (group.live > 0 ? [group.progress?.job_id].compactMap { $0 } : [])
+            RunDetails(m:m,group:group,holds:holdWords(m,group,job,running:running))
         }
-    }
-
-    /// A job's command from local status, the feed, or what the feed sent earlier.
-    private func command(_ job: Group) -> String? {
-        guard let id = job.progress?.job_id else { return nil }
-        return m.session.detail?.job(for:job)?.commandLine ?? job.progress?.commandLine ?? m.session.commands[id]
-    }
-
-    /// Why work waits, in plain words. A solo blocker names who it waits behind.
-    private func holdWords(_ g: Group,_ label: Group?,running: [Int]) -> [HoldWords] {
-        var words = g.holdWords(label:label,running:running,pool:m.current?.pool)
-        if let why = m.session.history.blocker(for:g,host:m.endpoint.name), why.hasPrefix("Blocked"),
-           let i = g.holds.sorted(by:{ $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }).firstIndex(where:{ $0.key.hasPrefix("solo job ") }) {
-            words[i].why = why
-        }
-        return words
     }
 }
 
+/// A job's runs: the feed's list, then any more that local status names.
+@MainActor func runs(of g: Group,_ m: Monitor) -> [Group] {
+    guard g.jobs > 1 else { return [] }
+    let local = m.endpoint.remote ? [] : (m.session.detail?.members(of:g) ?? [])
+    return RunList(feed:g.members,local:local,limit:Int.max).shown
+}
+
+/// Why work waits, in plain words. A solo blocker names who it waits behind.
+@MainActor func holdWords(_ m: Monitor,_ g: Group,_ job: Group?,running: [Int]) -> [HoldWords] {
+    var words = g.holdWords(label:job,running:running,pool:m.current?.pool)
+    if let why = m.session.history.blocker(for:g,host:m.endpoint.name), why.hasPrefix("Blocked"),
+       let i = g.holds.sorted(by:{ $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }).firstIndex(where:{ soloHoldRun($0.key) != nil }) {
+        words[i].why = why
+    }
+    return words
+}
+
 /// Each hold: why in warn color, the setting behind it muted, then what runs now.
-private struct HoldLines: View {
+struct HoldLines: View {
     let words: [HoldWords]
+    var muted: Color = Ink.muted
     var body: some View {
         ForEach(words,id:\.text) { w in
             (Text(w.why).foregroundColor(Ink.warn)
-             + Text(w.setting.map { " " + $0 } ?? "").foregroundColor(Ink.muted)
+             + Text(w.setting.map { " " + $0 } ?? "").foregroundColor(muted)
              + Text(w.after.map { " " + $0 } ?? "").foregroundColor(Ink.warn))
                 .fixedSize(horizontal:false,vertical:true)
         }
     }
 }
 
-private struct Single: View {
+private struct RunDetails: View {
     @Bindable var m: Monitor
     let group: Group
     let holds: [HoldWords]
-    /// Inside an open label the job list already shows the command.
-    var showCommand = true
     @State private var confirming = false
 
     var body: some View {
         let job = m.session.detail?.job(for:group)
         let id = job?.id ?? group.progress?.job_id
         let d = JobDetail(group:group,job:job,tasks:job.flatMap { m.session.detail?.byJob[$0.id] } ?? [],
-                          sent:id.flatMap { m.session.commands[$0] })
+                          sent:id.flatMap { m.session.commands[$0] },now:m.current?.stamp)
         VStack(alignment:.leading,spacing:ui(10)) {
             HoldLines(words:holds)
-            if !showCommand {
-            } else if let command = d.command {
+            if let command = d.command {
                 Text(command).font(.system(size:ui(12),design:.monospaced)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(command)
             } else if d.id != nil && !m.session.supportsDetail && job?.command == nil {
                 // An older pool never sends it: say so once, not as if it were on its way.
                 Text(oldPool).foregroundStyle(Ink.muted)
             }
+            if let folder = d.folder {
+                Label(folder,systemImage:"folder").foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help("Results folder: " + folder)
+            }
+            if let timing = d.timing { Text(timing).foregroundStyle(Ink.muted) }
             if let limits = d.limits { Text(limits).foregroundStyle(Ink.muted) }
             if !d.running.isEmpty {
                 Grid(alignment:.trailing,horizontalSpacing:22,verticalSpacing:4) {
@@ -135,9 +107,9 @@ private struct Single: View {
                 Text(taskCount(failed,"task") + " failed").foregroundStyle(Ink.bad)
             }
             if let id = d.id, !m.endpoint.remote {
-                Button("Cancel job…") { confirming = true }.buttonStyle(Pill()).disabled(m.busy || !m.session.connected)
-                    .confirmationDialog("Cancel job \(String(id)), \(group.label)?",isPresented:$confirming) {
-                        Button("Cancel job",role:.destructive) { m.cancel(job:id,label:group.label) }
+                Button("Cancel run…") { confirming = true }.buttonStyle(Pill()).disabled(m.busy || !m.session.connected)
+                    .confirmationDialog("Cancel run \(String(id)) of \(group.label)?",isPresented:$confirming) {
+                        Button("Cancel run",role:.destructive) { m.cancel(job:id,label:group.label) }
                         Button("Keep running",role:.cancel) {}
                     } message: { Text("Running tasks stop now. Waiting tasks never start.") }
             }
@@ -145,6 +117,86 @@ private struct Single: View {
     }
 }
 
-/// The pool's Ripsaw predates job detail. Updating it is the only way the
+/// A job's details popover: why its runs wait, its limits and where they
+/// come from, weight, memory need, counts and what it uses now.
+struct JobPopover: View {
+    @Bindable var m: Monitor
+    let id: String
+    /// The row's group, used when the job has just left the reading.
+    let fallback: Group
+
+    var body: some View {
+        let g = m.current?.groups.first { $0.id == id } ?? fallback
+        let list = runs(of:g,m)
+        let history = m.session.history
+        let local = !m.endpoint.remote
+        let facts = JobFacts(group:g,runs:list,status:local ? m.session.detail?.detail : nil,
+                             tasks:local ? m.session.detail?.byJob ?? [:] : [:],pool:m.current?.pool)
+        let running = (list.isEmpty ? [g] : list).filter { $0.live > 0 }.compactMap { $0.progress?.job_id }
+        let holds = holdWords(m,g,nil,running:running)
+        VStack(alignment:.leading,spacing:ui(12)) {
+            VStack(alignment:.leading,spacing:ui(3)) {
+                Text(g.label).font(.system(size:ui(15),weight:.semibold)).lineLimit(1).truncationMode(.middle)
+                Text(([g.taskSummary] + [g.jobs == 1 ? g.progress?.job_id.map { "run " + String($0) } : taskCount(g.jobs,"run")].compactMap { $0 })
+                    .joined(separator:" · ")).foregroundStyle(.secondary)
+            }
+            if !holds.isEmpty {
+                section("Why its runs wait") { HoldLines(words:holds,muted:.secondary) }
+            }
+            if let solo = facts.solo { section("Solo") { line(solo) } }
+            if !facts.limits.isEmpty {
+                section("Limits") { ForEach(facts.limits,id:\.name) { line($0) } }
+            }
+            let shares = [facts.weight,facts.memory].compactMap { $0 }
+            if !shares.isEmpty {
+                section("Share and memory") { ForEach(shares,id:\.name) { line($0) } }
+            }
+            section("Now") {
+                let cpus = history.steadyCPUs(g)
+                line(.init(name:"CPU",value:(history.cpusEstimated(g) ? "~" : "") + decimal(cpus) + " CPUs",
+                           source:g.each(cpus)))
+                if let mem = facts.memoryInUse { line(mem) }
+                if let avg = history.averageTask(for:g) {
+                    line(.init(name:"Average task",value:(avg.estimated ? "~" : "") + taskTime(avg.seconds)))
+                }
+                if let eta = history.outlook(for:g) { line(.init(name:"Outlook",value:eta)) }
+            }
+            if let note = facts.localOnly {
+                Text(note).font(.system(size:ui(11))).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } else if local && m.session.detail == nil {
+                Text("Reading this Mac's status…").font(.system(size:ui(11))).foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size:ui(12))).monospacedDigit().lineLimit(nil)
+        .frame(width:ui(380),alignment:.leading).padding(ui(16))
+        // System colors on the popover's own material, as the time-scale popover does.
+        .foregroundStyle(.primary).presentationBackground(.regularMaterial)
+    }
+
+    private func section<C: View>(_ title: String,@ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment:.leading,spacing:ui(5)) {
+            Text(title).font(.system(size:ui(11),weight:.semibold)).foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    private func line(_ l: JobFacts.Line) -> some View {
+        VStack(alignment:.leading,spacing:ui(1)) {
+            HStack(alignment:.firstTextBaseline) {
+                Text(l.name).foregroundStyle(.secondary)
+                Spacer(minLength:ui(12))
+                Text(l.value).fontWeight(.semibold).multilineTextAlignment(.trailing)
+            }
+            if let s = l.source {
+                Text(s).font(.system(size:ui(11))).foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,alignment:.trailing).multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+        }
+        .accessibilityElement(children:.combine)
+    }
+}
+
+/// The pool's Ripsaw predates run detail. Updating it is the only way the
 /// row fills in, so the line says that instead of sounding like a wait.
-private let oldPool = "Commands and exit codes need a newer Ripsaw on this host"
+let oldPool = "Commands and exit codes need a newer Ripsaw on this host"

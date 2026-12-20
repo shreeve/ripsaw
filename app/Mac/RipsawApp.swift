@@ -37,7 +37,7 @@ struct RipsawApp: App {
                 Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
             }
             CommandGroup(replacing:.newItem) {
-                Button("New Job…") { model.sheet = .submit }.keyboardShortcut("n").disabled(!model.canSubmit)
+                Button("New Run…") { model.sheet = .submit }.keyboardShortcut("n").disabled(!model.canSubmit)
             }
             CommandMenu("Target") {
                 ForEach(Array(model.targets.enumerated()),id:\.element.id) { index,item in
@@ -234,7 +234,7 @@ struct Dashboard: View {
                     ContentUnavailableView {
                         Label(m.session.message == "No running pool" ? "Ripsaw isn’t running" : m.endpoint.name,systemImage:"waveform.path.ecg")
                     } description: {
-                        Text(m.session.message == "No running pool" ? "The first job starts it. The app will reconnect automatically." : m.session.message)
+                        Text(m.session.message == "No running pool" ? "The first run starts it. The app will reconnect automatically." : m.session.message)
                     } actions: {
                         Button(m.paused ? "Resume telemetry" : "Reconnect") {
                             if m.paused { m.resume() } else { m.start() }
@@ -278,14 +278,14 @@ struct Dashboard: View {
                     m.appearance = dark ? "Light" : "Dark"
                 }
                 Tool("slider.horizontal.3","Host settings") { m.sheet = .pool }
-                Button { m.sheet = .submit } label: { Label("New Job",systemImage:"plus").frame(width:ui(82)) }
+                Button { m.sheet = .submit } label: { Label("New Run",systemImage:"plus").frame(width:ui(82)) }
                     .buttonStyle(Pill(primary:true,system:true)).disabled(!m.canSubmit)
                     // A disabled button shows no tooltip, so explain from a layer above it.
                     .overlay {
                         if !m.canSubmit {
                             Color.clear.contentShape(Capsule()).help(m.endpoint.remote
-                                ? "New jobs start on this Mac. \(m.endpoint.name) is watched read-only: run ripsaw there."
-                                : "Ripsaw can’t take a job right now")
+                                ? "New runs start on this Mac. \(m.endpoint.name) is watched read-only: run ripsaw there."
+                                : "Ripsaw can’t take a run right now")
                         }
                     }
         }.padding(.leading,narrow ? 86 : 102).padding(.trailing,narrow ? ui(10) : ui(22))

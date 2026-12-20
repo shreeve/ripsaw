@@ -6,6 +6,8 @@ struct Overview: View {
     let r: Reading
     @FocusState private var searching: Bool
     @State private var showSearch = false
+    /// The job row under the pointer, whose ⓘ shows.
+    @State private var hovered: String?
     @AppStorage("cpuChartStyle") private var cpuStyle = CPUStyle.stacked
     private var locked: Bool { r.pool.solo?.exclusive == true }
     var body: some View {
@@ -35,10 +37,10 @@ struct Overview: View {
         let s = m.session
         let since = s.since.map { "Since this app connected (" + $0.formatted(date:.omitted,time:.shortened) + ")" } ?? "Since this app connected"
         return (since + ": " + taskCount(s.tasksFinished,"task") + " finished", s.tasksFailed,
-                "Tasks in jobs this app saw end since it connected: \(s.tasksFinished.formatted()) finished, \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"job"))")
+                "Tasks in runs this app saw end since it connected: \(s.tasksFinished.formatted()) finished, \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"run"))")
     }
 
-    // Name the gray band: overflow labels share one neutral color.
+    // Name the gray band: overflow jobs share one neutral color.
     private var grayLabels: [Group] { r.groups.filter { $0.band == 6 } }
 
     var chart: some View {
@@ -51,9 +53,9 @@ struct Overview: View {
                     let names = grayLabels.map(\.label)
                     HStack(spacing:ui(5)) {
                         Dot(Ink.muted)
-                        Text("Gray: " + (names.count == 1 ? names[0] : "\(names.count) labels"))
+                        Text("Gray: " + (names.count == 1 ? names[0] : "\(names.count) jobs"))
                     }.font(.system(size:ui(12))).foregroundStyle(Ink.muted).padding(.leading,ui(10))
-                    .help("The gray band sums labels past the first six colors: " + names.joined(separator:", "))
+                    .help("The gray band sums jobs past the first six colors: " + names.joined(separator:", "))
                 }
                 Spacer()
                 TimeScaleControl(setting:m.timeScale)
@@ -73,7 +75,7 @@ struct Overview: View {
 
     var eventTitle: String {
         if let s = r.pool.solo { return s.title + " · " + s.label }
-        if let e = m.session.history.released { return e.resumed ? "Other jobs resumed" : "\(e.label) finished its solo run" }
+        if let e = m.session.history.released { return e.resumed ? "Other runs resumed" : "\(e.label) finished its solo run" }
         if r.system.memory_guard == true { return "Holding new tasks: memory pressure" }
         if let n = r.system.disk_waiting, n > 0 { return taskCount(n,"task") + " waiting for disk" }
         return r.pool.jobs == 0 ? "Nothing running" : "Running normally"
@@ -91,13 +93,14 @@ struct Overview: View {
             } else if let solo = r.pool.solo {
                 Image(systemName:locked ? "lock.fill" : "clock")
                 Text(solo.title).bold()
-                Text(solo.label + " · Job " + String(solo.id)).bold()
+                Text(solo.label + " · Run " + String(solo.id)).bold()
                 if let why = solo.why { Text(why).layoutPriority(-1) }
                 Spacer()
                 if locked, let timer = m.session.history.soloTimer {
                     Text(timer.banner(at:r.stamp)).bold().monospacedDigit().fixedSize()
                 } else if let n = solo.draining { Text("waiting for " + taskCount(n,"running task") + " to end") }
-                else if let n = solo.ordinary_turns { Text("other jobs take " + taskCount(n,"turn") + " first") }
+                else if solo.state == "interlude" { Text("other work runs first" + (solo.interludeLeft.map { " · " + $0 } ?? "")) }
+                else if let n = solo.ordinary_turns { Text("other runs take " + taskCount(n,"turn") + " first") }
             } else {
                 Image(systemName:m.session.history.released?.resumed == true ? "checkmark" : "waveform.path.ecg")
                 Text(eventTitle).bold()
@@ -130,9 +133,6 @@ struct Overview: View {
         return max(narrow ? ui(156) : ui(185), min(widest,width(String(repeating:"n",count:24))) + ui(44))
     }
 
-    // Every row opens in place; a label with several jobs also opens per job.
-    private func toggle(_ g: Group) { m.expanded = m.isOpen(g.id) ? nil : g.id }
-
     private var workloadRows: [Group] {
         var groups = r.groups
         for item in m.session.finishing where !groups.contains(where:{ $0.id == item.group.id }) {
@@ -141,12 +141,32 @@ struct Overview: View {
         return groups
     }
 
+    /// A job row's toggle. Option-click opens or closes every listed job.
+    private func toggle(_ g: Group,_ listed: [Group]) {
+        let all = NSEvent.modifierFlags.contains(.option) ? listed.filter { $0.other != true }.map(\.id) : nil
+        m.toggle(g.id,all:all)
+    }
+
+    private var infoWidth: CGFloat { ui(26) }
+
+    /// The chevron at a row's right end. The row itself is the accessible
+    /// control, so this repeat stays out of VoiceOver's way.
+    private func chevron(_ open: Bool?,_ action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            Image(systemName:open == true ? "chevron.up" : "chevron.down").foregroundStyle(Ink.muted).font(.caption)
+                .frame(width:ui(18),height:ui(28)).contentShape(Rectangle())
+        }
+        .opacity(open == nil ? 0 : 1).disabled(open == nil)
+        .accessibilityHidden(true)
+    }
+
     var table: some View {
         let visible = workloadRows
         let rows = visible.filter { m.filter.isEmpty || $0.label.localizedCaseInsensitiveContains(m.filter) }
 
         return GeometryReader { area in
-            let labelWidth = labelColumn(rows,narrow:area.size.width < ui(865))
+            let narrow = area.size.width < ui(865)
+            let labelWidth = labelColumn(rows,narrow:narrow)
             VStack(spacing:ui(0)) {
                 HStack(spacing:ui(16)) {
                     Text(headerText(r.pool,labels:r.groups.filter { $0.other != true }.count))
@@ -155,7 +175,7 @@ struct Overview: View {
                     if showSearch || !m.filter.isEmpty {
                         HStack(spacing:ui(6)) {
                             Image(systemName:"magnifyingglass").foregroundStyle(Ink.muted)
-                            TextField("Filter labels",text:$m.filter).textFieldStyle(.plain).focused($searching)
+                            TextField("Filter jobs",text:$m.filter).textFieldStyle(.plain).focused($searching)
                                 .onAppear { searching = true }
                                 .onExitCommand { closeSearch() }
                             Button { closeSearch() } label: { Image(systemName:"xmark.circle.fill") }
@@ -166,7 +186,7 @@ struct Overview: View {
                     } else {
                         Button { showSearch = true } label: {
                             Image(systemName:"magnifyingglass").frame(width:ui(24),height:ui(28)).contentShape(Rectangle())
-                        }.foregroundStyle(Ink.muted).help("Filter labels  ⌘F").accessibilityLabel("Filter labels")
+                        }.foregroundStyle(Ink.muted).help("Filter jobs  ⌘F").accessibilityLabel("Filter jobs")
                     }
                 }.lineLimit(1).padding(.horizontal,ui(13)).frame(height:ui(61))
                 .onReceive(NotificationCenter.default.publisher(for:.findJob)) { _ in
@@ -176,7 +196,7 @@ struct Overview: View {
                 Ink.line.frame(height:ui(1)).padding(.horizontal,ui(13))
                 if rows.isEmpty {
                     Spacer()
-                    Text(!m.filter.isEmpty ? "No matching labels" : "Ready for the next job").foregroundStyle(Ink.muted)
+                    Text(!m.filter.isEmpty ? "No matching jobs" : "Ready for the next run").foregroundStyle(Ink.muted)
                     Spacer()
                 } else {
                     ScrollViewReader { list in
@@ -184,49 +204,18 @@ struct Overview: View {
                         VStack(spacing:ui(0)) {
                             ForEach(rows) { g in
                                 let ended = m.session.finishing.first { $0.group.id == g.id && $0.group.progress?.job_id == g.progress?.job_id }
-                                let open = ended == nil
-                                Button { if open { toggle(g) } } label: {
-                                    WorkloadRow(group:ended?.group ?? g, history:m.session.history,
-                                                finished:ended != nil, compact:m.viewSize == 0, narrow:area.size.width < ui(865),
-                                                labelWidth:labelWidth, open:open ? m.isOpen(g.id) : nil, solo:r.pool.solo)
-                                        .padding(.horizontal,ui(13)).frame(height:m.row+41)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityHint(open ? (m.isOpen(g.id) ? "Hides the job's details" : "Shows the job's details") : "")
-                                .modifier(FinishedFade(time:ended?.time))
-                                .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
-                                if open && m.isOpen(g.id) {
-                                    JobDetails(m:m,group:g).padding(.leading,ui(55)).padding(.trailing,ui(26)).padding(.bottom,ui(14)).id("open:" + g.id)
-                                }
+                                jobRow(g,ended:ended,listed:rows,narrow:narrow,labelWidth:labelWidth)
+                                if ended == nil && m.isOpen(g.id) { openJob(g,narrow:narrow,labelWidth:labelWidth) }
                                 Ink.line.frame(height:ui(1)).padding(.horizontal,ui(13))
-                                // A label with several jobs heads one row per job.
-                                ForEach(g.members) { job in
-                                    Button { toggle(job) } label: {
-                                        WorkloadRow(group:job, history:m.session.history, finished:false,
-                                                    compact:m.viewSize == 0, narrow:area.size.width < ui(865),
-                                                    labelWidth:labelWidth, open:m.isOpen(job.id), solo:r.pool.solo)
-                                            .padding(.leading,ui(55)).padding(.trailing,ui(13)).frame(height:m.row+33)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .accessibilityHint(m.isOpen(job.id) ? "Hides the job's details" : "Shows the job's details")
-                                    if m.isOpen(job.id) {
-                                        JobDetails(m:m,group:job,label:g).padding(.leading,ui(84)).padding(.trailing,ui(26)).padding(.bottom,ui(12)).id("open:" + job.id)
-                                    }
-                                    Ink.line.opacity(0.5).frame(height:ui(1)).padding(.leading,ui(55)).padding(.trailing,ui(13))
-                                }
-                                if let n = g.progress?.omitted_jobs, n > 0, !g.members.isEmpty {
-                                    Text("and \(taskCount(n,"more job"))").foregroundStyle(Ink.muted).font(.system(size:ui(12)))
-                                        .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,ui(55)).frame(height:ui(26))
-                                    Ink.line.frame(height:ui(1)).padding(.horizontal,ui(13))
-                                }
                             }
                         }.padding(.top,ui(3))
                     }
                     // An opened row scrolls into view once its detail has laid out.
-                    .onChange(of:m.expanded) { _, id in
+                    .onChange(of:m.reveal) { _, id in
                         guard let id else { return }
                         DispatchQueue.main.asyncAfter(deadline:.now() + 0.3) {
                             withAnimation(.easeOut(duration:0.2)) { list.scrollTo("open:" + id) }
+                            if m.reveal == id { m.reveal = nil }
                         }
                     }
                     }
@@ -235,6 +224,123 @@ struct Overview: View {
         }
     }
 
+    /// A job row: the row toggles its runs, ⓘ shows its details, the chevron repeats the toggle.
+    @ViewBuilder private func jobRow(_ g: Group, ended: Session.FinishedRow?, listed: [Group], narrow: Bool, labelWidth: CGFloat) -> some View {
+        let live = ended == nil
+        let open = live && m.isOpen(g.id)
+        let details = live && g.other != true
+        let one = g.jobs == 1
+        HStack(spacing:ui(4)) {
+            Button { if live { toggle(g,listed) } } label: {
+                WorkloadRow(group:ended?.group ?? g, history:m.session.history,
+                            finished:!live, compact:m.viewSize == 0, narrow:narrow,
+                            labelWidth:labelWidth, solo:r.pool.solo)
+                    .frame(maxHeight:.infinity).contentShape(Rectangle())
+            }
+            .accessibilityHint(!live ? "" : open ? (one ? "Hides its run's details" : "Hides its runs")
+                                                 : (one ? "Shows its run's details" : "Shows its runs"))
+            .accessibilityAction(named:"Show Details") { if details { m.details = g.id } }
+            if details {
+                InfoButton(m:m,group:g,hovering:hovered == g.id).frame(width:infoWidth)
+            } else {
+                Color.clear.frame(width:infoWidth).accessibilityHidden(true)
+            }
+            chevron(live ? open : nil) { toggle(g,listed) }
+        }
+        .padding(.horizontal,ui(13)).frame(height:m.row+41)
+        .onHover { inside in
+            if inside { hovered = g.id } else if hovered == g.id { hovered = nil }
+        }
+        .contextMenu {
+            if details {
+                Button("Show Details") { m.details = g.id }
+                Button(open ? (one ? "Hide Run Details" : "Hide Runs") : (one ? "Show Run Details" : "Show Runs")) { m.toggle(g.id) }
+                Divider()
+                Button("Open All Jobs") { for row in listed where row.other != true { m.setOpen(row.id,true) } }
+                Button("Close All Jobs") { for row in listed { m.setOpen(row.id,false) } }
+            }
+        }
+        .modifier(FinishedFade(time:ended?.time))
+        .help(g.holds.keys.sorted().map { "\(waitWords($0)) · \((g.holds[$0] ?? 0).formatted())" }.joined(separator:"\n"))
+    }
+
+    /// Below an open job: its one run's details, or its run rows.
+    @ViewBuilder private func openJob(_ g: Group, narrow: Bool, labelWidth: CGFloat) -> some View {
+        if g.jobs <= 1 || g.other == true {
+            JobDetails(m:m,group:g).padding(.leading,ui(55)).padding(.trailing,ui(26)).padding(.bottom,ui(14)).id("open:" + g.id)
+        } else {
+            let local = m.endpoint.remote ? [] : (m.session.detail?.members(of:g) ?? [])
+            let list = RunList(feed:g.members,local:local,omitted:g.progress?.omitted_jobs ?? 0,
+                               limit:m.runLimits[g.id] ?? RunList.page)
+            VStack(spacing:ui(0)) {
+                Ink.line.opacity(0.5).frame(height:ui(1)).padding(.leading,ui(55)).padding(.trailing,ui(13))
+                ForEach(list.shown) { run in
+                    let open = m.isRunOpen(run.id)
+                    HStack(spacing:ui(4)) {
+                        Button { m.toggleRun(run.id) } label: {
+                            WorkloadRow(group:run, history:m.session.history, finished:false,
+                                        compact:m.viewSize == 0, narrow:narrow,
+                                        labelWidth:labelWidth, solo:r.pool.solo)
+                                .frame(maxHeight:.infinity).contentShape(Rectangle())
+                        }
+                        .accessibilityHint(open ? "Hides the run's details" : "Shows the run's details")
+                        Color.clear.frame(width:infoWidth).accessibilityHidden(true)
+                        chevron(open) { m.toggleRun(run.id) }
+                    }.padding(.leading,ui(55)).padding(.trailing,ui(13)).frame(height:m.row+33)
+                    if open {
+                        JobDetails(m:m,group:run,job:g).padding(.leading,ui(84)).padding(.trailing,ui(26)).padding(.bottom,ui(12)).id("open:" + run.id)
+                    }
+                    Ink.line.opacity(0.5).frame(height:ui(1)).padding(.leading,ui(55)).padding(.trailing,ui(13))
+                }
+                if list.shown.isEmpty {
+                    Text(m.session.supportsDetail || !m.endpoint.remote ? "Listing its runs…" : "This host's Ripsaw doesn't list a job's runs")
+                        .foregroundStyle(Ink.muted).font(.system(size:ui(12)))
+                        .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,ui(55)).frame(height:ui(26))
+                }
+                if list.more > 0 || list.unlisted > 0 {
+                    HStack(spacing:ui(12)) {
+                        if list.more > 0 {
+                            Button("Show \(list.next.formatted()) more") {
+                                m.runLimits[g.id] = list.shown.count + list.next
+                            }.foregroundStyle(Ink.link).fontWeight(.semibold)
+                            .accessibilityHint("Lists more of this job's runs")
+                        }
+                        if list.unlisted > 0 {
+                            Text("and " + taskCount(list.unlisted,"more run")).foregroundStyle(Ink.muted)
+                                .help("The feed lists 16 runs per job. Local status lists all of them on this Mac only.")
+                        }
+                    }.font(.system(size:ui(12)))
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,ui(55)).frame(height:ui(28))
+                }
+            }
+        }
+    }
+
+}
+
+/// ⓘ at a job row's right end: shown on hover, while its popover is up, and
+/// always when VoiceOver is on (the row also carries a "Show Details" action).
+private struct InfoButton: View {
+    @Bindable var m: Monitor
+    let group: Group
+    let hovering: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        let showing = m.details == group.id
+        Button { m.details = showing ? nil : group.id } label: {
+            Image(systemName:showing ? "info.circle.fill" : "info.circle").font(.system(size:ui(15)))
+                .foregroundStyle(showing ? Ink.link : Ink.muted)
+                .frame(width:ui(26),height:ui(28)).contentShape(Rectangle())
+        }
+        .opacity(hovering || showing || voiceOver ? 1 : 0)
+        .help("Details for \(group.label)")
+        .accessibilityLabel("Details for \(group.label)")
+        .popover(isPresented:Binding(get:{ m.details == group.id },
+                                     set:{ if !$0 && m.details == group.id { m.details = nil } }),arrowEdge:.trailing) {
+            JobPopover(m:m,id:group.id,fallback:group).modifier(KeyboardFocusRings())
+        }
+    }
 }
 
 private struct FinishedFade: ViewModifier {
@@ -256,18 +362,16 @@ private struct WorkloadRow: View {
     let finished: Bool
     let compact: Bool
     let narrow: Bool
-    /// The label column, icon included. Member rows start under the label name:
+    /// The name column, icon included. Run rows start under the job name:
     /// 42 points in, past the 32-point icon and its 10-point gap.
     let labelWidth: CGFloat
-    /// nil when the row doesn't open; otherwise whether it is open.
-    let open: Bool?
-    /// The pool's solo run; the row of its job carries a lock.
+    /// The pool's solo run; its row carries a lock.
     let solo: Solo?
     private var color: Color { workloadColor(group.band) }
 
     private var member: Bool { group.member == true }
 
-    // A label row names its job only when it has one.
+    // A job row names its run only when it has one.
     private var soloJob: Solo? {
         guard let s = solo, !finished, s.id == group.progress?.job_id, member || group.jobs == 1 else { return nil }
         return s
@@ -276,17 +380,17 @@ private struct WorkloadRow: View {
     private func soloMark(_ s: Solo) -> some View {
         Image(systemName:s.exclusive ? "lock.fill" : "clock")
             .foregroundStyle(s.exclusive ? Ink.bad : Ink.warn)
-            .help(s.exclusive ? "Runs alone: other jobs start again when it ends" : "Runs alone next")
+            .help(s.exclusive ? "Runs alone: other runs start again when it ends" : s.state == "interlude" ? "Runs alone after the interlude" : "Runs alone next")
             .accessibilityLabel(s.title)
     }
 
     // The counts beside it carry running and waiting, so this names the
-    // job, or how many jobs share the label.
+    // run, or how many runs the job has.
     private var subtitle: String {
         if finished { return "Finished" }
         if member { return "" }
-        if group.jobs != 1 || group.progress?.job_id == nil { return taskCount(group.jobs,"job") }
-        return "Job " + String(group.progress?.job_id ?? 0)
+        if group.jobs != 1 || group.progress?.job_id == nil { return taskCount(group.jobs,"run") }
+        return "Run " + String(group.progress?.job_id ?? 0)
     }
 
     var body: some View {
@@ -298,15 +402,16 @@ private struct WorkloadRow: View {
                         .frame(width:ui(32),height:ui(32)).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:ui(9)))
                 }
                 VStack(alignment:.leading,spacing:ui(5)) {
+                    // The solo mark follows the name, so every run name starts in one column.
                     HStack(spacing:ui(6)) {
-                        if member, let s = soloJob { soloMark(s) }
-                        Text(member ? "Job " + String(group.progress?.job_id ?? 0) : group.label)
+                        Text(member ? "Run " + String(group.progress?.job_id ?? 0) : group.label)
                             .truncationMode(.tail).help(member ? "" : group.label)
+                        if member, let s = soloJob { soloMark(s) }
                     }.font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold))
                     if !subtitle.isEmpty {
                         HStack(spacing:ui(5)) {
-                            if !member, let s = soloJob { soloMark(s) }
                             Text(subtitle).foregroundStyle(finished ? Ink.good : Ink.muted)
+                            if !member, let s = soloJob { soloMark(s) }
                         }
                     }
                 }
@@ -338,7 +443,7 @@ private struct WorkloadRow: View {
             }
             if !finished {
                 VStack(alignment:.trailing,spacing:ui(5)) {
-                    // The feed has no per-job CPU; the label row above carries it.
+                    // The feed has no per-run CPU; the job row above carries it.
                     let cpus = history.steadyCPUs(group)
                     if !member {
                         let estimated = history.cpusEstimated(group)
@@ -350,8 +455,6 @@ private struct WorkloadRow: View {
             } else {
                 Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:ui(110),alignment:.trailing)
             }
-            Image(systemName:open == true ? "chevron.up" : "chevron.down").foregroundStyle(Ink.muted).font(.caption)
-                .opacity(open == nil ? 0 : 1)
         }.lineLimit(1)
     }
 
@@ -435,26 +538,26 @@ struct Machine: View {
                     .frame(width:ui(41),height:ui(41)).background(themed("RSP3").opacity(0.13),in:RoundedRectangle(cornerRadius:ui(11)))
                 VStack(alignment:.leading,spacing:ui(6)) {
                     Text(m.endpoint.name).font(.system(size:ui(19),weight:.semibold))
-                    Text("Solo job \(String(s.id))").foregroundStyle(Ink.muted)
+                    Text("Solo run \(String(s.id))").foregroundStyle(Ink.muted)
                 }
             }.frame(height:ui(48)).padding(.vertical,ui(23))
             HStack(alignment:.top,spacing:ui(11)) {
                 Image(systemName:"lock").foregroundStyle(Ink.bad)
                 VStack(alignment:.leading,spacing:ui(6)) {
-                    Text(r.pool.queued > 0 ? "Other jobs are waiting" : "Exclusive access").foregroundStyle(Ink.bad).bold()
-                    Text("Only this job starts tasks until its last task ends. Other programs can still use the CPU.").lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+                    Text(r.pool.queued > 0 ? "Other runs are waiting" : "Exclusive access").foregroundStyle(Ink.bad).bold()
+                    Text("Only this run starts tasks until its last task ends. Other programs can still use the CPU.").lineSpacing(3).fixedSize(horizontal:false,vertical:true)
                 }
             }.padding(ui(15)).frame(maxWidth:.infinity,minHeight:ui(105),alignment:.leading).background(themed("RSBadbg"),in:RoundedRectangle(cornerRadius:ui(12)))
             rule.padding(.vertical,ui(15))
-            Pair("Solo job",String(s.id)).frame(height:ui(30))
-            Pair("Label",s.label).frame(height:ui(30))
+            Pair("Solo run",String(s.id)).frame(height:ui(30))
+            Pair("Job",s.label).frame(height:ui(30))
             if let timer = m.session.history.soloTimer {
                 Pair(timer.origin == .exclusive ? "Exclusive time" : "Solo run time",timer.clock(at:r.stamp)).frame(height:ui(30))
             } else { Pair("Exclusive time","Unknown").frame(height:ui(30)) }
             Pair("Free",balance(shownAvailable(m.session.history,r))).frame(height:ui(30))
             rule.padding(.top,ui(15)).padding(.bottom,ui(23))
             Text("What happens next?").font(.system(size:ui(14),weight:.semibold)).padding(.bottom,ui(12))
-            Text("Other jobs resume when it ends. Jobs that waited get a turn before the next solo run. Other limits still apply.")
+            Text("Other runs resume when it ends. Runs that waited get a turn, and other work an interlude, before the next solo run. Other limits still apply.")
                 .lineSpacing(4).foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:26)
         }

@@ -268,7 +268,8 @@ struct HostCard {
         let free = shownAvailable(h,r)
         self.free = free
         cpu = CPUNow.make(h,r)
-        jobs = r.pool.jobs; running = r.pool.live; waiting = r.pool.queued
+        // Jobs are names (the feed's labels); a pool without that count gives its runs.
+        jobs = r.pool.labels ?? r.pool.jobs; running = r.pool.live; waiting = r.pool.queued
         hold = HoldLine.make(r,free:free)
         func sum(_ a: Double?,_ b: Double?) -> Double? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
         if r.system.read_bytes_per_sec != nil || r.system.write_bytes_per_sec != nil {

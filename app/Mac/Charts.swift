@@ -182,7 +182,7 @@ struct Plot: View {
             lines.append(missing.label + (others > 0 ? " and \(others) more" : "") + ": CPU not measured yet")
         }
         if cpu, let solo = r.pool.solo {
-            var owner = "\(solo.title) · \(solo.label) · Job \(solo.id)"
+            var owner = "\(solo.title) · \(solo.label) · Run \(solo.id)"
             if let ms = history.observedSoloDuration(for:r) {
                 owner += " · \(ms < 1000 ? "<1s" : duration(ms/1000)) observed"
             }
