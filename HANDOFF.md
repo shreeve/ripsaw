@@ -4,25 +4,24 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## State
 
-- **Released and running everywhere:** v0.4.11 on pop, pup, burst and dude.
-- **On `main`, not released:** v0.5.0. Everything is merged, and all tests, vet, the race tests and the app's `swift test` pass. CHANGELOG.md has the full v0.5.0 entry.
+- **v0.5.0 is released** (2026-12-19) and running on pop, pup and dude. burst is shut down (its GCP instance is TERMINATED). When it starts again, run `ssh burst '~/.local/bin/ripsaw update'`.
 - **What v0.5.0 adds:**
-  - learned memory needs, with a pin syntax `--memory-need 6G!`;
+  - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
   - solo interludes (`--solo-gap`, default 25%);
   - `ripsaw hosts` and `run --host NAME|auto`, which fans `-n` out across hosts;
   - `run --jobserver` for make, ninja and cargo;
-  - the MIT LICENSE and a Homebrew formula;
+  - the MIT LICENSE and a Homebrew formula (`ripsaw.rb` is attached to each release);
   - the rename from label to **job** and from job to **run**, with old flags kept as hidden aliases;
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
-- **Review:** a cold review found 4 high and 6 medium bugs, and all are fixed with regression tests. The notes are in `~/Documents/Ripsaw-tests/v050/` (`review.md`, `fixpool-notes.md`, `fixcmd-notes.md`).
 
-## Before tagging v0.5.0
-
-1. Get a short second review of the fixes. Focus on the interlude rule in `internal/pool/interlude.go`, learned memory in `learned.go`, and fan-out re-queueing in `cmd/ripsaw/place.go`.
-2. Check the new Overview on screen. No agent has looked at it visually.
-3. Release as usual: `git tag -a v0.5.0 -m v0.5.0 && git push origin v0.5.0`. Then update every host: `ripsaw update --cli-only` on the Mac and `ssh HOST '~/.local/bin/ripsaw update'` for pup, burst and dude.local.
-4. Update the coach playbook (`~/Documents/Ripsaw-tests/RIPSAW-COACH.md`) to the new words and flags, and tell the agents.
+  CHANGELOG.md has the full entry.
+- **Reviews:** a cold review found 4 high and 6 medium bugs, all fixed with regression tests. A second review found one more, learned memory taken from runs that declared less, fixed in 19061c9. The notes are in `~/Documents/Ripsaw-tests/v050/` (`review.md`, `rereview.md`, `fixpool-notes.md`, `fixcmd-notes.md`).
+- **Checked on screen:** the Overview's collapsed jobs and run rows. The ⓘ popover, which shows on hover, has not been checked.
+- **Second-review nits, not fixed:**
+  - with make 4.2/4.3, ninja runs without the jobserver;
+  - a fanned-out chunk can run twice if ssh drops right after it starts;
+  - during an interlude the pool sends a solo update about every 0.2 s.
 
 ## Open decisions for the owner
 
