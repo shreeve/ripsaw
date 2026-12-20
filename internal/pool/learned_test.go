@@ -43,9 +43,13 @@ func TestLearnedNeedReplacesDeclared(t *testing.T) {
 	if need, from := needOf(j); need != 256*mib || from != "learned" {
 		t.Fatal(need, from) // 184 × 1.25 = 230, rounded up to 256 MiB
 	}
-	later := p.Add(Spec{Project: "emdb", Label: "emdb:check", Count: 1, MemoryNeed: 4 * gib})
+	later := p.Add(Spec{Project: "emdb", Label: "emdb:check", Count: 1, MemoryNeed: gib})
 	if need, _ := needOf(later); need != 256*mib {
 		t.Fatal("a later job of the label did not start from what it learned:", need)
+	}
+	bigger := p.Add(Spec{Project: "emdb", Label: "emdb:check", Count: 1, MemoryNeed: 4 * gib})
+	if need, from := needOf(bigger); need != 4*gib || from != "declared" {
+		t.Fatal("runs that declared 1 GiB undercut one declaring 4 GiB:", need, from)
 	}
 	if p90, n := p.Learned("emdb:check"); p90 != 184*mib || n != 5 {
 		t.Fatal(p90, n)
@@ -342,5 +346,25 @@ func TestProfileInUseNotEvicted(t *testing.T) {
 	}
 	if len(p.profiles) > maxProfiles+1 {
 		t.Fatal(len(p.profiles))
+	}
+}
+
+// Light tasks of a job do not teach a later run that declares more: an
+// agent retrying OOM-killed tasks with a bigger --memory-need keeps it
+// (v0.5.0 second review). Runs declaring the same need still learn.
+func TestLearnedNeedIgnoresSmallerDeclaredNeeds(t *testing.T) {
+	p := New(32, 0, tick)
+	light := p.Add(Spec{Project: "r", Label: "r:mix", Count: 5})
+	run(t, p, light, 5, 40*mib)
+	retry := p.Add(Spec{Project: "r", Label: "r:mix", Count: 4, MemoryNeed: 12 * gib, MemoryCap: 16 * gib})
+	if need, from := needOf(retry); need != 12*gib || from != "declared" {
+		t.Fatal("light tasks undercut a declared 12 GiB retry:", need>>20, "MiB", from)
+	}
+	p = New(32, 0, tick)
+	same := p.Add(Spec{Project: "r", Label: "r:unit", Count: 5, MemoryNeed: 2 * gib, MemoryCap: 4 * gib})
+	run(t, p, same, 5, 200*mib)
+	next := p.Add(Spec{Project: "r", Label: "r:unit", Count: 5, MemoryNeed: 2 * gib, MemoryCap: 4 * gib})
+	if need, from := needOf(next); from != "learned" || need >= gib {
+		t.Fatal("same-need runs stopped learning:", need>>20, "MiB", from)
 	}
 }

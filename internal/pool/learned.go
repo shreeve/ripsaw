@@ -21,6 +21,9 @@ import "slices"
 // it ran under, which clamps it, and a run learns only from peaks taken
 // under a limit at least as large as its own (no limit counts as the
 // largest): a task held to 1 GiB says nothing about one allowed 16 GiB.
+// Each peak also keeps the --memory-need its run declared, and a run learns
+// only from peaks of runs that declared at least as much: light tasks of a
+// job say nothing about a retry that asks for more (v0.5.0 second review).
 
 const (
 	peakWindow  = 200      // recent peaks kept per label
@@ -54,15 +57,19 @@ func (w *peaks) list() []uint64 {
 	return append(slices.Clone(w.ring[w.next:]), w.ring[:w.next]...)
 }
 
-// sample is one task's peak and the hard limit it ran under, zero for none.
-type sample struct{ peak, cap uint64 }
+// sample is one task's peak, the hard limit it ran under (zero for none)
+// and the memory need its run declared (zero for none).
+type sample struct{ peak, cap, need uint64 }
+
+// learnKey is what a run learns by: its hard limit and declared need.
+type learnKey struct{ limit, need uint64 }
 
 // profile is a label's window of recent peaks that a run may learn from.
 type profile struct {
 	ring  []sample // oldest at next once full
 	next  int
 	used  uint64                  // the pool's update sequence at the last add
-	cache map[uint64]learnedPeaks // by a run's hard limit, cleared on add
+	cache map[learnKey]learnedPeaks // by a run's limit and need, cleared on add
 }
 
 type learnedPeaks struct {
@@ -89,18 +96,22 @@ func (w *profile) list() []sample {
 // limit may use: c is no limit, or at least as large as limit.
 func covers(c, limit uint64) bool { return c == 0 || limit != 0 && c >= limit }
 
-// under is the p90 of the peaks a run with hard limit limit may learn
-// from, and how many there are.
-func (w *profile) under(limit uint64) (uint64, int) {
+// teaches means sample s says what a task of a run learning by k may use:
+// its limit covers k's, and its run declared at least k's need.
+func (s sample) teaches(k learnKey) bool { return covers(s.cap, k.limit) && s.need >= k.need }
+
+// under is the p90 of the peaks a run learning by k may learn from, and
+// how many there are.
+func (w *profile) under(k learnKey) (uint64, int) {
 	if w == nil {
 		return 0, 0
 	}
-	if v, ok := w.cache[limit]; ok {
+	if v, ok := w.cache[k]; ok {
 		return v.p90, v.n
 	}
 	var use []uint64
 	for _, s := range w.ring {
-		if covers(s.cap, limit) {
+		if s.teaches(k) {
 			use = append(use, s.peak)
 		}
 	}
@@ -110,16 +121,16 @@ func (w *profile) under(limit uint64) (uint64, int) {
 		v.p90 = use[(9*v.n+9)/10-1] // nearest rank
 	}
 	if w.cache == nil {
-		w.cache = make(map[uint64]learnedPeaks)
+		w.cache = make(map[learnKey]learnedPeaks)
 	}
-	w.cache[limit] = v
+	w.cache[k] = v
 	return v.p90, v.n
 }
 
-// need is the learned need for a run with hard limit limit, or zero before
+// need is the learned need for a run learning by k, or zero before
 // minSamples peaks it may learn from.
-func (w *profile) need(limit uint64) uint64 {
-	p90, n := w.under(limit)
+func (w *profile) need(k learnKey) uint64 {
+	p90, n := w.under(k)
 	if n < minSamples {
 		return 0
 	}
@@ -186,7 +197,7 @@ func (p *Pool) learn(x *Task, code int) {
 	}
 	p.seq++
 	j.label.used = p.seq
-	j.label.add(sample{x.Peak, j.MemoryCap})
+	j.label.add(sample{x.Peak, j.MemoryCap, j.MemoryNeed})
 	p.changed = true
 }
 
@@ -205,8 +216,11 @@ func (p *Pool) Learned(label string) (uint64, int) {
 }
 
 // Learned is the p90 of the peaks this run learns from, those taken under
-// a hard limit at least as large as its own, and how many there are.
-func (j *Job) Learned() (uint64, int) { return j.label.under(j.MemoryCap) }
+// a hard limit at least as large as its own by runs that declared at least
+// its need, and how many there are.
+func (j *Job) Learned() (uint64, int) { return j.label.under(j.learnKey()) }
+
+func (j *Job) learnKey() learnKey { return learnKey{j.MemoryCap, j.MemoryNeed} }
 
 // NeedSource is the memory one task of this job needs and where that comes
 // from: "pinned" (--memory-need N!), "learned" (the label's p90 under
@@ -214,7 +228,7 @@ func (j *Job) Learned() (uint64, int) { return j.label.under(j.MemoryCap) }
 // "declared" (--memory-need), or "cap" (--memory-max). A job with neither
 // option has no need and is never held for memory.
 func (j *Job) NeedSource() (uint64, string) {
-	switch learned := j.label.need(j.MemoryCap); {
+	switch learned := j.label.need(j.learnKey()); {
 	case j.MemoryNeed == 0 && j.MemoryCap == 0:
 		return 0, ""
 	case j.MemoryPinned && j.MemoryNeed > 0:

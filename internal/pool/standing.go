@@ -24,6 +24,9 @@ type LabelPeaks struct {
 	Label string   `json:"label"`
 	Peaks []uint64 `json:"peaks"`
 	Caps  []uint64 `json:"caps"`
+	// Needs are the runs' declared needs; absent in early v0.5.0 files,
+	// whose peaks then teach only runs that declare no need.
+	Needs []uint64 `json:"needs,omitempty"`
 }
 
 // Standing copies the standing state and clears Changed.
@@ -35,7 +38,7 @@ func (p *Pool) Standing() Standing {
 		if len(w.ring) > 0 {
 			v := LabelPeaks{Label: label}
 			for _, x := range w.list() {
-				v.Peaks, v.Caps = append(v.Peaks, x.peak), append(v.Caps, x.cap)
+				v.Peaks, v.Caps, v.Needs = append(v.Peaks, x.peak), append(v.Caps, x.cap), append(v.Needs, x.need)
 			}
 			s.Memory = append(s.Memory, v)
 		}
@@ -90,13 +93,21 @@ func (p *Pool) SetStanding(s Standing) error {
 			bad = append(bad, fmt.Errorf("%d memory peaks with %d limits for %q", len(v.Peaks), len(v.Caps), v.Label))
 			continue
 		}
+		if len(v.Needs) != 0 && len(v.Needs) != len(v.Peaks) {
+			bad = append(bad, fmt.Errorf("%d memory peaks with %d needs for %q", len(v.Peaks), len(v.Needs), v.Label))
+			continue
+		}
 		var keep []sample
 		for i, peak := range v.Peaks {
-			if peak > MaxMemoryNeed || v.Caps[i] > MaxMemoryNeed {
+			var need uint64
+			if len(v.Needs) != 0 {
+				need = v.Needs[i]
+			}
+			if peak > MaxMemoryNeed || v.Caps[i] > MaxMemoryNeed || need > MaxMemoryNeed {
 				bad = append(bad, fmt.Errorf("invalid memory peak %d (limit %d) for %q", peak, v.Caps[i], v.Label))
 				continue
 			}
-			keep = append(keep, sample{peak, v.Caps[i]})
+			keep = append(keep, sample{peak, v.Caps[i], need})
 		}
 		if len(keep) == 0 {
 			continue
