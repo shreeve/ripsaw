@@ -53,7 +53,7 @@ func TestDelegatedPool(t *testing.T) {
 		t.Fatalf("limit missing on retry: %q %v", rows, err)
 	}
 
-	job := command("run", "-l", "../untrusted:job", "--weight", "321", "--", "sh", "-c", `
+	job := command("run", "-l", "../untrusted:job", "--weight", "3", "--", "sh", "-c", `
         cat /proc/self/cgroup > membership
         setsid sh -c 'echo $$ > child; while :; do :; done' &
         sleep 20`)
@@ -84,7 +84,7 @@ func TestDelegatedPool(t *testing.T) {
 	attempt := filepath.Join("/sys/fs/cgroup", path)
 	project := filepath.Dir(attempt)
 	work := filepath.Dir(project)
-	if !strings.HasPrefix(filepath.Base(work), "ripsaw-work-") || strings.Contains(path, "untrusted") || read(filepath.Join(project, "cpu.weight")) != "321" {
+	if !strings.HasPrefix(filepath.Base(work), "ripsaw-work-") || strings.Contains(path, "untrusted") || read(filepath.Join(project, "cpu.weight")) != "3" {
 		t.Fatal("bad placement", path)
 	}
 	child := read("child")
