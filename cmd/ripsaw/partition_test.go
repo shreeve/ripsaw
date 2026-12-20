@@ -71,7 +71,7 @@ func TestPartitionedSoloServer(t *testing.T) {
 	}
 	v := s.soloStatus()
 	if v.CPUs != "0-3" || v.OthersCPUs != "4-7" || *v.OthersBudget != 4 || v.Moved != 1 || v.Draining != 1 || v.OldestJob != 2 ||
-		v.Wait != "solo waits for 1 running task on CPUs 0-3; oldest is b:x job 2, running 0s, no time limit" {
+		v.Wait != "solo waits for 1 running task on CPUs 0-3; oldest is b:x run 2, running 0s, no time limit" {
 		t.Fatalf("%+v", v)
 	}
 	if got := (<-solo.out).Notice; got != v.Wait {

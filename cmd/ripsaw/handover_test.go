@@ -301,7 +301,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 		t.Fatalf("controls lost: %+v %v", v.Jobs, v.LabelLimits)
 	}
 	// The history of finished jobs moved too.
-	if out := check(t, 0, "run", "--after", done, "--", "true"); !strings.Contains(out, "job "+done+" already succeeded") {
+	if out := check(t, 0, "run", "--after", done, "--", "true"); !strings.Contains(out, "run "+done+" already succeeded") {
 		t.Fatal(out)
 	}
 	if err := os.WriteFile(filepath.Join(home, "open"), nil, 0600); err != nil {
@@ -318,7 +318,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	if waiting.Wait(); waiting.ProcessState.ExitCode() != 130 || !strings.Contains(waitingErr.String(), "1 done, 0 failed, 5 cancelled") {
 		t.Fatal(waitingErr.String())
 	}
-	if !strings.Contains(afterErr.String(), "job "+ids["ctl:first"]+" (ctl:first) succeeded") {
+	if !strings.Contains(afterErr.String(), "run "+ids["ctl:first"]+" (ctl:first) succeeded") {
 		t.Fatal(afterErr.String())
 	}
 }

@@ -2,6 +2,36 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.0 — 2026-12-19
+
+**Names.** A label (`rig:views`) is now a **job**, and a job (one `ripsaw run`, with an ID) is now a **run**: project `rig` → job `rig:views` → run 2621326 → task. Help, messages, the status and history tables, the docs and the Mac app use the new words. Every old flag still works, hidden from `-h`:
+
+| Before v0.5 | Now |
+| --- | --- |
+| `run -l NAME`, `--label NAME` | `run -j NAME`, `--job NAME` |
+| `run --max-label N` | `run --max-job N` |
+| `set --job ID --max N`, `--memory-need SIZE` | `set --run ID …` |
+| `set --label NAME --max-label N` | `set --job NAME --max-job N` |
+| `cancel [--waiting] ID [LABEL]`, `history [ID]` | `cancel [--waiting] RUN [JOB]`, `history [RUN]` |
+| `RIPSAW_JOB` (the run ID) | `RIPSAW_RUN`; `RIPSAW_JOB` keeps the run ID through v0.5.x |
+
+`set --job` decides by the value's shape: only digits is a run ID, as before; anything else is a job name. Scripts keep working through v0.5.x: JSON field names, the `held` values (`label limit`, `job limit`, `after job N`, `solo job N`), the `SOLO job N` and `detached job N` lines and `jobs.jsonl` are unchanged; status text shows the holds in the new words. JSON adds `tasks[].run` and history `run`. A v0.5 client places work on a v0.4 host by sending the old flag names.
+
+**Memory and weights.**
+- A run's memory need is learned from its job's recent tasks: the p90 of the last 200 peaks × 1.25, once five have exited, at most `--memory-max`. A declared `--memory-need` is only the starting point, and `--memory-need N!` pins it. One outlier no longer raises every later task. On burst, emdb:check declared 1 GiB and used 0.18 GiB; the learned 256 MiB admits about four times as many tasks. Status shows the need and its source (`learned p90 205 MiB from 140 tasks`); history records `memory_peak` and `memory_p90`.
+- `set --project P --weight N|none` sets a standing project weight, applied at once even with runs outstanding and kept across restarts. A submitted `--weight` is clamped to `set --max-weight` (default 4), so `--weight 60` no longer takes the host. Status shows `Project weights` and a clamped request.
+- After a solo that ran on the whole pool, an interlude lets ordinary work run before the next solo: `max(30s, run × gap / (1 − gap))`, gap from `set --solo-gap` (default 25%, 0 for the old one-start turns). Back-to-back solos had idled pup for about 14 hours. Settings and learned needs live in `state.json` beside the pool's socket.
+
+**Several hosts.**
+- `ripsaw hosts [--json]` shows every host from `~/.config/ripsaw/config.json` (the list the Mac app writes) in one table: CPUs, busy, available, memory to spare, waiting tasks, solo and version.
+- `run --host NAME|auto [--tag T]` runs on another host over ssh, in the same directory if it exists there. `auto` picks the host with the most CPUs to spare and memory for the need; with `-n` it spreads chunks across hosts, faster hosts taking more, and keeps `RIPSAW_INDEX` global (`--index-base`, `--count-total`).
+
+**Adoption.**
+- `run --jobserver -- make` (also ninja, cargo) gives the build a make jobserver whose tokens follow the pool, so three builds share the host instead of each running `-j10`.
+- Ripsaw is MIT licensed, and each release attaches a Homebrew formula. `ripsaw update` refuses a Homebrew install and says to run `brew upgrade ripsaw`.
+
+**Mac app.** The Overview lists jobs collapsed; a chevron shows a job's runs (the open set survives relaunches, Option-click toggles all), a run opens in place with its command, folder, holds and timing, and a big job lists 20 runs, then "Show N more". An ⓘ popover gives a job's holds, limits and their sources, weight, memory need and its source, and what it uses now, on remote hosts too: the watch feed now carries weight, memory need, memory in use, standing job limits, project weights and each run's working directory, and lists up to 40 runs per job (16 before). The app no longer rejects frames during a solo interlude.
+
 ## v0.4.11 — 2026-12-19
 
 - A pool no longer freezes when a solo ends, another solo is queued, and a job owed a turn is held for disk space. Turns are owed so waiting jobs each get a start before the next solo, but a turn held for disk space on an empty pool never cleared, so the queued solo and every other job waited on an idle host until someone cancelled. Such a turn now lapses once no task is running. Found by the 12-19 design review.

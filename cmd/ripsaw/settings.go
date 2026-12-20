@@ -40,7 +40,8 @@ type changes struct {
 	Sample, Idle *time.Duration
 	Disk         *string
 	DiskReserve  *uint64 `json:",omitempty"` // bytes, zero restores the default
-	// One outstanding job (request ID) or label (request Spec.Label).
+	// One outstanding run (request ID) or job (request Spec.Label). The
+	// field names are the wire's and keep their v0.4 names.
 	JobMax    *int    `json:",omitempty"`
 	JobNeed   *uint64 `json:",omitempty"` // bytes, zero removes it
 	JobPinned bool    `json:",omitempty"` // the need ends with !, so learning does not replace it
@@ -172,7 +173,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			}
 			n, err := strconv.ParseInt(raw, 0, strconv.IntSize)
 			if err != nil || n < 0 {
-				return errors.New("expected a whole number, or none with --job or --label")
+				return errors.New("expected a whole number, or none with --run or --job")
 			}
 			*dst = int(n)
 			return nil
@@ -180,16 +181,37 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	}
 	maxHelp := "live command ceiling (0 for automatic)"
 	if r.Op == "set" {
-		maxHelp += "; with --job, that job's --max (0 or none removes it)"
+		maxHelp += "; with --run, that run's --max (0 or none removes it)"
 	}
 	f.Func("max", maxHelp, limit(&values.limit))
-	var job, labelLimit, weight, maxWeight, soloGap int
+	var run, labelLimit, weight, maxWeight, soloGap int
 	var label, project string
 	var need uint64
-	var pinned bool
+	var pinned, aliased bool
 	if r.Op == "set" {
-		f.IntVar(&job, "job", 0, "change --max or --memory-need of this running job")
-		f.Func("memory-need", "with --job, that job's --memory-need, e.g. 2G, or 2G! to pin it (0 or none removes it)", func(raw string) error {
+		f.Func("run", "change --max or --memory-need of this outstanding run", func(raw string) error {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				return errors.New("expected a positive run ID")
+			}
+			run = n
+			return nil
+		})
+		// --job takes a job name, or as before v0.5 a run ID: all digits
+		// is a run ID. --label and --max-label are the names before v0.5.
+		f.Func("job", "set a standing --max-job for this job (project:name), kept for later runs", func(raw string) error {
+			if raw != "" && strings.Trim(raw, "0123456789") == "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil || n <= 0 {
+					return errors.New("expected a positive run ID or a project:name job")
+				}
+				run, aliased = n, true
+				return nil
+			}
+			label = raw
+			return nil
+		})
+		f.Func("memory-need", "with --run, that run's --memory-need, e.g. 2G, or 2G! to pin it (0 or none removes it)", func(raw string) error {
 			if raw == "none" || raw == "0" {
 				need, pinned = 0, false
 				return nil
@@ -198,8 +220,10 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			need, pinned, err = needSize(raw)
 			return err
 		})
-		f.StringVar(&label, "label", "", "set a standing --max-label for this exact label, kept for later jobs")
-		f.Func("max-label", "with --label, the new limit (0 or none removes it)", limit(&labelLimit))
+		f.StringVar(&label, "label", "", "old name for --job NAME")
+		for _, name := range []string{"max-job", "max-label"} {
+			f.Func(name, "with --job, the new limit (0 or none removes it)", limit(&labelLimit))
+		}
 		f.StringVar(&project, "project", "", "set a standing weight for this project, applied at once and kept across restarts")
 		f.Func("weight", "with --project, its weight, beating any run --weight (none returns it to the submissions)", func(raw string) error {
 			if raw == "none" {
@@ -221,7 +245,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			maxWeight = n
 			return nil
 		})
-		f.Func("solo-gap", fmt.Sprintf("percent of the time ordinary work gets between solos (default %d, 0 for one start per waiting job); kept across restarts", pool.DefaultSoloGap), func(raw string) error {
+		f.Func("solo-gap", fmt.Sprintf("percent of the time ordinary work gets between solos (default %d, 0 for one start per waiting run); kept across restarts", pool.DefaultSoloGap), func(raw string) error {
 			n, err := strconv.Atoi(strings.TrimSuffix(raw, "%"))
 			if err != nil || n < 0 || n > pool.MaxSoloGap {
 				return fmt.Errorf("expected a percentage from 0 to %d", pool.MaxSoloGap)
@@ -241,6 +265,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		f.Int64Var(&cfg.groups.MemoryHigh, "memory-high", 0, "Linux memory.high in bytes across all workers (0 for none)")
 	} else {
 		f.BoolVar(asJSON, "json", false, "print machine-readable status")
+		hideAliases(f, "", "label", "max-label")
 	}
 	if code := parse(f, args); code >= 0 {
 		return cfg, code
@@ -253,8 +278,18 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 	}
 	var seen []string
 	f.Visit(func(opt *flag.Flag) {
-		if opt.Name != "json" {
-			seen = append(seen, opt.Name)
+		// Old names count as the new ones. --job with a run ID is --run.
+		name := opt.Name
+		switch {
+		case name == "job" && aliased:
+			name = "run"
+		case name == "label":
+			name = "job"
+		case name == "max-label":
+			name = "max-job"
+		}
+		if name != "json" && !slices.Contains(seen, name) {
+			seen = append(seen, name)
 		}
 		switch opt.Name {
 		case "cpus":
@@ -277,29 +312,32 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			r.Changes.SoloGap = &soloGap
 		}
 	})
-	// One job, label or project at a time, never mixed with pool settings.
+	// One run, job or project at a time, never mixed with pool settings.
 	switch {
-	case job != 0 || label != "" || project != "":
-		want := []string{"job", "max", "memory-need"}
+	case run != 0 || label != "" || project != "":
+		want := []string{"run", "max", "memory-need"}
 		if label != "" {
-			want = []string{"label", "max-label"}
+			want = []string{"job", "max-job"}
 		}
 		if project != "" {
 			want = []string{"project", "weight"}
 		}
 		other := slices.ContainsFunc(seen, func(name string) bool { return !slices.Contains(want, name) })
-		if job < 0 || other || len(seen) < 2 || !slices.Contains(seen, want[0]) {
-			return cfg, fail(2, "use set --job ID with --max N, --memory-need SIZE or both, set --label L --max-label N, or set --project P --weight N")
+		if other || len(seen) < 2 || !slices.Contains(seen, want[0]) {
+			if label != "" && slices.Contains(seen, "max") {
+				return cfg, fail(2, "a job's limit is --max-job: set --job "+label+" --max-job N. --max with --run RUN limits one run")
+			}
+			return cfg, fail(2, "use set --run RUN with --max N, --memory-need SIZE or both, set --job project:name --max-job N, or set --project P --weight N")
 		}
 		if project != "" {
 			r.Spec.Project, r.Changes = project, changes{ProjectWeight: &weight}
 			return cfg, -1
 		}
-		if job == 0 {
+		if run == 0 {
 			r.Spec.Label, r.Changes = label, changes{LabelMax: &labelLimit}
 			return cfg, -1
 		}
-		r.ID, r.Changes = job, changes{}
+		r.ID, r.Changes = run, changes{}
 		if slices.Contains(seen, "max") {
 			r.Changes.JobMax = &values.limit
 		}
@@ -310,15 +348,15 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			r.Changes.JobNeed, r.Changes.JobPinned = &need, pinned
 		}
 		return cfg, -1
-	case none || slices.Contains(seen, "max-label"):
-		return cfg, fail(2, "none and --max-label need --job or --label")
+	case none || slices.Contains(seen, "max-job"):
+		return cfg, fail(2, "none and --max-job need --run or --job")
 	case slices.Contains(seen, "weight"):
 		return cfg, fail(2, "--weight needs --project")
 	case slices.Contains(seen, "memory-need"):
-		return cfg, fail(2, "--memory-need needs --job")
+		return cfg, fail(2, "--memory-need needs --run")
 	}
 	if r.Op == "set" && r.Changes == (changes{}) {
-		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --disk-reserve, --idle, --max-weight, --solo-gap, --job, --label or --project")
+		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --disk-reserve, --idle, --max-weight, --solo-gap, --run, --job or --project")
 	}
 	if r.Op == "serve" && r.Changes.Disk == nil {
 		cfg.disk = startupDiskMode()

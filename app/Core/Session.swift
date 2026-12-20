@@ -16,6 +16,8 @@ struct Session {
     var supportsDetail = false
     /// Commands by job ID. The feed sends each once per connection.
     private(set) var commands: [Int:String] = [:]
+    /// Each run's working directory, sent once with its command.
+    private(set) var dirs: [Int:String] = [:]
     var current: Reading?
     var detail: Snapshot?
     var history = History()
@@ -74,9 +76,11 @@ struct Session {
             for g in sample.groups {
                 for p in [g.progress].compactMap({ $0 }) + (g.progress?.jobs ?? []) {
                     if let id = p.job_id, let line = p.commandLine { commands[id] = line }
+                    if let id = p.job_id, let dir = p.dir { dirs[id] = dir }
                 }
             }
             if commands.count > 4096 { commands.removeAll() }
+            if dirs.count > 4096 { dirs.removeAll() }
             if sample.pool.release == nil { sample.pool.release = release }
             if sample.pool.started_ms == nil { sample.pool.started_ms = started }
             current = history.add(sample, uptime: uptime)
@@ -112,6 +116,7 @@ struct Session {
                 if ended.count > 100_000 { ended.removeAll() }
             }
             commands[job.id] = nil
+            dirs[job.id] = nil
             if detail?.detail?.jobs.contains(where: { $0.id == job.id }) == true { detailEpoch += 1 }
         }
     }

@@ -64,7 +64,7 @@ func (s *server) awaitDetached(c *client, d receipt) {
 	}
 	c.closeFiles()
 	if err := d.complete(result); err != nil {
-		fmt.Fprintf(os.Stderr, "ripsaw: writing job %d result: %v\n", d.ID, err)
+		fmt.Fprintf(os.Stderr, "ripsaw: writing run %d result: %v\n", d.ID, err)
 	}
 }
 

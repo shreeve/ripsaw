@@ -636,7 +636,7 @@ func (s *server) request(c *client) (stop bool) {
 		for j := range s.jobs {
 			if j.ID == c.ID {
 				if c.Spec.Label != "" && c.Spec.Label != j.Label {
-					c.finish(reply{Error: fmt.Sprintf("job %d is now %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
+					c.finish(reply{Error: fmt.Sprintf("run %d is now %s, not %s", j.ID, j.Label, c.Spec.Label), Code: 1})
 					return false
 				}
 				s.jobs[j].cancelBy(c)
@@ -645,7 +645,7 @@ func (s *server) request(c *client) (stop bool) {
 				return false
 			}
 		}
-		c.finish(reply{Error: "unknown job", Code: 1})
+		c.finish(reply{Error: "unknown run", Code: 1})
 	case "stop":
 		if len(s.jobs) > 0 {
 			c.finish(reply{Error: "pool busy", Code: 1})
@@ -718,7 +718,8 @@ func (s *server) start(t *pool.Task) {
 		"RIPSAW_INDEX="+strconv.Itoa(c.IndexBase+t.Index),
 		"RIPSAW_COUNT="+strconv.Itoa(c.countTotal()),
 		"RIPSAW_TRY="+strconv.Itoa(t.Try),
-		"RIPSAW_JOB="+strconv.Itoa(t.Job.ID),
+		"RIPSAW_RUN="+strconv.Itoa(t.Job.ID),
+		"RIPSAW_JOB="+strconv.Itoa(t.Job.ID), // the run ID, as before v0.5
 		"RIPSAW_ACTIVE=1")
 	var launching time.Time
 	if s.cfg.trace {
@@ -782,7 +783,7 @@ func (s *server) reap(t *pool.Task) {
 	e := exit{task: t, code: 125, ended: time.Now()}
 	e.waited = e.ended
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ripsaw: job %d task %d try %d: exit status unavailable: %v\n", t.Job.ID, t.Index, t.Try, err)
+		fmt.Fprintf(os.Stderr, "ripsaw: run %d task %d try %d: exit status unavailable: %v\n", t.Job.ID, t.Index, t.Try, err)
 	} else {
 		e.code = ws.ExitStatus()
 		if ws.Signaled() {
@@ -856,7 +857,7 @@ func (s *server) finished(e exit) {
 		// Cancelling here once ended 24962 with 19,654 tasks never started.
 		e.code = 125
 		b.cleanup = "cgroup cleanup failed: " + cleanup.Error()
-		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: %s\n", j.ID, j.Label, t.Index, t.Try, b.cleanup)
+		fmt.Fprintf(os.Stderr, "ripsaw: run %d (%s) task %d try %d: %s\n", j.ID, j.Label, t.Index, t.Try, b.cleanup)
 	}
 	delete(s.procs, t)
 	t.Saw(e.peak) // a short task may exit before any sample
@@ -894,7 +895,7 @@ func (s *server) finished(e exit) {
 		}
 	}
 	if memory != "" && !(final && j.Count == 1) {
-		s.tell(j, fmt.Sprintf("job %d task %d try %d killed: %s", j.ID, t.Index, t.Try, memory))
+		s.tell(j, fmt.Sprintf("run %d task %d try %d killed: %s", j.ID, t.Index, t.Try, memory))
 	}
 	s.complete(j)
 }
@@ -933,7 +934,7 @@ func (s *server) complete(j *pool.Job) {
 	}
 	if n := j.Unstarted(); n > 0 && j.Cancelled {
 		b.result.Job, b.result.Unstarted = j.ID, n
-		fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) ended early, %s. %d of %d tasks never started.\n", j.ID, j.Label, b.result.Error, n, j.Count)
+		fmt.Fprintf(os.Stderr, "ripsaw: run %d (%s) ended early, %s. %d of %d tasks never started.\n", j.ID, j.Label, b.result.Error, n, j.Count)
 	}
 	s.released(j, b)
 	s.recordJob(j, b)
@@ -995,7 +996,7 @@ func (s *server) memoryKill(t *pool.Task, k cgroup.Kill) string {
 	if scope != "" {
 		s.oomAt, s.oomScope = time.Now(), scope
 	}
-	fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: killed by the kernel, %s\n", t.Job.ID, t.Job.Label, t.Index, t.Try, why)
+	fmt.Fprintf(os.Stderr, "ripsaw: run %d (%s) task %d try %d: killed by the kernel, %s\n", t.Job.ID, t.Job.Label, t.Index, t.Try, why)
 	return why
 }
 

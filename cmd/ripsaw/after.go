@@ -48,13 +48,13 @@ func (s *server) checkAfter(after []int) (notes []string, err error) {
 			continue
 		}
 		if id <= 0 || id > s.pool.JobSequence() {
-			return nil, fmt.Errorf("unknown job %d for --after", id)
+			return nil, fmt.Errorf("unknown run %d for --after", id)
 		}
 		how := "finished"
 		if o, ok := s.history[id]; ok {
 			how = o
 		}
-		notes = append(notes, fmt.Sprintf("job %d already %s; not waiting for it", id, how))
+		notes = append(notes, fmt.Sprintf("run %d already %s; not waiting for it", id, how))
 	}
 	return notes, nil
 }
@@ -66,13 +66,13 @@ func afterNote(j *pool.Job) string {
 		return ""
 	}
 	waiting := j.AfterIDs()
-	note := fmt.Sprintf("job %d held after job %d (%s)", j.ID, k.ID, k.Label)
+	note := fmt.Sprintf("run %d held after run %d (%s)", j.ID, k.ID, k.Label)
 	if len(waiting) > 1 {
 		ids := make([]string, len(waiting))
 		for i, id := range waiting {
 			ids[i] = strconv.Itoa(id)
 		}
-		note = fmt.Sprintf("job %d held after jobs %s", j.ID, strings.Join(ids, ", "))
+		note = fmt.Sprintf("run %d held after runs %s", j.ID, strings.Join(ids, ", "))
 	}
 	return note + "; it starts once they have finished, whatever their outcome"
 }
@@ -90,16 +90,16 @@ func (s *server) released(j *pool.Job, b *batch) {
 		if !kb.client.Notices || k.Cancelled || len(kb.client.out) >= cap(kb.client.out)-1 {
 			continue
 		}
-		notice := fmt.Sprintf("job %d (%s) %s", j.ID, j.Label, r.Outcome)
+		notice := fmt.Sprintf("run %d (%s) %s", j.ID, j.Label, r.Outcome)
 		if r.Outcome == "failed" {
 			notice += fmt.Sprintf(" (exit %d)", r.Code)
 		}
 		if next := k.Prerequisite(); next != nil {
-			notice += fmt.Sprintf("; job %d still waits for job %d", k.ID, next.ID)
+			notice += fmt.Sprintf("; run %d still waits for run %d", k.ID, next.ID)
 		} else if r.Outcome == "succeeded" {
-			notice += fmt.Sprintf("; job %d released", k.ID)
+			notice += fmt.Sprintf("; run %d released", k.ID)
 		} else {
-			notice += fmt.Sprintf("; job %d released anyway", k.ID)
+			notice += fmt.Sprintf("; run %d released anyway", k.ID)
 		}
 		kb.client.out <- reply{More: true, Notice: notice}
 	}

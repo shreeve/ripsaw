@@ -69,7 +69,7 @@ func TestMemoryNeed(t *testing.T) {
 	if err := job.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notices.String(), "ripsaw: note: job 1 waits for memory: a task may need 4096.0 GiB") ||
+	if !strings.Contains(notices.String(), "ripsaw: note: run 1 waits for memory: a task may need 4096.0 GiB") ||
 		strings.Count(notices.String(), "waits for memory") != 1 {
 		t.Fatal(notices.String())
 	}

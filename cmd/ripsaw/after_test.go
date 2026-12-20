@@ -44,7 +44,7 @@ func TestAfterCLI(t *testing.T) {
 	if !slices.Equal(v.Jobs[1].After, []int{1}) || v.Jobs[1].Waiting != 2 {
 		t.Fatalf("%+v", v.Jobs[1])
 	}
-	if out := check(t, 0, "status"); !strings.Contains(out, "after job 1") {
+	if out := check(t, 0, "status"); !strings.Contains(out, "after run 1") {
 		t.Fatal(out)
 	}
 
@@ -54,13 +54,13 @@ func TestAfterCLI(t *testing.T) {
 	if err := detach.Run(); err != nil {
 		t.Fatal(err, detachErr.String())
 	}
-	if !strings.Contains(detachErr.String(), "job 3 held after jobs 1, 2") {
+	if !strings.Contains(detachErr.String(), "run 3 held after runs 1, 2") {
 		t.Fatal(detachErr.String())
 	}
-	if out := check(t, 2, "run", "--after", "99", "--", "true"); !strings.Contains(out, "unknown job 99") {
+	if out := check(t, 2, "run", "--after", "99", "--", "true"); !strings.Contains(out, "unknown run 99") {
 		t.Fatal(out)
 	}
-	if out := check(t, 2, "run", "--after", "0", "--", "true"); !strings.Contains(out, "positive job ID") {
+	if out := check(t, 2, "run", "--after", "0", "--", "true"); !strings.Contains(out, "positive run ID") {
 		t.Fatal(out)
 	}
 
@@ -73,8 +73,8 @@ func TestAfterCLI(t *testing.T) {
 	if err := test.Wait(); err != nil || testOut.String() != "ran\nran\n" {
 		t.Fatal(err, testOut.String(), testErr.String())
 	}
-	if !strings.Contains(testErr.String(), "job 2 held after job 1 (app:build)") ||
-		!strings.Contains(testErr.String(), "job 1 (app:build) failed (exit 1); job 2 released anyway") {
+	if !strings.Contains(testErr.String(), "run 2 held after run 1 (app:build)") ||
+		!strings.Contains(testErr.String(), "run 1 (app:build) failed (exit 1); run 2 released anyway") {
 		t.Fatal(testErr.String())
 	}
 
@@ -99,7 +99,7 @@ func TestAfterCLI(t *testing.T) {
 	if got.Code != 0 || !slices.Equal(got.After, want) {
 		t.Fatalf("%+v", got)
 	}
-	if out := check(t, 0, "run", "--after", "1", "--", "echo", "now"); !strings.Contains(out, "job 1 already failed; not waiting for it") || !strings.Contains(out, "now\n") {
+	if out := check(t, 0, "run", "--after", "1", "--", "echo", "now"); !strings.Contains(out, "run 1 already failed; not waiting for it") || !strings.Contains(out, "now\n") {
 		t.Fatal(out)
 	}
 
@@ -112,7 +112,7 @@ func TestAfterCLI(t *testing.T) {
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 2 })
 	check(t, 0, "cancel", strconv.Itoa(id))
 	hold.Wait()
-	if err := next.Wait(); err != nil || nextOut.String() != "next\n" || !strings.Contains(nextErr.String(), "cancelled; job") {
+	if err := next.Wait(); err != nil || nextOut.String() != "next\n" || !strings.Contains(nextErr.String(), "cancelled; run") {
 		t.Fatal(err, nextOut.String(), nextErr.String())
 	}
 	t.Setenv("RIPSAW_ACTIVE", "1")
@@ -135,7 +135,7 @@ func TestSoloSubmitWarning(t *testing.T) {
 	s := v.Solo
 	if s.OldestLabel != "emdb:test" || s.OldestJob != 1 || s.OldestTimeoutMS != 600_000 || s.WaitUpToMS == nil ||
 		*s.WaitUpToMS > 600_000 || *s.WaitUpToMS < 590_000 || s.NoLimit != 0 ||
-		!strings.HasPrefix(s.Wait, "solo waits for 1 running task; oldest is emdb:test job 1, running ") ||
+		!strings.HasPrefix(s.Wait, "solo waits for 1 running task; oldest is emdb:test run 1, running ") ||
 		!strings.HasSuffix(s.Wait, ", limit 10m (may wait up to 10m)") {
 		t.Fatalf("%+v", s)
 	}
@@ -149,7 +149,7 @@ func TestSoloSubmitWarning(t *testing.T) {
 	}
 	// Read the client's stderr only after it exits.
 	lines := strings.Split(soloErr.String(), "\n")
-	if !strings.HasPrefix(lines[0], "ripsaw: note: solo waits for 1 running task; oldest is emdb:test job 1") ||
+	if !strings.HasPrefix(lines[0], "ripsaw: note: solo waits for 1 running task; oldest is emdb:test run 1") ||
 		!strings.Contains(lines[1], "draining") || strings.Count(soloErr.String(), "solo waits for") != 1 {
 		t.Fatal(soloErr.String())
 	}
@@ -166,8 +166,8 @@ func TestSoloSubmitWarning(t *testing.T) {
 	if err := detach.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(detachErr.String(), "solo waits for 2 running tasks; oldest is a:limit job 3, running ") ||
-		!strings.Contains(detachErr.String(), ", limit 60m (no bound: b:open job 4 has no time limit)") {
+	if !strings.Contains(detachErr.String(), "solo waits for 2 running tasks; oldest is a:limit run 3, running ") ||
+		!strings.Contains(detachErr.String(), ", limit 60m (no bound: b:open run 4 has no time limit)") {
 		t.Fatal(detachErr.String())
 	}
 	v = until(t, func(v snapshot) bool { return v.Solo != nil && v.Solo.State == "draining" })

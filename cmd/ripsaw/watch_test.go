@@ -145,7 +145,7 @@ func TestWatchBoundedAndPrivate(t *testing.T) {
 		j := s.pool.Add(pool.Spec{Label: fmt.Sprintf("%05d:%s", i, strings.Repeat("&", 250)), Count: 2})
 		if i == 0 {
 			s.jobs[j] = &batch{client: &client{outputDir: "DO-NOT-PUBLISH", request: request{
-				Env: []string{"DO-NOT-PUBLISH"}, Args: []string{"/bin/true"}, Dir: "DO-NOT-PUBLISH",
+				Env: []string{"DO-NOT-PUBLISH"}, Args: []string{"/bin/true"}, Dir: "/work/dir",
 			}}}
 		}
 	}
@@ -165,7 +165,7 @@ func TestWatchBoundedAndPrivate(t *testing.T) {
 	}
 	data, err := json.Marshal(watchFrame{V: 1, Pool: "abc", Seq: 1, watchEvent: e})
 	if err != nil || len(data) >= watchMaxLine || bytes.Contains(data, []byte("DO-NOT-PUBLISH")) ||
-		bytes.Contains(data, []byte(`"tasks":`)) {
+		bytes.Contains(data, []byte(`"tasks":`)) || !bytes.Contains(data, []byte(`"dir":"/work/dir"`)) {
 		t.Fatal(err, len(data))
 	}
 }

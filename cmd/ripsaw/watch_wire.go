@@ -48,7 +48,7 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 	host, _ := os.Hostname()
 	hello := watchEvent{Type: "hello", Time: initial.Time, watchHello: &watchHello{
 		Version: buildVersion(), Release: releaseTag, Started: s.began.UnixMilli(), Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
-		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus"},
+		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus", "job_facts", "run_dir"},
 	}}
 	if hello.OS == "linux" {
 		hello.Capabilities = append(hello.Capabilities, "rates")
@@ -64,9 +64,17 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 			frame.watchEvent, carried = trimDetail(e, sent, watchDetailBudget)
 			data, err := json.Marshal(frame)
 			if err == nil && len(data) >= watchMaxLine {
-				// Never close a stream over detail: send the counts without it.
+				// Never close a stream over detail: send the counts without it,
+				// then list fewer runs per job.
 				frame.watchEvent, carried = trimDetail(e, sent, -1)
 				data, err = json.Marshal(frame)
+				for _, keep := range []int{20, 8, 0} {
+					if err != nil || len(data) < watchMaxLine {
+						break
+					}
+					frame.watchEvent = trimMembers(frame.watchEvent, keep)
+					data, err = json.Marshal(frame)
+				}
 			}
 			if err != nil || len(data) >= watchMaxLine {
 				return
@@ -179,10 +187,10 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 		if budget < 0 {
 			return jobDetail{}
 		}
-		if d.Command != nil && (sent[id] || id == 0) {
-			d.Command, d.CommandMore = nil, 0
+		if sent[id] || id == 0 {
+			d.Command, d.CommandMore, d.Dir = nil, 0, ""
 		}
-		size := len(d.Failures) * 24
+		size := len(d.Failures)*24 + len(d.Dir)
 		for _, f := range d.Failures {
 			size += len(f.Error)
 		}
@@ -193,7 +201,7 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 			return jobDetail{Share: d.Share}
 		}
 		budget -= size
-		if d.Command != nil {
+		if d.Command != nil || d.Dir != "" {
 			carried = append(carried, id)
 		}
 		return d
@@ -220,4 +228,27 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 	}
 	e.watchOverview = &copied
 	return e, carried
+}
+
+// trimMembers lists at most keep runs per job in a copy of e, counting the
+// rest as omitted. e already belongs to this connection (from trimDetail).
+func trimMembers(e watchEvent, keep int) watchEvent {
+	v := e.watchOverview
+	if v == nil {
+		return e
+	}
+	for i, g := range v.Groups {
+		if g.Progress == nil || len(g.Progress.Jobs) <= keep {
+			continue
+		}
+		group, p := *g, *g.Progress
+		p.OmittedJobs += len(p.Jobs) - keep
+		p.Jobs = p.Jobs[:keep:keep]
+		if keep == 0 {
+			p.Jobs = nil
+		}
+		group.Progress = &p
+		v.Groups[i] = &group
+	}
+	return e
 }

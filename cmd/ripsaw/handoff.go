@@ -351,11 +351,11 @@ func (st *handoverState) validate(cfg config) error {
 		return err
 	}
 	if len(tasks) != len(st.Tasks) || len(st.Jobs) != len(st.Pool.Jobs) {
-		return errors.New("saved tasks or jobs do not match the queue")
+		return errors.New("saved tasks or runs do not match the queue")
 	}
 	for _, v := range st.Jobs {
 		if jobs[v.ID] == nil || v.Request.Op != "run" || len(v.Files) != 3 || validate(v.Request) != nil {
-			return fmt.Errorf("invalid saved job %d", v.ID)
+			return fmt.Errorf("invalid saved run %d", v.ID)
 		}
 	}
 	var groups *cgroup.Manager
@@ -414,7 +414,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 	for _, v := range st.Jobs {
 		j := jobs[v.ID]
 		if j == nil {
-			return fmt.Errorf("saved job %d not in the queue", v.ID)
+			return fmt.Errorf("saved run %d not in the queue", v.ID)
 		}
 		c := &client{request: v.Request, outputDir: v.OutputDir, out: make(chan reply, 8)}
 		j.MemoryCap = c.memoryCap() // a pool before v0.4.0 saved none

@@ -186,7 +186,7 @@ func TestHistoryCLI(t *testing.T) {
 
 	out := check(t, 0, "history")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "ID") || !strings.HasPrefix(lines[1], "7 ") || !strings.HasPrefix(lines[2], "6 ") {
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "RUN") || !strings.HasPrefix(lines[1], "7 ") || !strings.HasPrefix(lines[2], "6 ") {
 		t.Fatalf("history, newest first:\n%s", out)
 	}
 	if !strings.Contains(lines[1], "cancelled") || !strings.Contains(lines[1], "2026-12-18 14:03:12") || !strings.Contains(lines[1], "app:lint") ||
@@ -201,7 +201,7 @@ func TestHistoryCLI(t *testing.T) {
 	}
 
 	out = check(t, 0, "history", "7")
-	for _, want := range []string{"job 7 (app:lint) cancelled", "pid 42", "4: 1 done, 1 failed", "cancelled: ripsaw cancel from pid 99",
+	for _, want := range []string{"run 7 (app:lint) cancelled", "pid 42", "4: 1 done, 1 failed", "cancelled: ripsaw cancel from pid 99",
 		"cancelled by  pid 99 in /src/other", "/src/app", "echo it"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
@@ -216,13 +216,14 @@ func TestHistoryCLI(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
 	}
-	if out := check(t, 1, "history", "8"); !strings.Contains(out, "job 8 is not in the history") {
+	if out := check(t, 1, "history", "8"); !strings.Contains(out, "run 8 is not in the history") {
 		t.Fatal(out)
 	}
 
 	out = check(t, 0, "history", "--json", "6")
 	var r jobRecord
-	if err := json.Unmarshal([]byte(out), &r); err != nil || r.ID != 6 || r.PID != 41 || !r.Ended.Equal(end) || r.Started == nil || !r.Started.Equal(began) {
+	// A record from before v0.5 has no "run"; --json fills it in.
+	if err := json.Unmarshal([]byte(out), &r); err != nil || r.ID != 6 || r.Run != 6 || r.PID != 41 || !r.Ended.Equal(end) || r.Started == nil || !r.Started.Equal(began) {
 		t.Fatal(err, out)
 	}
 	if out := check(t, 0, "history", "--json"); strings.Count(out, "\n") != 2 {
@@ -236,11 +237,11 @@ func TestHistoryCLI(t *testing.T) {
 	}
 
 	private(t) // another pool's home: its own, empty, history
-	if out := check(t, 0, "history"); !strings.Contains(out, "no jobs recorded") {
+	if out := check(t, 0, "history"); !strings.Contains(out, "no runs recorded") {
 		t.Fatal(out)
 	}
 	t.Setenv("RIPSAW_HOME", filepath.Join(home, "missing"))
-	if out := check(t, 0, "history"); !strings.Contains(out, "no jobs recorded") {
+	if out := check(t, 0, "history"); !strings.Contains(out, "no runs recorded") {
 		t.Fatal(out)
 	}
 }

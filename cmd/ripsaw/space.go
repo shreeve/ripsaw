@@ -86,7 +86,7 @@ func (s *server) noticeSpaceWait() {
 		if s.cfg.diskReserve > 0 {
 			kept = bytesText(s.cfg.diskReserve) + " kept free (set --disk-reserve)"
 		}
-		s.tell(j, fmt.Sprintf("job %d waits for disk space: a task may write %s (--disk-need), and %s is free with %s set aside for running tasks and %s. Running tasks continue.",
+		s.tell(j, fmt.Sprintf("run %d waits for disk space: a task may write %s (--disk-need), and %s is free with %s set aside for running tasks and %s. Running tasks continue.",
 			j.ID, bytesText(j.DiskNeed), bytesText(free), bytesText(setAside), kept))
 	}
 }

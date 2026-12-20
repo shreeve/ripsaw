@@ -39,6 +39,9 @@ func (p *placement) flags(f *flag.FlagSet) {
 
 var placementFlags = map[string]bool{"host": true, "tag": true, "dir": true}
 
+// The job name always travels as -l, which every version understands.
+var jobFlags = map[string]bool{"j": true, "job": true, "l": true, "label": true}
+
 const (
 	localBonus = 1 // CPUs a remote host must beat the local one by
 	inFlight   = 2 // chunks a host runs at once, so it never idles through one's tail
@@ -60,7 +63,7 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 		return fail(2, "--tag needs --host auto")
 	}
 	if auto && (r.Spec.Solo || len(r.Spec.After) > 0 || on != "" || r.IndexBase != 0 || r.CountTotal != 0) {
-		return fail(2, "--host auto does not choose for --solo, --after, --on, --index-base or --count-total, which name one host's CPUs, jobs or tasks. Name the host")
+		return fail(2, "--host auto does not choose for --solo, --after, --on, --index-base or --count-total, which name one host's CPUs, runs or tasks. Name the host")
 	}
 	hosts, err := loadHosts()
 	if err != nil {
@@ -112,8 +115,9 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 	return code
 }
 
-// forwarded is the run's own flags as given, less the placement flags and
-// the terminator.
+// forwarded is the run's own flags as given, less the placement flags, the
+// job name (the caller adds -l) and the terminator, in names an older
+// ripsaw on the host understands.
 func forwarded(f *flag.FlagSet, raw []string) []string {
 	raw = raw[:len(raw)-f.NArg()]
 	var out []string
@@ -122,7 +126,15 @@ func forwarded(f *flag.FlagSet, raw []string) []string {
 		fl := f.Lookup(name)
 		b, isBool := fl.Value.(interface{ IsBoolFlag() bool })
 		takes := !inline && !(isBool && b.IsBoolFlag())
-		if !placementFlags[name] {
+		switch {
+		case placementFlags[name] || jobFlags[name]:
+		case name == "max-job":
+			// The v0.4 name, so an older ripsaw on the host understands it.
+			out = append(out, strings.Replace(raw[i], "max-job", "max-label", 1))
+			if takes {
+				out = append(out, raw[i+1])
+			}
+		default:
 			out = append(out, raw[i])
 			if takes {
 				out = append(out, raw[i+1])

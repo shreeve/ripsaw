@@ -158,16 +158,25 @@ func installLatest(exe string, app, cliOnly bool) (string, string, error) {
 	return tag, rev, nil
 }
 
+// homebrewInstall reports an executable under a Homebrew Cellar, which
+// brew owns: replacing it in place would leave brew's record wrong.
+func homebrewInstall(exe string) bool {
+	return strings.Contains(filepath.ToSlash(exe), "/Cellar/")
+}
+
 func update(app, cliOnly bool, drain time.Duration) error {
 	if os.Getenv("RIPSAW_ACTIVE") == "1" {
 		return errors.New("run update outside a Ripsaw task")
 	}
-	if !releasePattern.MatchString(releaseTag) {
-		return errors.New("use the release installer for a development build")
-	}
 	exe, err := executablePath()
 	if err != nil {
 		return err
+	}
+	if homebrewInstall(exe) {
+		return fmt.Errorf("%s belongs to Homebrew. Update it with: brew upgrade ripsaw", exe)
+	}
+	if !releasePattern.MatchString(releaseTag) {
+		return errors.New("use the release installer for a development build")
 	}
 	if filepath.Base(exe) != "ripsaw" {
 		return errors.New("run the installed ripsaw executable")
@@ -221,7 +230,7 @@ func update(app, cliOnly bool, drain time.Duration) error {
 		if drain > 0 {
 			return drainUpdate(path, tag, rev, drain)
 		}
-		fmt.Printf("Pool update to %s pending. It will switch automatically when all jobs finish.\n", tag)
+		fmt.Printf("Pool update to %s pending. It will switch automatically when all runs finish.\n", tag)
 		return nil
 	}
 	if msg.Reload {

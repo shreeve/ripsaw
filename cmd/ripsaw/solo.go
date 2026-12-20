@@ -116,16 +116,16 @@ func (s *server) drainInfo(tasks []*pool.Task, cpus string, now time.Time) drain
 	if cpus != "" {
 		where = " on CPUs " + cpus
 	}
-	d.Wait = fmt.Sprintf("solo waits for %s%s; oldest is %s job %d, running %s", count(len(tasks), "running task"), where,
+	d.Wait = fmt.Sprintf("solo waits for %s%s; oldest is %s run %d, running %s", count(len(tasks), "running task"), where,
 		oldest.Job.Label, oldest.Job.ID, minutes(now.Sub(oldest.Started)))
 	switch limit := s.timeout(oldest); {
 	case limit == 0:
 		d.Wait += ", no time limit"
 	case d.NoLimit == 1:
-		d.Wait += fmt.Sprintf(", limit %s (no bound: %s job %d has no time limit)", minutes(limit),
+		d.Wait += fmt.Sprintf(", limit %s (no bound: %s run %d has no time limit)", minutes(limit),
 			unlimited.Job.Label, unlimited.Job.ID)
 	case d.NoLimit > 1:
-		d.Wait += fmt.Sprintf(", limit %s (no bound: %d tasks have no time limit, the oldest %s job %d)", minutes(limit),
+		d.Wait += fmt.Sprintf(", limit %s (no bound: %d tasks have no time limit, the oldest %s run %d)", minutes(limit),
 			d.NoLimit, unlimited.Job.Label, unlimited.Job.ID)
 	default:
 		d.Wait += fmt.Sprintf(", limit %s (may wait up to %s)", minutes(limit), upTo(bound))
@@ -181,6 +181,8 @@ func upTo(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", m/60, m%60)
 }
 
+// The SOLO lines keep their v0.4 words ("SOLO job N", "Only this job")
+// through v0.5.x: harnesses match them.
 func (v *soloView) title() string {
 	title := fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label)
 	switch {

@@ -52,7 +52,7 @@ func TestProjectWeightSettings(t *testing.T) {
 	check(t, 0, "set", "--max-weight", "8")
 	check(t, 0, "set", "--project", "emdb", "--weight", "none")
 	until(t, func(v snapshot) bool { return v.Jobs[0].Weight == 8 && len(v.ProjectWeights) == 0 && v.MaxWeight == 8 })
-	if out := check(t, 0, "set", "--project", "rig", "--weight", "3"); !strings.Contains(out, "no outstanding job") {
+	if out := check(t, 0, "set", "--project", "rig", "--weight", "3"); !strings.Contains(out, "no outstanding run") {
 		t.Fatal(out)
 	}
 	for _, args := range [][]string{
@@ -105,6 +105,15 @@ func TestLearnedMemoryNeed(t *testing.T) {
 	check(t, 2, "run", "--memory-need", "!", "--", "true")
 }
 
+// runsByJob indexes a status's runs by job name; the last run of a name wins.
+func runsByJob(v snapshot) map[string]jobView {
+	m := map[string]jobView{}
+	for _, j := range v.Jobs {
+		m[j.Label] = j
+	}
+	return m
+}
+
 // Back-to-back solos with a batch waiting: after the first solo releases
 // the pool, the batch runs as usual for the interlude, and status says why
 // the next solo waits. set --solo-gap 0 ends the interlude.
@@ -115,16 +124,19 @@ func TestSoloInterlude(t *testing.T) {
 	first := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "--solo", "-l", "t:first", "--", "sleep", "0.3")
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
 	next := background(t, new(bytes.Buffer), &notices, "run", "--solo", "-l", "t:next", "--", "touch", dir+"/next")
+	// Submit the batch only once the pool has the next solo, so the solo
+	// is run 2 as the status line below expects.
+	until(t, func(v snapshot) bool { return runsByJob(v)["t:next"].ID != 0 })
 	batch := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-n", "400", "-l", "rig:unit", "--", "sleep", "0.05")
 	if err := first.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	v := until(t, func(v snapshot) bool {
 		return v.Solo != nil && v.Solo.State == "interlude" && v.Solo.InterludeMS > 20_000 && v.Solo.InterludeMS <= 30_000 &&
-			len(v.Jobs) == 2 && v.Jobs[1].Done >= 3
+			len(v.Jobs) == 2 && runsByJob(v)["rig:unit"].Done >= 3
 	})
-	if v.Jobs[0].Held != "interlude" {
-		t.Fatal(v.Jobs[0].Held)
+	if held := runsByJob(v)["t:next"].Held; held != "interlude" {
+		t.Fatal(held)
 	}
 	out := check(t, 0, "status")
 	if !strings.Contains(out, "SOLO job 2 (t:next) waits for the interlude (") || !strings.Contains(out, "left) so other work can run") {

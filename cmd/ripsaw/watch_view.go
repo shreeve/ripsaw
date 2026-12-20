@@ -14,7 +14,11 @@ import (
 
 const watchGroupLimit = 16
 const watchContributorLimit = 8
-const watchMemberLimit = 16
+
+// Runs listed per job, and across a frame, so a viewer can page 20 runs and
+// "Show N more" on a remote host while frames stay well under the line limit.
+const watchMemberLimit = 40
+const watchMemberTotal = 120
 
 // The subscription has its own allowlist. In particular, a status snapshot
 // can include output paths and per-process diagnostics. Neither belongs here.
@@ -24,12 +28,29 @@ type watchCounts struct {
 	Waiting int `json:"waiting"`
 }
 
+// One job (label): its runs' counts, limits and what they use. Field names
+// keep their v0.4 words ("label", "jobs" for runs) and match status.
 type watchGroup struct {
 	Label string `json:"label"`
 	watchCounts
 	Progress *watchProgress `json:"progress,omitempty"`
-	MaxLabel int            `json:"max_label,omitempty"` // live limit shared by the label's jobs
-	CPUs     *float64       `json:"cpus"`
+	MaxLabel int            `json:"max_label,omitempty"` // live limit shared by the job's runs
+	// The project's weight in force, a run's request when that is not in
+	// force, and why: "standing" (set --project), "capped" (--max-weight)
+	// or "submitted" (run --weight).
+	Weight          int    `json:"weight,omitempty"`
+	RequestedWeight int    `json:"requested_weight,omitempty"`
+	WeightSource    string `json:"weight_source,omitempty"`
+	// The memory need in force for one task, as in status, with the job's
+	// learned p90 and its sample count, and the memory its running tasks
+	// use now (memory_tasks of them reported a reading).
+	MemoryNeed       uint64   `json:"memory_need_bytes,omitempty"`
+	MemoryNeedSource string   `json:"memory_need_source,omitempty"`
+	MemoryP90        uint64   `json:"memory_p90_bytes,omitempty"`
+	MemorySamples    int      `json:"memory_samples,omitempty"`
+	MemoryUsed       uint64   `json:"memory_bytes,omitempty"`
+	MemoryTasks      int      `json:"memory_tasks,omitempty"`
+	CPUs             *float64 `json:"cpus"`
 	// While CPUs is null because a task is not measured yet: what the
 	// measured tasks use. A lower bound, so a viewer can still show a figure.
 	Measured *float64       `json:"cpus_measured,omitempty"`
@@ -111,6 +132,13 @@ type watchDisk struct {
 }
 
 type watchOverview struct {
+	// Standing set --job limits for the jobs listed, standing project
+	// weights, the cap on a submitted weight and the solo gap, as in status.
+	LabelLimits    map[string]int `json:"label_limits,omitempty"`
+	ProjectWeights map[string]int `json:"project_weights,omitempty"`
+	MaxWeight      int            `json:"max_weight,omitempty"`
+	SoloGap        *int           `json:"solo_gap_pct,omitempty"`
+
 	PID        int              `json:"pid"`
 	Budget     int              `json:"budget"`
 	Balance    float64          `json:"balance"`
@@ -217,6 +245,10 @@ func (s *server) overview(now time.Time) *watchOverview {
 		if g == nil {
 			continue
 		}
+		if t.Memory > 0 {
+			g.MemoryUsed += t.Memory
+			g.MemoryTasks++
+		}
 		if t.Pending || t.Misses > 0 {
 			g.CPUs = nil
 		} else {
@@ -236,7 +268,19 @@ func (s *server) overview(now time.Time) *watchOverview {
 			}
 		}
 	}
-	s.addStories(now, members, held, shares)
+	gap := p.SoloGap()
+	v.ProjectWeights, v.MaxWeight, v.SoloGap = p.ProjectWeights(), p.MaxWeight(), &gap
+	standing := p.StandingLimits()
+	for _, g := range v.Groups {
+		if n, ok := standing[g.Label]; ok {
+			if v.LabelLimits == nil {
+				v.LabelLimits = make(map[string]int)
+			}
+			v.LabelLimits[g.Label] = n
+		}
+		g.facts(p, members[g], v.ProjectWeights)
+	}
+	s.addStories(now, v.Groups, members, held, shares)
 	v.Omitted.Groups = len(s.watch.labels) - len(v.Groups)
 	if d := s.diskSummary(now, diskHolds); d != nil {
 		v.Disk = &watchDisk{diskView: d}
@@ -251,9 +295,11 @@ func (s *server) overview(now time.Time) *watchOverview {
 // A single job's group carries its story directly. A label with several jobs
 // carries their sums plus one entry per job, those with running tasks first,
 // so a reader can tell which job a solo is draining behind.
-func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, held map[*pool.Job]string, shares map[*pool.Job]*shareView) {
+func (s *server) addStories(now time.Time, groups []*watchGroup, members map[*watchGroup][]*pool.Job, held map[*pool.Job]string, shares map[*pool.Job]*shareView) {
 	book := s.storyBook(now)
-	for g, jobs := range members {
+	listed := 0 // members across the frame, in group order
+	for _, g := range groups {
+		jobs := members[g]
 		p := g.Progress
 		if p == nil {
 			continue
@@ -268,7 +314,7 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 		for _, j := range jobs {
 			story := s.story(j, held[j], book)
 			p.sum(story)
-			if len(p.Jobs) == watchMemberLimit {
+			if len(p.Jobs) == watchMemberLimit || listed == watchMemberTotal {
 				p.OmittedJobs++
 				continue
 			}
@@ -276,6 +322,51 @@ func (s *server) addStories(now time.Time, members map[*watchGroup][]*pool.Job, 
 				Done: j.Done, Failed: j.Failed, Withdrawn: withdrawn(j), Running: j.Running, Waiting: j.Waiting(), Held: held[j], jobStory: story,
 				jobDetail: s.jobDetail(j, watchCommandBytes)})
 			p.Jobs[len(p.Jobs)-1].Share = shares[j]
+			listed++
 		}
 	}
+}
+
+// facts adds the job's weight and memory need, from its runs: one with
+// running tasks first, as the popover describes the work in progress.
+func (g *watchGroup) facts(p *pool.Pool, runs []*pool.Job, standing map[string]int) {
+	var lead *pool.Job
+	for _, j := range runs {
+		if lead == nil || lead.Running == 0 && j.Running > 0 {
+			lead = j
+		}
+	}
+	if lead == nil {
+		return
+	}
+	g.Weight = lead.Weight
+	for _, j := range runs {
+		if j.Asked != j.Weight && j.Project == lead.Project {
+			g.RequestedWeight = max(g.RequestedWeight, j.Asked)
+		}
+	}
+	g.WeightSource = weightSource(standing[lead.Project], g.Weight, g.RequestedWeight, p.MaxWeight())
+	var needed *pool.Job
+	for _, j := range runs {
+		if need, _ := j.NeedSource(); need > 0 && (needed == nil || needed.Running == 0 && j.Running > 0) {
+			needed = j
+		}
+	}
+	if needed != nil {
+		g.MemoryNeed, g.MemoryNeedSource = needed.NeedSource()
+		g.MemoryP90, g.MemorySamples = p.Learned(g.Label)
+	}
+}
+
+// weightSource says why a project has the weight in force: a standing
+// set --project weight, a request capped by --max-weight, or the weight
+// submitted. asked is the largest request not in force, if any.
+func weightSource(standing, weight, asked, maxWeight int) string {
+	switch {
+	case standing > 0:
+		return "standing"
+	case asked > weight && weight == maxWeight:
+		return "capped"
+	}
+	return "submitted"
 }

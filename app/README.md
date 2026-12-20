@@ -192,7 +192,7 @@ The viewer requests 250 ms updates for each active host, even in the menu bar. A
 support can provide a passive snapshot. Open rows load full local details
 on demand. Recent results come from
 terminal events. A disconnected view retains its last reading. Gaps break charts.
-The live protocol reports no CPU total for omitted running jobs and no guaranteed
+The live protocol reports no CPU total for omitted runs and no guaranteed
 alignment between host and pool CPU windows. These readings are kept separate.
 
 Starting a run explicitly runs the local CLI with detached output. Closing the
@@ -281,7 +281,7 @@ the same Tray view in an isolated window for review.
 | --- | --- |
 | 27, 34, 35 | Overview, exclusive owner, queue, inspector and menu content captured in both appearances. The system supplies native window buttons and menu chrome. |
 | 28–31, 33 | Scheduling context is now inline on the CPU chart. Network display remains optional. |
-| 01–05, 13–14, 23, 32 | Jobs, attempt expansion, holds, progress, filtering, compact inspector and label drill-down. Captured Jobs, compact and label views. The live table uses on-demand details. |
+| 01–05, 13–14, 23, 32 | Jobs, attempt expansion, holds, progress, filtering, compact inspector and job drill-down. Captured Jobs, compact and job views. The live table uses on-demand details. |
 | 08–12, 18–22, 24–26 | Local submission modes, Solo status, detached results, idle and offline views, menu, preferences and token help. Alternate sheets and recovery paths still need visual review. |
 | 06–07, 15–17 | Read-only settings and stale state. Pool mutations, cancellation and expired confirmation flows await guarded engine operations. |
 

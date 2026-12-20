@@ -64,9 +64,9 @@ func (s *server) matchView(t *pool.Task, now time.Time) diskMatch {
 }
 
 func (m diskMatch) description() string {
-	msg := fmt.Sprintf("job %d %s task %d · %s %s MiB in %dms", m.Job, m.Label, m.Index, m.Direction, decimal(float64(m.Bytes)/(1<<20)), m.SpanMS)
+	msg := fmt.Sprintf("run %d %s task %d · %s %s MiB in %dms", m.Job, m.Label, m.Index, m.Direction, decimal(float64(m.Bytes)/(1<<20)), m.SpanMS)
 	if m.LabelBytes > m.Bytes {
-		msg += fmt.Sprintf(" · matching label %s MiB", decimal(float64(m.LabelBytes)/(1<<20)))
+		msg += fmt.Sprintf(" · matching job %s MiB", decimal(float64(m.LabelBytes)/(1<<20)))
 	}
 	if m.AverageMS != nil && m.Overlap != nil {
 		msg += fmt.Sprintf(" · %s ms/op, %s overlapping", decimal(*m.AverageMS), decimal(*m.Overlap))
@@ -140,7 +140,7 @@ func (s *server) diskSummary(now time.Time, held map[string]int) *diskView {
 		if w.ReadOps > 0 {
 			v.ReadMS = diskNumber(w.AvgReadMS)
 		}
-		v.Rule = fmt.Sprintf("two samples >= %d ms/op with >= %d overlapping, fresh same-label traffic >= 512 KiB/s and >= 20%% share over recent samples", storage.MinimumMS, storage.MinimumOverlap)
+		v.Rule = fmt.Sprintf("two samples >= %d ms/op with >= %d overlapping, fresh same-job traffic >= 512 KiB/s and >= 20%% share over recent samples", storage.MinimumMS, storage.MinimumOverlap)
 	}
 	if !w.Slow() {
 		return v
@@ -151,7 +151,7 @@ func (s *server) diskSummary(now time.Time, held map[string]int) *diskView {
 		v.Waiting += n
 	}
 	if v.Waiting > 0 {
-		v.Release = fmt.Sprintf("Release on recovery, missing evidence or last contributor exit. Allow one trial per matching label every %s even during pressure. Evidence expires in %dms.", pool.DiskTrial, max(0, pool.DiskExpiry.Milliseconds()-v.AgeMS))
+		v.Release = fmt.Sprintf("Release on recovery, missing evidence or last contributor exit. Allow one trial per matching job every %s even during pressure. Evidence expires in %dms.", pool.DiskTrial, max(0, pool.DiskExpiry.Milliseconds()-v.AgeMS))
 	}
 	for t := range d.evidence {
 		if s.procs[t] == nil {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,12 +22,12 @@ import (
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
-const usage = `Ripsaw • run jobs against a shared CPU budget
+const usage = `Ripsaw • run commands against a shared CPU budget
 
-  ripsaw run [-l project:job] [-n count] [--max live] [--max-label live]
+  ripsaw run [-j project:name] [-n count] [--max live] [--max-job live]
              [-r retries] [-t duration] [--weight n] [--memory-max size]
              [--memory-need size[!]] [--disk-need size] [--on cpus]
-             [--solo [--why reason]] [--after ID]... [--jobserver [--jobserver-max n]]
+             [--solo [--why reason]] [--after RUN]... [--jobserver [--jobserver-max n]]
              [--progress | --detach] -- command [args...]
   ripsaw run --host NAME|auto [--tag T]... [--dir D] [run options] -- command [args...]
   ripsaw hosts [--json]
@@ -34,20 +35,23 @@ const usage = `Ripsaw • run jobs against a shared CPU budget
   ripsaw watch --jsonl [--interval 250ms|1s]
   ripsaw version
   ripsaw update [--app | --cli-only] [--drain DURATION]
-  ripsaw cancel [--waiting] ID [LABEL]
-  ripsaw history [-n N] [--json] [ID]
+  ripsaw cancel [--waiting] RUN [JOB]
+  ripsaw history [-n N] [--json] [RUN]
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off]
              [--disk-reserve size|none] [--max-weight n] [--solo-gap pct] [--json]
-  ripsaw set --job ID [--max n|none] [--memory-need size[!]|none]
-  ripsaw set --label project:job --max-label n|none
+  ripsaw set --run RUN [--max n|none] [--memory-need size[!]|none]
+  ripsaw set --job project:name --max-job n|none
   ripsaw set --project name --weight n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
                [--host-idle=false] [--cgroup auto|required|off] [--cpu-max CPUs]
                [--memory-high bytes] [--disk-reserve size]
   ripsaw stop
 
-Bare ripsaw, run and set start a private pool if necessary. The command gets
-RIPSAW_INDEX (1-based), RIPSAW_COUNT, RIPSAW_TRY and RIPSAW_JOB.
+A job is a project:name such as rig:views; each ripsaw run of it is a run
+with its own ID, and a run has one or more tasks. Bare ripsaw, run and set
+start a private pool if necessary. The command gets RIPSAW_INDEX (1-based),
+RIPSAW_COUNT, RIPSAW_TRY and RIPSAW_RUN (also RIPSAW_JOB, the same run ID).
+Names before v0.5 (-l, --label, --max-label, set --job RUN) still work.
 Run a subcommand with -h to list its options.`
 
 func main() { os.Exit(cli(os.Args[1:])) }
@@ -65,6 +69,27 @@ func note(text string) {
 	}
 	fmt.Fprintln(os.Stderr, "ripsaw: note:", text)
 }
+
+// hideAliases leaves flags kept for older scripts out of -h, which starts
+// with header if given. They parse as before.
+func hideAliases(f *flag.FlagSet, header string, hidden ...string) {
+	f.Usage = func() {
+		shown := flag.NewFlagSet(f.Name(), flag.ContinueOnError)
+		shown.SetOutput(f.Output())
+		f.VisitAll(func(fl *flag.Flag) {
+			if !slices.Contains(hidden, fl.Name) {
+				shown.Var(fl.Value, fl.Name, fl.Usage)
+				shown.Lookup(fl.Name).DefValue = fl.DefValue
+			}
+		})
+		if header == "" {
+			header = "Usage of " + f.Name() + ":"
+		}
+		fmt.Fprintln(f.Output(), header)
+		shown.PrintDefaults()
+	}
+}
+
 func parse(f *flag.FlagSet, args []string) int {
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -152,10 +177,10 @@ func cli(args []string) int {
 		var on string
 		var placed placement
 		placed.flags(f)
-		f.Func("after", "start only once job ID has finished, whatever its outcome (repeatable)", func(value string) error {
+		f.Func("after", "start only once run ID has finished, whatever its outcome (repeatable)", func(value string) error {
 			id, err := strconv.Atoi(value)
 			if err != nil || id <= 0 {
-				return errors.New("expected a positive job ID")
+				return errors.New("expected a positive run ID")
 			}
 			s.After = append(s.After, id)
 			return nil
@@ -167,15 +192,20 @@ func cli(args []string) int {
 			on = value
 			return nil
 		})
-		f.StringVar(&s.Label, "l", "", "project:job")
+		// -l, --label and --max-label are the names before v0.5.
+		for _, name := range []string{"j", "job", "l", "label"} {
+			f.StringVar(&s.Label, name, "", "job name, project:name (default: the git project and the command's name)")
+		}
 		f.IntVar(&s.Count, "n", 1, "number of tasks")
-		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this job (zero for no limit)")
-		f.IntVar(&s.MaxLabel, "max-label", 0, "limit live tasks across submissions with the same label")
+		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this run (zero for no limit)")
+		for _, name := range []string{"max-job", "max-label"} {
+			f.IntVar(&s.MaxLabel, name, 0, "limit live tasks across all runs of this job")
+		}
 		f.Func("memory-max", "hard memory limit per attempt, e.g. 512M or 8G (delegated Linux cgroup; checked every sample on macOS)", func(value string) (err error) {
 			r.MemoryMax, err = memorySize(value)
 			return err
 		})
-		f.Func("memory-need", "memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check); learned from the label's tasks once five have run, unless pinned with a trailing ! (6G!)", func(value string) error {
+		f.Func("memory-need", "memory one task is expected to use, e.g. 6G: each start waits until that much is free (default: no check); learned from the job's tasks once five have run, unless pinned with a trailing ! (6G!)", func(value string) error {
 			n, pinned, err := needSize(value)
 			s.MemoryNeed, s.MemoryPinned = n, pinned
 			return err
@@ -188,13 +218,14 @@ func cli(args []string) int {
 		f.IntVar(&s.Weight, "weight", 1, "relative project weight, at most the pool's --max-weight (default 4) unless set --project sets one")
 		f.IntVar(&s.Retries, "r", 0, "retry each failed task up to this many times")
 		f.DurationVar(&r.Timeout, "t", 0, "per-attempt timeout, e.g. 30s or 5m")
-		f.BoolVar(&s.Solo, "solo", false, "wait for running tasks to finish, then give this job the pool")
+		f.BoolVar(&s.Solo, "solo", false, "wait for running tasks to finish, then give this run the pool")
 		f.StringVar(&r.Why, "why", "", "explain a solo request to everyone waiting")
-		f.BoolVar(&r.Detach, "detach", false, "return the output directory once the pool accepts the job")
+		f.BoolVar(&r.Detach, "detach", false, "return the output directory once the pool accepts the run")
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		f.IntVar(&r.IndexBase, "index-base", 0, "number this batch's tasks from B+1 in RIPSAW_INDEX, as one slice of a larger batch")
 		f.IntVar(&r.CountTotal, "count-total", 0, "RIPSAW_COUNT for a slice: the size of the whole batch (default --index-base plus -n)")
 		jobserver := addJobserverFlags(f)
+		hideAliases(f, "", "job", "l", "label", "max-label")
 		if code := parse(f, args[1:]); code >= 0 {
 			return code
 		}
@@ -273,14 +304,14 @@ func cli(args []string) int {
 			return fail(2, "usage: ripsaw stop")
 		}
 	case "cancel":
-		const cancelUsage = "usage: ripsaw cancel [--waiting] ID [LABEL]"
+		const cancelUsage = "usage: ripsaw cancel [--waiting] RUN [JOB]"
 		rest := args[1:]
 		if len(rest) > 0 && rest[0] == "--waiting" {
 			// Running tasks continue.
 			r.Op, rest = "cancel-waiting", rest[1:]
 		}
-		// With a label, cancel only if the ID still names that job. IDs
-		// restart with the pool, so a viewer's ID can outlive its job.
+		// With a job name, cancel only if the ID still names a run of that
+		// job. IDs restart with the pool, so a viewer's ID can outlive its run.
 		if len(rest) == 2 {
 			r.Spec.Label, rest = rest[1], rest[:1]
 		}
@@ -289,9 +320,9 @@ func cli(args []string) int {
 		}
 		r.ID, _ = strconv.Atoi(rest[0])
 		if r.ID <= 0 {
-			return fail(2, "expected a positive job ID")
+			return fail(2, "expected a positive run ID")
 		}
-		// The pool records who cancelled a job: this pid and directory.
+		// The pool records who cancelled a run: this pid and directory.
 		r.Dir, _ = os.Getwd()
 	default:
 		return fail(2, usage)
@@ -321,7 +352,7 @@ func cli(args []string) int {
 		return saved(r, code)
 	}
 	// Only an explicit refusal before admission is safe to replay. In
-	// particular, a broken connection may mean a detached job already ran.
+	// particular, a broken connection may mean a detached run already ran.
 	if !auto {
 		return fail(1, "pool updated, retry the command")
 	}
@@ -357,11 +388,11 @@ func validate(r request) error {
 		return errors.New("--why needs --solo and a single line of text up to 256 bytes")
 	}
 	if len(j.After) > 64 {
-		return errors.New("at most 64 --after jobs")
+		return errors.New("at most 64 --after runs")
 	}
 	for _, id := range j.After {
 		if id <= 0 {
-			return errors.New("--after needs a positive job ID")
+			return errors.New("--after needs a positive run ID")
 		}
 	}
 	if j.MemoryNeed > pool.MaxMemoryNeed {
@@ -384,7 +415,7 @@ func validate(r request) error {
 	}
 	project, name, ok := strings.Cut(j.Label, ":")
 	if !ok || project == "" || name == "" || project != j.Project || len(j.Label) > 256 || strings.IndexFunc(j.Label, unicode.IsControl) >= 0 {
-		return errors.New("expected a project:job label")
+		return errors.New("expected a project:name job name")
 	}
 	return nil
 }
@@ -403,11 +434,11 @@ func projectName(dir string) string {
 
 const retryHandoff = -2
 
-func jobName(id int64) string {
+func runName(id int64) string {
 	if id == 0 {
-		return "the job"
+		return "the run"
 	}
-	return fmt.Sprintf("job %d", id)
+	return fmt.Sprintf("run %d", id)
 }
 
 func call(c *net.UnixConn, r request, asJSON bool) int {
@@ -432,7 +463,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			if !ok {
 				return
 			}
-			fmt.Fprintf(os.Stderr, "\nripsaw: %v received, leaving %s. The pool cancels a job whose client disconnects.\n", sig, jobName(job.Load()))
+			fmt.Fprintf(os.Stderr, "\nripsaw: %v received, leaving %s. The pool cancels a run whose client disconnects.\n", sig, runName(job.Load()))
 			closeJobserver()
 			signal.Reset(sig)
 			syscall.Kill(os.Getpid(), sig.(syscall.Signal))
@@ -443,7 +474,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 		var msg reply
 		if err := dec.Decode(&msg); err != nil {
 			if attached {
-				return fail(1, fmt.Sprintf("lost the pool connection before %s finished (%v). The pool cancels a job whose client disconnects. Check ripsaw status", jobName(job.Load()), err))
+				return fail(1, fmt.Sprintf("lost the pool connection before %s finished (%v). The pool cancels a run whose client disconnects. Check ripsaw status", runName(job.Load()), err))
 			}
 			return fail(1, fmt.Errorf("lost pool: %w", err))
 		}
@@ -516,11 +547,13 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 				return fail(2, fmt.Errorf("pool rejected --solo (%s). Check that the running pool supports --solo", msg.Error))
 			}
 			if msg.Unstarted > 0 {
-				return fail(msg.Code, fmt.Sprintf("job %d ended early, %s. %d of %d tasks never started", msg.Job, msg.Error, msg.Unstarted, r.Spec.Count))
+				return fail(msg.Code, fmt.Sprintf("run %d ended early, %s. %d of %d tasks never started", msg.Job, msg.Error, msg.Unstarted, r.Spec.Count))
 			}
 			return fail(msg.Code, msg.Error)
 		}
 		if d := msg.Detached; d != nil {
+			// "SOLO job N" and "detached job N" keep their v0.4 form
+			// through v0.5.x: harnesses match them.
 			if r.Spec.Solo {
 				fmt.Fprintf(os.Stderr, "ripsaw: SOLO job %d requested for %s\n", d.ID, r.Spec.Label)
 			}

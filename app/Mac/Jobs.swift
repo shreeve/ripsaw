@@ -64,7 +64,7 @@ private struct RunDetails: View {
         let job = m.session.detail?.job(for:group)
         let id = job?.id ?? group.progress?.job_id
         let d = JobDetail(group:group,job:job,tasks:job.flatMap { m.session.detail?.byJob[$0.id] } ?? [],
-                          sent:id.flatMap { m.session.commands[$0] },now:m.current?.stamp)
+                          sent:id.flatMap { m.session.commands[$0] },sentDir:id.flatMap { m.session.dirs[$0] },now:m.current?.stamp)
         VStack(alignment:.leading,spacing:ui(10)) {
             HoldLines(words:holds)
             if let command = d.command {
@@ -74,8 +74,12 @@ private struct RunDetails: View {
                 // An older pool never sends it: say so once, not as if it were on its way.
                 Text(oldPool).foregroundStyle(Ink.muted)
             }
+            if let dir = d.dir {
+                Label(dir,systemImage:"folder").foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help("Working directory: " + dir)
+            }
             if let folder = d.folder {
-                Label(folder,systemImage:"folder").foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                Label(folder,systemImage:"tray.full").foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help("Results folder: " + folder)
             }
             if let timing = d.timing { Text(timing).foregroundStyle(Ink.muted) }

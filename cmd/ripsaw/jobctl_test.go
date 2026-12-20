@@ -69,7 +69,7 @@ func TestSetJobMax(t *testing.T) {
 	if v := until(t, func(v snapshot) bool { return true }); v.Jobs[0].MaxLabel != 2 {
 		t.Fatal("label limit", v.Jobs[0].MaxLabel)
 	}
-	if out := check(t, 1, "set", "--job", "99", "--max", "1"); !strings.Contains(out, "unknown or finished job 99") {
+	if out := check(t, 1, "set", "--job", "99", "--max", "1"); !strings.Contains(out, "unknown or finished run 99") {
 		t.Fatal(out)
 	}
 	for _, bad := range [][]string{{"--job", "1"}, {"--job", "1", "--max", "2", "--cpus", "2"}, {"--max", "none"}, {"--max-label", "2"}, {"--job", "1", "--max", "-1"}} {
@@ -82,11 +82,11 @@ func TestSetJobMax(t *testing.T) {
 		t.Fatal(err, stderr.String())
 	}
 	for _, n := range []string{"3", "1", "none"} {
-		if !strings.Contains(stderr.String(), "job 1 --max is now "+n) {
+		if !strings.Contains(stderr.String(), "run 1 --max is now "+n) {
 			t.Fatal(stderr.String())
 		}
 	}
-	if out := check(t, 1, "set", "--job", "1", "--max", "2"); !strings.Contains(out, "unknown or finished job 1") {
+	if out := check(t, 1, "set", "--job", "1", "--max", "2"); !strings.Contains(out, "unknown or finished run 1") {
 		t.Fatal(out)
 	}
 
@@ -130,7 +130,7 @@ func TestSetJobMemoryNeed(t *testing.T) {
 	check(t, 0, "set", "--job", id, "--memory-need", "none")
 	until(t, func(v snapshot) bool { return v.Jobs[0].MemoryNeed == 0 })
 
-	if out := check(t, 1, "set", "--job", "99", "--memory-need", "1G"); !strings.Contains(out, "unknown or finished job 99") {
+	if out := check(t, 1, "set", "--job", "99", "--memory-need", "1G"); !strings.Contains(out, "unknown or finished run 99") {
 		t.Fatal(out)
 	}
 	for _, bad := range [][]string{{"--memory-need", "1G"}, {"--job", id, "--memory-need", "1025T"}, {"--job", id, "--memory-need", "-1"},
@@ -143,7 +143,7 @@ func TestSetJobMemoryNeed(t *testing.T) {
 	if err := c.Wait(); err != nil {
 		t.Fatal(err, stderr.String())
 	}
-	for _, notice := range []string{"job 1 --memory-need is now 64 MiB", "job 1 --max is now 2", "job 1 --memory-need is now none"} {
+	for _, notice := range []string{"run 1 --memory-need is now 64 MiB", "run 1 --max is now 2", "run 1 --memory-need is now none"} {
 		if !strings.Contains(stderr.String(), notice) {
 			t.Fatal(stderr.String())
 		}
@@ -175,7 +175,7 @@ func TestSetJobMemoryNeedAboveCap(t *testing.T) {
 		s.setJob(c)
 		return <-c.out
 	}
-	if r := set(2 << 30); r.Code != 2 || r.Error != "--memory-need cannot exceed job 1's --memory-max of 1.0 GiB" || j.Need() != 1<<30 {
+	if r := set(2 << 30); r.Code != 2 || r.Error != "--memory-need cannot exceed run 1's --memory-max of 1.0 GiB" || j.Need() != 1<<30 {
 		t.Fatal(r.Error, j.Need())
 	}
 }
@@ -189,8 +189,8 @@ func TestSetLabelLimitPersists(t *testing.T) {
 	home := os.Getenv("RIPSAW_HOME")
 	const label = "app:heavy"
 	out := check(t, 0, "set", "--label", label, "--max-label", "1")
-	if !strings.Contains(out, "--max-label for app:heavy is now 1; no outstanding job has this label, so it applies to later submissions") ||
-		!strings.Contains(out, "Label limits  app:heavy 1") {
+	if !strings.Contains(out, "--max-job for app:heavy is now 1; no outstanding run has this job name, so it applies to later runs") ||
+		!strings.Contains(out, "Job limits  app:heavy 1") {
 		t.Fatal(out)
 	}
 	if v := until(t, func(v snapshot) bool { return true }); v.LabelLimits[label] != 1 {
@@ -226,7 +226,7 @@ func TestSetLabelLimitPersists(t *testing.T) {
 	}
 	// none ends it for later batches.
 	check(t, 0, "set", "--label", label, "--max-label", "none")
-	if out := check(t, 0, "status"); strings.Contains(out, "Label limits") {
+	if out := check(t, 0, "status"); strings.Contains(out, "Job limits") {
 		t.Fatal(out)
 	}
 	if r := batch(2); r["max_label"] != nil {
@@ -246,7 +246,7 @@ func TestSetJobMaxRace(t *testing.T) {
 		cmd := command("set", "--job", "1", "--max", []string{"1", "4", "none", "2"}[i%4])
 		out, _ := cmd.CombinedOutput()
 		switch code := cmd.ProcessState.ExitCode(); {
-		case code == 1 && strings.Contains(string(out), "unknown or finished job 1"):
+		case code == 1 && strings.Contains(string(out), "unknown or finished run 1"):
 			finished = true
 		case code != 0:
 			t.Fatal(code, string(out))
@@ -273,18 +273,18 @@ func TestCancelWaiting(t *testing.T) {
 	var stderr bytes.Buffer
 	c := background(t, new(bytes.Buffer), &stderr, "run", "--progress", "-l", "app:x", "-n", "8", "--max", "2", "--", "sh", "-c", gated)
 	until(t, func(v snapshot) bool { return len(v.Tasks) == 2 })
-	if out := check(t, 1, "cancel", "--waiting", "1", "app:other"); !strings.Contains(out, "job 1 is app:x, not app:other") {
+	if out := check(t, 1, "cancel", "--waiting", "1", "app:other"); !strings.Contains(out, "run 1 is app:x, not app:other") {
 		t.Fatal(out)
 	}
 	out := check(t, 0, "cancel", "--waiting", "1", "app:x")
-	if !strings.Contains(out, "ripsaw: 6 waiting tasks of job 1 cancelled; 2 running continue") {
+	if !strings.Contains(out, "ripsaw: 6 waiting tasks of run 1 cancelled; 2 running continue") {
 		t.Fatal(out)
 	}
 	v := until(t, func(v snapshot) bool { return true })
 	if j := v.Jobs[0]; j.Waiting != 0 || j.Running != 2 || j.Cancelled != 6 || len(v.Tasks) != 2 {
 		t.Fatalf("%+v", j)
 	}
-	if out := check(t, 0, "cancel", "--waiting", "1"); !strings.Contains(out, "0 waiting tasks of job 1 cancelled; 2 running continue") {
+	if out := check(t, 0, "cancel", "--waiting", "1"); !strings.Contains(out, "0 waiting tasks of run 1 cancelled; 2 running continue") {
 		t.Fatal(out)
 	}
 	releaseTask(t, 1)
@@ -292,13 +292,13 @@ func TestCancelWaiting(t *testing.T) {
 	if err := c.Wait(); c.ProcessState.ExitCode() != 130 {
 		t.Fatal(err, stderr.String())
 	}
-	for _, want := range []string{"6 waiting tasks of job 1 cancelled; 2 running continue", "2/8 finished", "6 cancelled", "ripsaw: cancelled: 2 done, 0 failed, 6 cancelled"} {
+	for _, want := range []string{"6 waiting tasks of run 1 cancelled; 2 running continue", "2/8 finished", "6 cancelled", "ripsaw: cancelled: 2 done, 0 failed, 6 cancelled"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("missing %q in %q", want, stderr.String())
 		}
 	}
 	for _, args := range [][]string{{"cancel", "--waiting", "1"}, {"cancel", "--waiting", "77"}} {
-		if out := check(t, 1, args...); !strings.Contains(out, "unknown or finished job") {
+		if out := check(t, 1, args...); !strings.Contains(out, "unknown or finished run") {
 			t.Fatal(out)
 		}
 	}
@@ -355,7 +355,7 @@ func TestCancelWaitingRace(t *testing.T) {
 	switch cmd.ProcessState.ExitCode() {
 	case 0:
 		var dropped, running int
-		if _, err := fmt.Sscanf(string(out), "ripsaw: %d waiting tasks of job 1 cancelled; %d running continue", &dropped, &running); err != nil {
+		if _, err := fmt.Sscanf(string(out), "ripsaw: %d waiting tasks of run 1 cancelled; %d running continue", &dropped, &running); err != nil {
 			t.Fatal(err, string(out))
 		}
 		if dropped+ran != 400 || c.ProcessState.ExitCode() != 130 ||
@@ -433,12 +433,12 @@ func TestLabelLimitLoweredByJob(t *testing.T) {
 	if v.LabelLimits["app:disk"] != 2 || v.LabelLowered["app:disk"] != 1 {
 		t.Fatal(v.LabelLimits, v.LabelLowered)
 	}
-	if out := check(t, 0, "status"); !strings.Contains(out, "Label limits  app:disk 1 (set 2, a job's --max-label is 1)") {
+	if out := check(t, 0, "status"); !strings.Contains(out, "Job limits  app:disk 1 (set 2, a run's --max-job is 1)") {
 		t.Fatal(out)
 	}
 	releaseTask(t, 1)
 	c.Wait()
-	if out := check(t, 0, "status"); !strings.Contains(out, "Label limits  app:disk 2\n") {
+	if out := check(t, 0, "status"); !strings.Contains(out, "Job limits  app:disk 2\n") {
 		t.Fatal(out)
 	}
 }

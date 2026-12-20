@@ -126,7 +126,7 @@ final class OverviewTests: XCTestCase {
         disk.progress?.max = 4
         let f = JobFacts(group:disk,runs:[],status:s,tasks:tasks,pool:pool)
         XCTAssertEqual(f.limits.map(\.name),["Job limit","Run limit","Host limit"])
-        XCTAssertEqual(f.limits[0],.init(name:"Job limit",value:"up to 2 at a time",source:"standing: ripsaw set --label emdb:disk --max-label 2"))
+        XCTAssertEqual(f.limits[0],.init(name:"Job limit",value:"up to 2 at a time",source:"standing: ripsaw set --job emdb:disk --max-job 2"))
         XCTAssertEqual(f.limits[1].value,"up to 4 at a time")
         XCTAssertEqual(f.weight,.init(name:"Weight",value:"3 for emdb",source:"standing for emdb: ripsaw set --project emdb --weight 3"))
         XCTAssertEqual(f.memory,.init(name:"Memory need",value:"256 MiB per task",source:"learned: p90 205 MiB × 1.25 from 140 tasks"))
@@ -149,10 +149,46 @@ final class OverviewTests: XCTestCase {
         a.progress?.max = 2; b.progress?.max = 6
         let f = JobFacts(group:g,runs:[a,b],status:nil,pool:nil)
         XCTAssertEqual(f.limits.map(\.value),["1 at a time","2–6 at a time, by run"])
-        XCTAssertEqual(f.limits[0].source,"shared by all its runs (--max-label)")
+        XCTAssertEqual(f.limits[0].source,"shared by all its runs (--max-job)")
         XCTAssertNil(f.weight)
         XCTAssertNil(f.memory)
         XCTAssertNotNil(f.localOnly)
+    }
+
+    /// A v0.5 feed carries weight, memory need, memory in use, standing job
+    /// limits, project weights and each run's directory, so a remote host's
+    /// popover and run details show them without local status.
+    func testRemoteDetailsReadTheFeedsFacts() throws {
+        let frame = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":101,"pid":3,"budget":4,"balance":4,"max_live":4,"sample_ms":100,"starts":0,"host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":null,"#
+            + #""label_limits":{"emdb:disk":2},"project_weights":{"emdb":3},"max_weight":4,"solo_gap_pct":25,"#
+            + #""counts":{"jobs":2,"running":2,"waiting":3},"groups":["#
+            + #"{"label":"emdb:disk","jobs":1,"running":2,"waiting":3,"cpus":2,"holds":{"label limit":3},"max_label":2,"weight":3,"weight_source":"standing","memory_need_bytes":268435456,"memory_need_source":"learned","memory_p90_bytes":214748365,"memory_samples":140,"memory_bytes":209715200,"memory_tasks":2,"#
+            + #""progress":{"total":5,"done":0,"failed":0,"withdrawn":0,"job_id":7,"command":["make","check"],"dir":"/home/x/emdb"}},"#
+            + #"{"label":"rig:views","jobs":1,"running":0,"waiting":0,"cpus":0,"holds":{},"weight":4,"requested_weight":60,"weight_source":"capped","progress":{"total":1,"done":0,"failed":0,"withdrawn":0,"job_id":8}}],"#
+            + #""omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}}"#
+        var f = Framer()
+        var reading: Reading?
+        try f.append(Data((hello + "\n" + frame + "\n").utf8)) { e in
+            if case .reading(let r) = e { reading = r }
+        }
+        let r = try XCTUnwrap(reading)
+        XCTAssertEqual(r.pool.label_limits?["emdb:disk"],2)
+        let disk = JobFacts(group:r.groups[0],runs:[],status:nil,pool:r.pool)
+        XCTAssertNil(disk.localOnly)
+        XCTAssertEqual(disk.limits[0].source,"standing: ripsaw set --job emdb:disk --max-job 2")
+        XCTAssertEqual(disk.weight,.init(name:"Weight",value:"3 for emdb",source:"standing for emdb: ripsaw set --project emdb --weight 3"))
+        XCTAssertEqual(disk.memory,.init(name:"Memory need",value:"256 MiB per task",source:"learned: p90 205 MiB × 1.25 from 140 tasks"))
+        XCTAssertEqual(disk.memoryInUse,.init(name:"Memory in use",value:"200 MiB",source:"across 2 running tasks"))
+        let views = JobFacts(group:r.groups[1],runs:[],status:nil,pool:r.pool)
+        XCTAssertEqual(views.weight?.source,"asked 60, capped by --max-weight 4")
+        XCTAssertEqual(views.memory?.value,"none")
+        XCTAssertNil(views.memoryInUse)
+
+        var session = Session()
+        session.accept(.reading(r),uptime:0)
+        XCTAssertEqual(session.dirs[7],"/home/x/emdb")
+        let d = JobDetail(group:r.groups[0],job:nil,tasks:[],sentDir:session.dirs[7])
+        XCTAssertEqual(d.dir,"/home/x/emdb")
     }
 
     let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250}"#

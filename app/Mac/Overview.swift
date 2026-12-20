@@ -307,7 +307,7 @@ struct Overview: View {
                         }
                         if list.unlisted > 0 {
                             Text("and " + taskCount(list.unlisted,"more run")).foregroundStyle(Ink.muted)
-                                .help("The feed lists 16 runs per job. Local status lists all of them on this Mac only.")
+                                .help("The feed lists up to 40 runs per job. Local status lists all of them on this Mac only.")
                         }
                     }.font(.system(size:ui(12)))
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,ui(55)).frame(height:ui(28))

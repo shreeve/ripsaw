@@ -268,7 +268,7 @@ func (v *hostView) fill(s snapshot) {
 		v.Running += j.Running
 	}
 	if s.Solo != nil {
-		v.Solo = fmt.Sprintf("job %d %s", s.Solo.ID, s.Solo.State)
+		v.Solo = fmt.Sprintf("run %d %s", s.Solo.ID, s.Solo.State)
 		v.soloWide = s.Solo.OthersBudget == nil
 	}
 	v.Version = s.PoolRelease

@@ -71,7 +71,7 @@ func (s *server) stopForMemory(t *pool.Task, r *process, use meter.Footprint, li
 	if b := s.jobs[t.Job]; b == nil || b.client.MemoryMax <= 0 {
 		why = "this Mac's physical memory"
 	}
-	fmt.Fprintf(os.Stderr, "ripsaw: job %d (%s) task %d try %d: memory %s passed %s (%s); stopped %d processes\n",
+	fmt.Fprintf(os.Stderr, "ripsaw: run %d (%s) task %d try %d: memory %s passed %s (%s); stopped %d processes\n",
 		t.Job.ID, t.Job.Label, t.Index, t.Try, bytesText(use.Bytes), why, bytesText(limit), len(use.PIDs))
 	s.record("memory", t, codeMemory, fmt.Sprintf(" bytes=%d limit=%d pids=%d", use.Bytes, limit, len(use.PIDs)))
 }
@@ -110,7 +110,7 @@ func (s *server) noticeMemoryWait(free uint64) {
 		}
 		b.memoryNotified = true
 		need, from := j.NeedSource()
-		s.tell(j, fmt.Sprintf("job %d waits for memory: a task may need %s (%s), and %s is free with %s set aside for running tasks. Running tasks continue.",
+		s.tell(j, fmt.Sprintf("run %d waits for memory: a task may need %s (%s), and %s is free with %s set aside for running tasks. Running tasks continue.",
 			j.ID, bytesText(need), sourceText(from), bytesText(free), bytesText(s.pool.ReservedMemory())))
 	}
 }
@@ -143,7 +143,7 @@ func bytesText(n uint64) string {
 func sourceText(from string) string {
 	switch from {
 	case "learned":
-		return "learned from its label's recent tasks"
+		return "learned from its job's recent tasks"
 	case "cap":
 		return "its --memory-max"
 	}

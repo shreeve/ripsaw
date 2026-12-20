@@ -14,19 +14,19 @@ command. A normal login retains its other privileges. Keep the pool socket
 private on its host. Both the CLI and the pool need watch support.
 
 Observation never starts a pool or resets its idle timer. Closing the
-observer leaves the jobs alone. A missing pool exits 1 with `no running pool`
+observer leaves the runs alone. A missing pool exits 1 with `no running pool`
 on stderr. Invalid options and an older pool without watch support exit 2.
 A transport failure or EOF exits 1. Mark previous readings stale on lost
 contact. Reconnect with backoff and begin again from the new snapshot.
 An idle update can keep the manager PID while changing `pool_id`. Use
-the generation from `hello` to detect that boundary, even when no job
+the generation from `hello` to detect that boundary, even when no run
 numbers were reused.
 
 ## Version 1
 
 Each LF-terminated UTF-8 JSON object fits in 65,536 bytes including the LF.
 Buffer partial reads up to that limit. Ignore unknown fields. Every record
-carries these fields.
+carries these fields. Field names keep their pre-v0.5 words, so `jobs` counts runs and `label` names a job; new names may be added beside them and the old ones go in v0.6.
 
 | Field | Meaning |
 | --- | --- |
@@ -41,14 +41,14 @@ carries these fields.
 | `hello` | Server `version` (build revision), optional `release` (tag), optional `pool_started_ms` (when the pool started; an in-place update keeps it), `hostname`, `os`, `capabilities` and `interval_ms`. Always first. |
 | `overview` | Complete current overview immediately after hello and at the requested interval, 250 ms by default or 1 s. Also serves as a heartbeat. |
 | `solo` | The updated `solo` object or explicit `null` on release. A new owner can replace a previous one directly. |
-| `job_finished` | One terminal `job` with `id`, `label`, `total`, `done`, `failed`, `result` (`success`, `failure` or `cancelled`) and `code`. A nonzero `cancelled` counts inputs that never started. The elapsed-time timestamps below can also appear. A retry is part of its job. |
+| `job_finished` | One terminal `job` (a run) with `id` (the run ID), `label` (the job name), `total`, `done`, `failed`, `result` (`success`, `failure` or `cancelled`) and `code`. A nonzero `cancelled` counts inputs that never started. The elapsed-time timestamps below can also appear. A retry is part of its run. |
 | `gap` | `reason: "overflow"` means transitions were lost. The very next record is an authoritative overview. History across the gap is incomplete. |
 
 See [an example stream](cmd/ripsaw/testdata/watch-v1.jsonl) with synthetic
-jobs and anonymized host metadata. The pool sends transitions in event-loop
+runs and anonymized host metadata. The pool sends transitions in event-loop
 order. Discard a partial last record. On malformed input, a sequence
 discontinuity, a changed generation within a stream or an unsupported
-version, discard the stream and reconnect. Never infer a successful job or
+version, discard the stream and reconnect. Never infer a successful run or
 a solo release from a gap or disconnect.
 
 ## Reading an overview
@@ -58,38 +58,38 @@ a solo release from a gap or disconnect.
   `accounting` and `starts` follow [status](RUNNERS.md#inspect-a-wait-from-another-terminal)
   and the [README](README.md#see-why-work-is-waiting).
   Read `starts` as an unsigned 64-bit count of launched attempts including retries.
-- `counts` gives `jobs` (outstanding submissions), `running` (live attempts)
+- `counts` gives `jobs` (outstanding runs), `running` (live attempts)
   and `waiting` (remaining inputs or retries). `groups` lists at most 16 exact
-  labels, solo owner first, then running labels and waiting labels in
+  job names (`label`), solo owner first, then running and waiting job names in
   submission order. `omitted` gives the remaining distinct `groups` count
   and the same three counts. Visible totals plus omitted totals equal `counts`.
-- Each group includes `label`, `jobs`, `running`, `waiting`, `cpus` and `holds`.
+- Each group is one job name. It includes `label`, `jobs` (its outstanding runs), `running`, `waiting`, `cpus` and `holds`.
   `cpus` sums the latest rates and is null while a live reading is incomplete
   or pending. While it is null, `cpus_measured` can give what the measured
   tasks use, a lower bound. Zero can describe a live sleeper. `max_label`
-  is the live `--max-label` limit shared by the label's jobs, including a standing `set --label` limit, when set. The admission charge uses
+  is the live `--max-job` limit shared by the job's runs, including a standing `set --job` limit, when set. The admission charge uses
   two aggregate windows. `holds` maps reasons to waiting input counts.
   `held` is present when one reason accounts for the entire waiting group.
-- `solo` is null for shared use. Otherwise it gives `id`, `label`, optional
+- `solo` is null for shared use. Otherwise it gives `id` (the run ID), `label` (the job name), optional
   `why`, and `state`. `waiting` yields `ordinary_turns` starts, `draining`
   reports the number of other live commands under `draining`, `active`
-  restricts launches to this job and `ending` keeps the restriction until
+  restricts launches to this run and `ending` keeps the restriction until
   cleanup finishes. While draining, `oldest_start_ms`, `oldest_job`,
   `oldest_label` and `oldest_timeout_ms` name the oldest task the solo waits
   for. `wait_up_to_ms` bounds the wait from those tasks' `-t` limits and is
-  absent when `no_limit_tasks` have none; `no_limit_job` names the oldest such task's job. `wait` is the same one-line summary
+  absent when `no_limit_tasks` have none; `no_limit_job` names the oldest such task's run. `wait` is the same one-line summary
   the submitter saw. With the `solo_cpus` capability, a partitioned solo adds
   `cpus` (reserved), `others_cpus`, `others_budget` and `moved_tasks`, and
   `draining` counts only tasks that cannot leave the reserved CPUs. A solo
   given `--on` that still has the whole pool gives `requested_cpus` and
   `host_wide` (why). The same shape appears in `solo` events.
-- With the `after` capability, a hold can read `after job N`: the job waits
-  for job N to exit. Status lists the outstanding IDs in `jobs[].after`.
+- With the `after` capability, a hold can read `after job N` (the status text says `after run N`): the run waits
+  for run N to exit. Status lists the outstanding IDs in `jobs[].after`.
 - `host` can be null before the first reading. `memory`, `memory_pressure` and
   `disk` have the same meaning as in status. Disk reports at most eight
   contributors and gives `omitted_contributors` if more matched.
 
-### Progress for an exact label
+### Progress for an exact job name
 
 With the `group_progress` capability, each visible group can include this
 optional `progress` object. For example, a group with 45 running and 482
@@ -110,24 +110,24 @@ total = done + failed + withdrawn + running + waiting
 
 Show `done + failed` as resolved, distinguishing failures from successes.
 Use running and waiting alone if progress is absent. Only a single outstanding
-submission has a `job_id`. Pair it with `pool_id` for a stable identity and use
-`job_finished` for the final result. A label can be reused.
+run has a `job_id` (its run ID). Pair it with `pool_id` for a stable identity and use
+`job_finished` for the final result. A job name can be reused.
 
-Each overview replaces the prior counts. Overlapping submissions with the
-same label share a live total. When one finishes its inputs leave that total,
+Each overview replaces the prior counts. Overlapping runs with the
+same job name share a live total. When one finishes its inputs leave that total,
 so the fraction can move backward. Never add historical completions to it.
-Project totals across multiple labels may be incomplete when groups are omitted.
+Project totals across multiple job names may be incomplete when groups are omitted.
 
 ### Elapsed time for one submission
 
-Single-job `progress` and the terminal `job_finished.job` can carry two
+Single-run `progress` and the terminal `job_finished.job` can carry two
 optional Unix timestamps in milliseconds from the pool's clock. A group
-with multiple jobs omits both timestamps from `progress` and gives them
-per job in `progress.jobs`.
+with multiple runs omits both timestamps from `progress` and gives them
+per run in `progress.jobs`.
 
 - `submitted_ms` records when the pool accepted the submission.
 - `first_start_ms` records when the pool confirmed the first successful
-  process launch. It stays fixed across later inputs and retries. A job
+  process launch. It stays fixed across later inputs and retries. A run
   that never starts has no such field.
 
 For elapsed time, subtract `first_start_ms` from the same frame's `ts_ms`.
@@ -136,23 +136,24 @@ While waiting to start, use `ts_ms - submitted_ms` for queue age. Clamp
 negative results to zero if the source clock changes. A remote viewer's
 local wall clock may differ from the pool's.
 
-### Job story
+### Run story
 
-With the `job_story` capability, a single job's `progress` also carries
+With the `job_story` capability, a single run's `progress` also carries
 `max`, `timeout_ms`, `retried`, `asleep`, `oldest_start_ms`, `finished_n`,
 `finished_wall_ms`, `finished_cpu_ms`, `fast_exits`, optional `retries`, `eta_lo_ms`, `eta_hi_ms`
-and `eta_reason`, as in status. [DESIGN](DESIGN.md#per-job-numbers-and-the-eta)
+and `eta_reason`, as in status. [DESIGN](DESIGN.md#per-run-numbers-and-the-eta)
 gives the formulas.
 
-For a label with several jobs, `progress` carries the sums of the counts
+For a job name with several runs, `progress` carries the sums of the counts
 and times, the earliest `oldest_start_ms`, and no limits or ETA. Its `jobs`
-array has one entry per job, those with running tasks first, at most 16.
-`omitted_jobs` counts the rest. Each entry has `job_id`, `total`, `done`,
+array has one entry per run, those with running tasks first, at most 40
+per job and 120 per frame (16 before v0.5). `omitted_jobs` counts the rest.
+A frame that would pass the line limit lists fewer, down to none. Each entry has `job_id` (the run ID), `total`, `done`,
 `failed`, `withdrawn`, `running`, `waiting`, optional `held`, `submitted_ms`
 and `first_start_ms`, plus the story fields above. The group's own `jobs`
-field stays the count of submissions.
+field stays the count of runs.
 
-### Job detail
+### Run detail
 
 With the `job_detail` capability, `progress` and each `progress.jobs` entry can
 also carry `command` (the leading arguments as submitted, with `command_more`
@@ -160,10 +161,32 @@ counting those left out), `failures` (the latest few tasks that failed for good,
 each with `index`, `code` and, when the pool knows why, `error`: `memory limit`,
 `pool out of memory`, `host out of memory`, `timeout` or a cgroup cleanup
 failure; `failed_more` counts the rest) and, when
-`held` is `fair share`, a `share` object. Each connection receives a job's
+`held` is `fair share`, a `share` object. Each connection receives a run's
 `command` once, in the first frame with room for it. Keep it from the earlier
 frame. A frame near the size limit drops detail and keeps the counts. Commands
-can hold private details, so show them only where the job's owner may see them.
+can hold private details, so show them only where the run's owner may see them.
+
+With the `run_dir` capability (v0.5), the same entries carry `dir`, the run's
+working directory, sent once per connection together with `command`. Status
+gives it as `jobs[].dir`.
+
+### Job facts
+
+With the `job_facts` capability (v0.5), each group carries what the job's
+details show without local status, with the names status uses:
+
+| Field | Meaning |
+| --- | --- |
+| `weight` | The project's weight in force. |
+| `requested_weight` | The largest `run --weight` of its runs not in force, if any. |
+| `weight_source` | `standing` (`set --project`), `capped` (by `--max-weight`) or `submitted`. |
+| `memory_need_bytes`, `memory_need_source` | The memory one task needs and where it comes from (`learned`, `declared`, `pinned` or `cap`), from a running run first. Absent: memory never holds it. |
+| `memory_p90_bytes`, `memory_samples` | With a need: the job's learned p90 peak and how many tasks it comes from. |
+| `memory_bytes`, `memory_tasks` | Memory its running tasks use now, and how many of them reported a reading. |
+
+Each overview also carries `label_limits` (standing `set --job` limits for
+the jobs listed), `project_weights` (standing `set --project` weights),
+`max_weight` and `solo_gap_pct`.
 
 ### Optional Linux host rates
 
@@ -192,6 +215,7 @@ One shared producer serves up to eight observers. It stops when the last
 observer disconnects. Socket writes and encoding run outside dispatch.
 Each connection has a pending batch of up to 64 records. Adjacent
 measurements can coalesce. A slow writer may be disconnected.
-The stream carries labels and voluntary solo explanations. Keep both
-free of private details. It omits arguments, the environment, working
-directories, output paths, logs and individual process lists.
+The stream carries job names, voluntary solo explanations and, with the
+`job_detail` and `run_dir` capabilities, each run's leading arguments and
+working directory. Keep names and explanations free of private details.
+It omits the environment, output paths, logs and individual process lists.

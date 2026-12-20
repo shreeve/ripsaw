@@ -16,7 +16,7 @@ Open http://127.0.0.1:8417/ and test a phone width as well as a desktop width. C
 ## Edit
 
 - `app/routes/index.rip` contains the main page, agent guidance and installation commands.
-- `app/components/pool.rip` steps through the [worked example](../DESIGN.md#one-changing-job). The graph illustrates events on a 10-CPU host with a budget of eight and no other holds. The spacing does not represent elapsed time. [TestFanOut](../cmd/ripsaw/cli_test.go) exercises the underlying behavior.
+- `app/components/pool.rip` steps through the [worked example](../DESIGN.md#one-changing-run). The graph illustrates events on a 10-CPU host with a budget of eight and no other holds. The spacing does not represent elapsed time. [TestFanOut](../cmd/ripsaw/cli_test.go) exercises the underlying behavior.
 - `app/components/tour.rip` presents native SwiftUI captures using sample data. Stacked, Heatmap, Job details, and Vibrant use the same synthetic workload. Solo shows an exclusive run and Overview shows three hosts. The v0.3.2 Retina captures use Medium, Apple light or Vibrant dark. Follow the [native review guide](../app/README.md#native-design-review). Keep real machine names and job data out of captures.
 - `app/components/ui.rip` contains icons and copyable snippets. `app/index.html` boots Rip, loads the Tailwind runtime and provides a fallback. `app/index.css` controls the custom styling.
 - `app/assets/` contains optimized WebP images, the generated processor artwork based on Ripsaw’s app mark, Inter and license notices. The build copies the icon from the native asset catalog and the two browser runtimes from Rip’s `dist/@rip`.

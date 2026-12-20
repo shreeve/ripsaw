@@ -51,7 +51,7 @@ func TestRankHosts(t *testing.T) {
 		{Name: "dude", State: "idle", Score: 18, Tags: []string{"darwin", "arm64"}},
 		{Name: "down", State: "unreachable", Error: "no answer within 10s"},
 		{Name: "off", State: "paused"},
-		{Name: "held", State: "ok", Score: 30, Solo: "job 3 running", soloWide: true, Tags: []string{"linux"}},
+		{Name: "held", State: "ok", Score: 30, Solo: "run 3 running", soloWide: true, Tags: []string{"linux"}},
 	}
 	names := func(vs []hostView) []string {
 		var out []string
@@ -71,7 +71,7 @@ func TestRankHosts(t *testing.T) {
 		t.Fatal("pup lacks the memory; burst reports none, so it may fit:", names(ranked))
 	}
 	_, _, err = rankHosts(views, 0, []string{"gpu"})
-	for _, want := range []string{"here lacks tag gpu", "down is unreachable: no answer within 10s", "off is paused", "held is held by solo job 3 running"} {
+	for _, want := range []string{"here lacks tag gpu", "down is unreachable: no answer within 10s", "off is paused", "held is held by solo run 3 running"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want %q in %v", want, err)
 		}
@@ -186,15 +186,22 @@ func TestForwardedFlags(t *testing.T) {
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	var p placement
 	p.flags(f)
-	f.String("l", "", "")
+	for _, name := range []string{"j", "job", "l", "label"} {
+		f.String(name, "", "")
+	}
 	f.Int("n", 1, "")
+	f.Int("max-job", 0, "")
+	f.Int("max-label", 0, "")
 	f.Bool("solo", false, "")
-	raw := []string{"--host", "pup", "-n", "4", "--tag=zfs", "--solo", "-l", "--host", "--dir", "/x", "--", "echo", "--host"}
+	// The job name travels as -l, added by the caller; --max-job travels
+	// by its v0.4 name, so an older ripsaw on the host understands both.
+	raw := []string{"--host", "pup", "-n", "4", "--tag=zfs", "--solo", "-l", "--host", "-j", "a:b", "--max-job", "2", "--max-job=3",
+		"--max-label", "4", "--job=c:d", "--dir", "/x", "--", "echo", "--host"}
 	if err := f.Parse(raw); err != nil {
 		t.Fatal(err)
 	}
 	got := forwarded(f, raw)
-	if want := []string{"-n", "4", "--solo", "-l", "--host"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"-n", "4", "--solo", "--max-label", "2", "--max-label=3", "--max-label", "4"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

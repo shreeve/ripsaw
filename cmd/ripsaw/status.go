@@ -24,6 +24,7 @@ type jobView struct {
 	Label           string `json:"label"`
 	Weight          int    `json:"weight"`                     // in force for its project
 	RequestedWeight int    `json:"requested_weight,omitempty"` // its run --weight, when that is not in force
+	WeightSource    string `json:"weight_source,omitempty"`    // standing, capped or submitted
 	Total           int    `json:"total"`
 	Waiting         int    `json:"waiting"`
 	Running         int    `json:"running"`
@@ -54,11 +55,13 @@ type jobView struct {
 	jobDetail
 }
 
-// What a job runs and how it failed: the argv as submitted, and the latest
-// tasks that failed for good, oldest first, with how many more failed.
-// The watch feed sends the command once per connection.
+// What a run runs, where, and how it failed: the argv as submitted, its
+// working directory, and the latest tasks that failed for good, oldest
+// first, with how many more failed. The watch feed sends the command and
+// directory once per connection.
 type jobDetail struct {
 	Command     []string   `json:"command,omitempty"`
+	Dir         string     `json:"dir,omitempty"`
 	CommandMore int        `json:"command_more,omitempty"` // arguments left out to bound the reply
 	Failures    []failure  `json:"failures,omitempty"`
 	FailedMore  int        `json:"failed_more,omitempty"`
@@ -73,6 +76,7 @@ func (s *server) jobDetail(j *pool.Job, bytes int) jobDetail {
 	var d jobDetail
 	if b.client != nil {
 		d.Command, d.CommandMore = shownCommand(b.client.Args, bytes)
+		d.Dir = b.client.Dir
 	}
 	d.Failures, d.FailedMore = b.failures, max(0, j.Failed-len(b.failures))
 	return d
@@ -93,7 +97,8 @@ func shownCommand(args []string, bytes int) ([]string, int) {
 
 type taskView struct {
 	StartedMS int64         `json:"started_ms,omitempty"`
-	Job       int           `json:"job"`
+	Job       int           `json:"job"` // the run ID, by its v0.4 name
+	Run       int           `json:"run"` // the same run ID
 	Index     int           `json:"index"`
 	Try       int           `json:"try"`
 	PID       int           `json:"pid"`
@@ -269,6 +274,7 @@ func (s *server) status() *snapshot {
 		var share *shareView
 		row.Held, share = turns.hold(j, row.Held)
 		row.MaxLabel = p.LabelLimit(j.Label)
+		row.WeightSource = weightSource(v.ProjectWeights[j.Project], j.Weight, row.RequestedWeight, v.MaxWeight)
 		if row.MemoryNeed > 0 {
 			row.MemoryP90, row.MemorySamples = p.Learned(j.Label)
 		}
@@ -295,7 +301,7 @@ func (s *server) status() *snapshot {
 			fallback++
 		}
 		v.Tasks = append(v.Tasks, taskView{
-			Job: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
+			Job: t.Job.ID, Run: t.Job.ID, Index: t.Index, Try: t.Try, PID: r.pid,
 			StartedMS: t.Started.UnixMilli(), Seconds: now.Sub(t.Started).Seconds(), CPU: t.Rate,
 			Rebases: r.session.Rebases, Misses: t.Misses, Pending: t.Pending, Memory: t.Memory, group: r.group, Demand: r.demand,
 			probe: r.probe, members: r.members,
@@ -370,7 +376,7 @@ func (v *snapshot) write(w io.Writer) {
 		}
 	}
 	if v.Draining {
-		fmt.Fprintln(w, "Updating to", v.PendingRelease, "• new submissions waiting outside the pool while accepted jobs finish")
+		fmt.Fprintln(w, "Updating to", v.PendingRelease, "• new submissions waiting outside the pool while accepted runs finish")
 	} else if v.PendingRelease != "" {
 		fmt.Fprintln(w, "Update pending • switching to", v.PendingRelease, "when idle")
 	}
@@ -433,12 +439,12 @@ func (v *snapshot) write(w io.Writer) {
 		var limits []string
 		for _, label := range slices.Sorted(maps.Keys(v.LabelLimits)) {
 			if in, ok := v.LabelLowered[label]; ok {
-				limits = append(limits, fmt.Sprintf("%s %d (set %d, a job's --max-label is %d)", label, in, v.LabelLimits[label], in))
+				limits = append(limits, fmt.Sprintf("%s %d (set %d, a run's --max-job is %d)", label, in, v.LabelLimits[label], in))
 			} else {
 				limits = append(limits, fmt.Sprintf("%s %d", label, v.LabelLimits[label]))
 			}
 		}
-		fmt.Fprintln(w, "Label limits  "+strings.Join(limits, "   •   "))
+		fmt.Fprintln(w, "Job limits  "+strings.Join(limits, "   •   "))
 	}
 	if weights := weightsText(v); weights != "" {
 		fmt.Fprintln(w, "Project weights  "+weights)
@@ -450,11 +456,12 @@ func (v *snapshot) write(w io.Writer) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(tw, "ID\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
+	fmt.Fprintln(tw, "RUN\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
 	for _, j := range v.Jobs {
 		if j.Solo {
 			j.Label += " [SOLO]"
 		}
+		j.Held = heldText(j.Held)
 		if j.Held == pool.Interlude && v.Solo != nil && v.Solo.InterludeMS > 0 {
 			j.Held += " (" + v.Solo.left() + " left)"
 		}
@@ -476,7 +483,7 @@ func (v *snapshot) write(w io.Writer) {
 	if len(v.Tasks) == 0 {
 		return
 	}
-	fmt.Fprintln(tw, "JOB\tTASK\tTRY\tPID\tAGE\tLATEST CPU")
+	fmt.Fprintln(tw, "RUN\tTASK\tTRY\tPID\tAGE\tLATEST CPU")
 	for _, t := range v.Tasks {
 		reading := decimal(t.CPU)
 		if t.Pending {
@@ -498,7 +505,26 @@ func (v *snapshot) write(w io.Writer) {
 	tw.Flush()
 }
 
-// needsText names each label's memory need in force and where it comes from.
+// heldText is a hold reason in the words people read. JSON keeps the v0.4
+// values ("label limit", "job limit", "after job N", "solo job N") through
+// v0.5.x, since scripts and older apps match them.
+func heldText(held string) string {
+	switch {
+	case held == "label limit":
+		return "job limit"
+	case held == "job limit":
+		return "run limit"
+	case held == "waiting for ordinary jobs":
+		return "waiting for ordinary runs"
+	case strings.HasPrefix(held, "after job "):
+		return "after run " + held[len("after job "):]
+	case strings.HasPrefix(held, "solo job "):
+		return "solo run " + held[len("solo job "):]
+	}
+	return held
+}
+
+// needsText names each job's memory need in force and where it comes from.
 func needsText(jobs []jobView) string {
 	var out []string
 	for _, j := range jobs {

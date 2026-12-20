@@ -96,6 +96,8 @@ struct Job: Decodable, Identifiable, Story {
     let total, running, waiting, done, failed: Int
     var weight, submitted_ms, disk_wait_ms, max_label: Int?
     var held, output_dir: String?
+    /// The run's working directory (v0.5).
+    var dir: String?
     var solo: Bool?
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
     var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
@@ -185,7 +187,7 @@ struct Status: Decodable {
     var available, charge, host_idle: Double?
     var cpu_limit: String?
     var done_total, failed_total: Int?
-    // v0.5.0: standing job limits (set --label --max-label), standing project
+    // v0.5.0: standing job limits (set --job --max-job), standing project
     // weights, the cap on a submitted weight and the solo gap.
     var label_limits, project_weights: [String:Int]?
     var max_weight, solo_gap_pct: Int?
@@ -203,11 +205,13 @@ struct InputProgress: Codable, Story {
     var command_more, failed_more: Int?
     var failures: [Failure]?
     var share: Share?
+    /// The run's working directory, sent with its command (v0.5).
+    var dir: String?
     var commandLine: String? { commandText(command,command_more) }
     var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
     // A label with several jobs: one entry per job (running ones first, at
-    // most 16) with its own counts. Entries decode as InputProgress too.
+    // most 40) with its own counts. Entries decode as InputProgress too.
     var running, waiting: Int?
     var held: String?
     var jobs: [InputProgress]?
@@ -250,6 +254,8 @@ struct Group: Codable, Identifiable {
     var member: Bool?
     /// The live limit the label's jobs share, from newer feeds.
     var max_label: Int?
+    /// Weight, memory need and memory in use, from v0.5 feeds.
+    var facts: FeedFacts?
     var id: String {
         if other == true { return "remainder" }
         if member == true { return "job:\(progress?.job_id ?? 0)" }
@@ -365,6 +371,10 @@ struct Pool: Codable {
     /// The pool's release tag and when it started (newer pools only).
     var release: String?
     var started_ms: Int?
+    /// v0.5 feeds: standing job limits for the jobs listed, standing project
+    /// weights and the cap on a submitted weight, as in status.
+    var label_limits, project_weights: [String:Int]?
+    var max_weight: Int?
     var spare: Double { available ?? balance }
 }
 
@@ -668,6 +678,8 @@ struct JobDetail {
 
     var id: Int?
     var command: String?
+    /// The run's working directory (v0.5 status and feed).
+    var dir: String?
     /// Where a detached run writes its results (local status only).
     var folder: String?
     /// "Submitted 3:04 PM · waited 2m 03s · running 12m 04s".
@@ -678,11 +690,13 @@ struct JobDetail {
     var failures: [String] = []
     var moreFailures = 0
 
-    /// `sent` is the command the feed gave earlier for this job, if any.
-    init(group: Group, job: Job?, tasks: [Attempt], sent: String? = nil, now: Int? = nil) {
+    /// `sent` and `sentDir` are the command and directory the feed gave
+    /// earlier for this run, if any.
+    init(group: Group, job: Job?, tasks: [Attempt], sent: String? = nil, sentDir: String? = nil, now: Int? = nil) {
         let p = group.progress
         id = job?.id ?? p?.job_id
         command = job?.commandLine ?? p?.commandLine ?? sent
+        dir = job?.dir ?? p?.dir ?? sentDir
         folder = job?.output_dir
         if let now {
             timing = runTiming(submitted:job?.submitted_ms ?? p?.submitted_ms, started:job?.first_start_ms ?? p?.first_start_ms,
@@ -857,8 +871,8 @@ struct LoadAverage {
 /// Flag names the app quotes. The v0.5 rename may rename these; the old
 /// names stay valid as aliases, so only this one place needs to change.
 enum Flag {
-    /// A job's (name's) shared task limit, standing or per run.
-    static let jobLimit = "--max-label"
+    /// A job's (name's) shared task limit, standing or per run (--max-label before v0.5).
+    static let jobLimit = "--max-job"
     /// One run's at-a-time limit.
     static let runLimit = "--max"
 }
@@ -928,7 +942,7 @@ struct OpenRows: Equatable {
 
 /// The run rows under an open job: running first (longest running first),
 /// then waiting (longest waiting first), then the rest by ID. The feed lists
-/// at most 16 runs; on this Mac local status adds the rest.
+/// at most 40 runs; on this Mac local status adds the rest.
 struct RunList {
     /// Runs shown before "Show N more".
     static let page = 20
@@ -977,11 +991,27 @@ func sizeText(_ n: UInt64) -> String {
     return String(format:"%.1f GiB", mib / 1024)
 }
 
+/// A job's weight, memory need and memory in use, as a v0.5 watch feed
+/// sends them, so a remote host's popover can show them.
+struct FeedFacts: Codable, Equatable {
+    var weight: Int
+    var requested_weight: Int?
+    /// "standing" (set --project), "capped" (--max-weight) or "submitted".
+    var weight_source: String?
+    var memory_need_bytes: UInt64?
+    var memory_need_source: String?
+    var memory_p90_bytes: UInt64?
+    var memory_samples: Int?
+    var memory_bytes: UInt64?
+    var memory_tasks: Int?
+}
+
 /// What a job's details popover says beyond holds and timing: its limits and
 /// where each comes from, its weight, memory need and memory in use. The
-/// watch feed carries the limits; weight, memory need and memory in use come
-/// only from local status (`status` and `tasks`), so on a remote host they
-/// stay nil and `localOnly` says why.
+/// watch feed carries the limits, and from v0.5 also weight, memory need and
+/// memory in use. Local status (`status` and `tasks`) adds detail on this
+/// Mac. An older remote pool sends none of them: they stay nil and
+/// `localOnly` says why.
 struct JobFacts {
     struct Line: Equatable {
         let name: String
@@ -1001,9 +1031,9 @@ struct JobFacts {
         // Limits, each with the lever behind it.
         if let n = g.max_label {
             let source: String?
-            if let standing = status?.label_limits?[g.label], standing == n {
-                source = "standing: ripsaw set --label \(g.label) \(Flag.jobLimit) \(n)"
-            } else if status != nil {
+            if let standing = (status?.label_limits ?? pool?.label_limits)?[g.label], standing == n {
+                source = "standing: ripsaw set --job \(g.label) \(Flag.jobLimit) \(n)"
+            } else if status != nil || pool?.label_limits != nil || g.facts != nil {
                 source = "from a run's \(Flag.jobLimit) \(n)"
             } else { source = "shared by all its runs (\(Flag.jobLimit))" }
             limits.append(Line(name:"Job limit", value:Self.atATime(n), source:source))
@@ -1025,7 +1055,11 @@ struct JobFacts {
             solo = Line(name:"Solo", value:"Run \(s.id) " + state)
         }
         guard let status else {
-            localOnly = "Weight, memory need and memory in use come from this Mac's own status. The watch feed doesn't carry them yet."
+            if let f = g.facts {
+                feedFacts(f,label:g.label,pool:pool)
+            } else {
+                localOnly = "Weight, memory need and memory in use need Ripsaw 0.5 or later on this host."
+            }
             return
         }
         // The project's weight in force, and why it is that number.
@@ -1044,18 +1078,8 @@ struct JobFacts {
         }
         if let j = mine.first(where:{ $0.memory_need_bytes != nil && $0.running > 0 }) ?? mine.first(where:{ $0.memory_need_bytes != nil }),
            let need = j.memory_need_bytes {
-            let source: String
-            switch j.memory_need_source {
-            case "learned"?:
-                source = "learned: p90 " + (j.memory_p90_bytes.map(sizeText) ?? "peak") + " × 1.25" +
-                    (j.memory_samples.map { " from " + taskCount($0,"task") } ?? "")
-            case "declared"?: source = "declared with --memory-need; learned use replaces it after 5 tasks"
-            case "pinned"?: source = "pinned with --memory-need SIZE!"
-            case "cap"?: source = "its --memory-max cap"
-            case let other?: source = other
-            case nil: source = "--memory-need"
-            }
-            memory = Line(name:"Memory need", value:sizeText(need) + " per task", source:source)
+            memory = Line(name:"Memory need", value:sizeText(need) + " per task",
+                          source:Self.needSource(j.memory_need_source,p90:j.memory_p90_bytes,samples:j.memory_samples))
         } else if !mine.isEmpty {
             memory = Line(name:"Memory need", value:"none", source:"no --memory-need or --memory-max, so memory never holds it")
         }
@@ -1069,4 +1093,41 @@ struct JobFacts {
     }
 
     static func atATime(_ n: Int) -> String { n == 1 ? "1 at a time" : "up to \(n.formatted()) at a time" }
+
+    static func weightSource(_ source: String?, project: String, weight w: Int, asked: Int?, maxWeight: Int?) -> String {
+        switch source {
+        case "standing"?: return "standing for \(project): ripsaw set --project \(project) --weight \(w)"
+        case "capped"?: return "asked \(asked.map(String.init) ?? "more"), capped by --max-weight" + (maxWeight.map { " \($0)" } ?? "")
+        default: return "its project's run --weight"
+        }
+    }
+
+    static func needSource(_ source: String?, p90: UInt64?, samples: Int?) -> String {
+        switch source {
+        case "learned"?:
+            return "learned: p90 " + (p90.map(sizeText) ?? "peak") + " × 1.25" + (samples.map { " from " + taskCount($0,"task") } ?? "")
+        case "declared"?: return "declared with --memory-need; learned use replaces it after 5 tasks"
+        case "pinned"?: return "pinned with --memory-need SIZE!"
+        case "cap"?: return "its --memory-max cap"
+        case let other?: return other
+        case nil: return "--memory-need"
+        }
+    }
+
+    /// The same lines from a v0.5 feed, for a host without local status.
+    private mutating func feedFacts(_ f: FeedFacts, label: String, pool: Pool?) {
+        let project = String(label.prefix { $0 != ":" })
+        weight = Line(name:"Weight", value:"\(f.weight) for \(project)",
+                      source:Self.weightSource(f.weight_source,project:project,weight:f.weight,asked:f.requested_weight,maxWeight:pool?.max_weight))
+        if let need = f.memory_need_bytes {
+            memory = Line(name:"Memory need", value:sizeText(need) + " per task",
+                          source:Self.needSource(f.memory_need_source,p90:f.memory_p90_bytes,samples:f.memory_samples))
+        } else {
+            memory = Line(name:"Memory need", value:"none", source:"no --memory-need or --memory-max, so memory never holds it")
+        }
+        if let used = f.memory_bytes, used > 0 {
+            memoryInUse = Line(name:"Memory in use", value:sizeText(used),
+                               source:"across " + taskCount(f.memory_tasks ?? 0,"running task"))
+        }
+    }
 }

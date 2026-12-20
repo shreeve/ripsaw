@@ -41,7 +41,7 @@ func waitForDrain(path string) {
 		return
 	}
 	defer f.Close()
-	note("waiting for a pool update before submitting this job (Ctrl-C to withdraw)")
+	note("waiting for a pool update before submitting this run (Ctrl-C to withdraw)")
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 		if !errors.Is(err, syscall.EINTR) {
@@ -105,7 +105,7 @@ func waitForHandoff(path, tag, rev string, limit time.Duration) error {
 	}
 	defer os.Remove(name)
 	c.SetReadDeadline(time.Now().Add(limit))
-	fmt.Fprintf(os.Stderr, "ripsaw: draining for %s for up to %s. New submissions wait. Ctrl-C reopens submissions. Accepted jobs continue.\n", tag, limit)
+	fmt.Fprintf(os.Stderr, "ripsaw: draining for %s for up to %s. New submissions wait. Ctrl-C reopens submissions. Accepted runs continue.\n", tag, limit)
 	_, err = io.Copy(io.Discard, c)
 	if errors.Is(err, net.ErrClosed) {
 		return nil

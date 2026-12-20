@@ -25,6 +25,20 @@ struct WatchFrame: Decodable {
         let held: String?
         let progress: InputProgress?
         let max_label: Int?
+        // v0.5 feeds: the job's weight and memory need, and memory in use.
+        let weight, requested_weight: Int?
+        let weight_source: String?
+        let memory_need_bytes, memory_p90_bytes, memory_bytes: UInt64?
+        let memory_need_source: String?
+        let memory_samples, memory_tasks: Int?
+
+        var facts: FeedFacts? {
+            guard let weight, weight > 0 else { return nil }
+            return FeedFacts(weight:weight,requested_weight:requested_weight,weight_source:weight_source,
+                             memory_need_bytes:memory_need_bytes,memory_need_source:memory_need_source,
+                             memory_p90_bytes:memory_p90_bytes,memory_samples:memory_samples,
+                             memory_bytes:memory_bytes,memory_tasks:memory_tasks)
+        }
 
         func group() throws -> Group {
             var reasons = holds ?? [:]
@@ -37,6 +51,7 @@ struct WatchFrame: Decodable {
             var g = Group(label: label, jobs: jobs, live: running, queued: waiting, cpus: cpus, holds: reasons,
                           progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
             g.max_label = max_label.flatMap { $0 > 0 ? $0 : nil }
+            g.facts = facts
             if cpus == nil { g.cpus_measured = cpus_measured }
             return g
         }
@@ -57,6 +72,8 @@ struct WatchFrame: Decodable {
     let host: Host?
     let memory: Status.Memory?
     let memory_pressure: Bool?
+    let label_limits, project_weights: [String:Int]?
+    let max_weight: Int?
     struct Rates: Decodable {
         let disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps: UInt64?
         let disk_write_iops, disk_flush_iops: UInt64?
@@ -85,11 +102,14 @@ struct WatchFrame: Decodable {
                               queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
                               holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true))
         }
-        let p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
+        var p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
                      max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,
                      live: counts.running, queued: counts.waiting, starts: starts.map(String.init), solo: solo,
                      available: available, host_idle: host_idle, cpu_limit: cpu_limit, done_total: done_total, failed_total: failed_total,
                      labels: groups.count + omittedGroups)
+        p.label_limits = label_limits
+        p.project_weights = project_weights
+        p.max_weight = max_weight
         let m = Metrics(host: host, memory_state: memory?.state ?? "unavailable", memory_guard: memory_pressure,
                         memory_cause: memory?.cause,
                         disk_mode: disk?.mode, disk_state: disk?.state, disk_waiting: disk?.waiting,

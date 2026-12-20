@@ -143,14 +143,14 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 	}
 	for label, n := range s.Limits {
 		if n <= 0 {
-			return nil, nil, fmt.Errorf("invalid label limit %d for %q", n, label)
+			return nil, nil, fmt.Errorf("invalid job limit %d for %q", n, label)
 		}
 	}
 	p.standing = maps.Clone(s.Limits)
 	jobs := make(map[int]*Job, len(s.Jobs))
 	for _, v := range s.Jobs {
 		if v.ID <= 0 || v.ID > p.nextID || jobs[v.ID] != nil || v.Count < 1 || v.Next < 0 || v.Next > v.Count {
-			return nil, nil, fmt.Errorf("invalid saved job %d", v.ID)
+			return nil, nil, fmt.Errorf("invalid saved run %d", v.ID)
 		}
 		pr := p.projects[v.Project]
 		if pr == nil {
@@ -170,7 +170,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		for _, id := range v.Waits {
 			k := jobs[id]
 			if k == nil {
-				return nil, nil, fmt.Errorf("job %d waits for job %d, which is not queued before it", v.ID, id)
+				return nil, nil, fmt.Errorf("run %d waits for run %d, which is not queued before it", v.ID, id)
 			}
 			j.after = append(j.after, k)
 		}
@@ -199,7 +199,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 	for _, v := range s.Tasks {
 		j := jobs[v.Job]
 		if j == nil || v.Index < 1 || v.Index > j.Count || v.Try < 1 {
-			return nil, nil, fmt.Errorf("invalid saved task of job %d", v.Job)
+			return nil, nil, fmt.Errorf("invalid saved task of run %d", v.Job)
 		}
 		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
 			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
@@ -216,7 +216,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 	}
 	for _, v := range s.Jobs {
 		if j := jobs[v.ID]; j.Running != v.Running {
-			return nil, nil, fmt.Errorf("job %d has %d saved tasks, expected %d", v.ID, j.Running, v.Running)
+			return nil, nil, fmt.Errorf("run %d has %d saved tasks, expected %d", v.ID, j.Running, v.Running)
 		}
 	}
 	return jobs, tasks, nil

@@ -21,7 +21,7 @@ final class Monitor {
     var filter = ""
     /// Open job and run rows, by Group.id, per host. Job rows are saved across
     /// launches. While a row that needs it is open on this Mac's host, local
-    /// status refreshes every second for tasks, commands and runs past the feed's 16.
+    /// status refreshes every second for tasks, commands and runs past the feed's 40.
     private(set) var rows: OpenRows {
         didSet {
             guard rows != oldValue else { return }

@@ -26,7 +26,10 @@ import (
 
 // jobRecord is one line of jobs.jsonl. It never holds the environment.
 type jobRecord struct {
-	ID        int       `json:"id"`
+	ID int `json:"id"` // the run ID
+	// The same run ID under its v0.5 name. Records before v0.5 lack it;
+	// history --json fills it in.
+	Run       int       `json:"run,omitempty"`
 	Label     string    `json:"label"`
 	Args      []string  `json:"argv"`
 	Dir       string    `json:"dir"`
@@ -108,7 +111,7 @@ func (l *jobLog) write() {
 
 func (l *jobLog) drop(r jobRecord, err error) {
 	if l.trace {
-		fmt.Fprintf(os.Stderr, "ripsaw: job %d not recorded: %v\n", r.ID, err)
+		fmt.Fprintf(os.Stderr, "ripsaw: run %d not recorded: %v\n", r.ID, err)
 	}
 }
 
@@ -157,7 +160,7 @@ func (s *server) recordJob(j *pool.Job, b *batch) {
 		started = &t
 	}
 	peak, p90 := j.MemoryPeaks()
-	s.records.add(jobRecord{ID: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
+	s.records.add(jobRecord{ID: j.ID, Run: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
 		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed,
 		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy})
 }
@@ -202,8 +205,8 @@ func readHistory(path string) ([]jobRecord, error) {
 }
 
 func historyCLI(f *flag.FlagSet, args []string) int {
-	const historyUsage = "usage: ripsaw history [-n N] [--json] [ID]"
-	n := f.Int("n", 0, "show this many jobs, newest first (default 20, or 1 with an ID)")
+	const historyUsage = "usage: ripsaw history [-n N] [--json] [RUN]"
+	n := f.Int("n", 0, "show this many runs, newest first (default 20, or 1 with a run ID)")
 	asJSON := f.Bool("json", false, "print one JSON record per line")
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), historyUsage)
@@ -218,9 +221,9 @@ func historyCLI(f *flag.FlagSet, args []string) int {
 	id, limit := 0, 20
 	if f.NArg() == 1 {
 		if id, _ = strconv.Atoi(f.Arg(0)); id <= 0 {
-			return fail(2, "expected a positive job ID")
+			return fail(2, "expected a positive run ID")
 		}
-		limit = 1 // IDs restart with the pool, so older jobs may share it
+		limit = 1 // IDs restart with the pool, so older runs may share it
 	}
 	if *n > 0 {
 		limit = *n
@@ -236,7 +239,7 @@ func historyCLI(f *flag.FlagSet, args []string) int {
 	if id > 0 {
 		records = slices.DeleteFunc(records, func(r jobRecord) bool { return r.ID != id })
 		if len(records) == 0 {
-			return fail(1, fmt.Sprintf("job %d is not in the history", id))
+			return fail(1, fmt.Sprintf("run %d is not in the history", id))
 		}
 	}
 	records = records[:min(limit, len(records))]
@@ -244,10 +247,11 @@ func historyCLI(f *flag.FlagSet, args []string) int {
 	case *asJSON:
 		enc := json.NewEncoder(os.Stdout)
 		for _, r := range records {
+			r.Run = r.ID
 			enc.Encode(r)
 		}
 	case len(records) == 0:
-		fmt.Fprintln(os.Stderr, "ripsaw: no jobs recorded")
+		fmt.Fprintln(os.Stderr, "ripsaw: no runs recorded")
 	case id > 0:
 		for i, r := range records {
 			if i > 0 {
@@ -261,11 +265,11 @@ func historyCLI(f *flag.FlagSet, args []string) int {
 	return 0
 }
 
-// printHistory prints one line per job: ID, outcome, end, label, directory
+// printHistory prints one line per run: ID, outcome, end, job, directory
 // and the start of the command.
 func printHistory(w io.Writer, records []jobRecord) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tOUTCOME\tENDED\tLABEL\tDIR\tCOMMAND")
+	fmt.Fprintln(tw, "RUN\tOUTCOME\tENDED\tJOB\tDIR\tCOMMAND")
 	for _, r := range records {
 		how := r.Outcome
 		if r.Outcome == "failed" {
@@ -280,9 +284,9 @@ func printHistory(w io.Writer, records []jobRecord) {
 	tw.Flush()
 }
 
-// write prints one job's full record.
+// write prints one run's full record.
 func (r jobRecord) write(w io.Writer) {
-	fmt.Fprintf(w, "job %d (%s) %s, exit %d\n", r.ID, r.Label, r.Outcome, r.Code)
+	fmt.Fprintf(w, "run %d (%s) %s, exit %d\n", r.ID, r.Label, r.Outcome, r.Code)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	row := func(name, format string, v ...any) {
 		fmt.Fprintf(tw, "  %s\t"+format+"\n", append([]any{name}, v...)...)

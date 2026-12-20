@@ -124,7 +124,7 @@ func TestDiskAdmissionAndRecovery(t *testing.T) {
 				t.Fatalf("missing attribution %+v %+v", v.Disk, v.Jobs)
 			}
 			display := check(t, 0, "status")
-			for _, part := range []string{"Disk I/O pressure", "job 1 db:heavy", "next trial in", "disk I/O for", "Recovery"} {
+			for _, part := range []string{"Disk I/O pressure", "run 1 db:heavy", "next trial in", "disk I/O for", "Recovery"} {
 				if !strings.Contains(strings.ToLower(display), strings.ToLower(part)) {
 					t.Fatalf("missing %q from %s", part, display)
 				}
@@ -151,7 +151,7 @@ func TestDiskAdmissionAndRecovery(t *testing.T) {
 			if elapsed > 1900*time.Millisecond || tc.state == 0 && elapsed < 600*time.Millisecond {
 				t.Fatalf("release after %s", elapsed)
 			}
-			if strings.Count(out.String(), "Disk I/O is delaying") != 1 || !strings.Contains(out.String(), "Observed job 1 db:heavy") || !strings.Contains(out.String(), "admitted\n") {
+			if strings.Count(out.String(), "Disk I/O is delaying") != 1 || !strings.Contains(out.String(), "Observed run 1 db:heavy") || !strings.Contains(out.String(), "admitted\n") {
 				t.Fatal(out.String())
 			}
 			if tc.state != 5 {

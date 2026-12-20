@@ -82,7 +82,7 @@ func TestEarlyEndReasons(t *testing.T) {
 	v := until(t, func(v snapshot) bool { return len(v.Tasks) == 1 && len(v.Jobs) == 1 })
 	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
 	c.Wait()
-	want := fmt.Sprintf("job %d ended early, cancelled: ripsaw cancel from pid", v.Jobs[0].ID)
+	want := fmt.Sprintf("run %d ended early, cancelled: ripsaw cancel from pid", v.Jobs[0].ID)
 	if c.ProcessState.ExitCode() != 130 || !strings.Contains(stderr.String(), want) || !strings.Contains(stderr.String(), "4 of 5 tasks never started") {
 		t.Fatalf("exit %d, stderr %q", c.ProcessState.ExitCode(), stderr)
 	}
@@ -93,7 +93,7 @@ func TestEarlyEndReasons(t *testing.T) {
 	c.Process.Signal(syscall.SIGTERM)
 	c.Wait()
 	status := c.ProcessState.Sys().(syscall.WaitStatus)
-	want = fmt.Sprintf("terminated received, leaving job %d", v.Jobs[0].ID)
+	want = fmt.Sprintf("terminated received, leaving run %d", v.Jobs[0].ID)
 	if !status.Signaled() || status.Signal() != syscall.SIGTERM || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("status %v, stderr %q", status, stderr)
 	}
@@ -105,7 +105,7 @@ func TestEarlyEndReasons(t *testing.T) {
 	srv.Process.Kill()
 	srv.Wait()
 	c.Wait()
-	want = fmt.Sprintf("lost the pool connection before job %d finished", v.Jobs[0].ID)
+	want = fmt.Sprintf("lost the pool connection before run %d finished", v.Jobs[0].ID)
 	if c.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("exit %d, stderr %q", c.ProcessState.ExitCode(), stderr)
 	}
