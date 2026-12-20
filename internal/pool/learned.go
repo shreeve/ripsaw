@@ -68,7 +68,7 @@ type learnKey struct{ limit, need uint64 }
 type profile struct {
 	ring  []sample // oldest at next once full
 	next  int
-	used  uint64                  // the pool's update sequence at the last add
+	used  uint64                    // the pool's update sequence at the last add
 	cache map[learnKey]learnedPeaks // by a run's limit and need, cleared on add
 }
 
