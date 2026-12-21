@@ -251,12 +251,21 @@ afterward. Output may contain sensitive information. Avoid `--progress` with
 | `--solo --why "compare build timings"` | For an explicitly requested quiet measurement. Once it takes its turn it pauses new starts for every other run in the pool. The optional reason appears in status and notices. Keep it short and free of private details. |
 | `--solo --on 0-3` | Linux only: reserve just CPUs 0-3 for the measurement. Other runs keep running on the other CPUs with a smaller budget. Prefer this to a host-wide solo when a few CPUs are enough. On macOS it stays host-wide. |
 | `--after 41` | Start only after run 41 has exited, whatever its outcome. See [above](#a-stage-that-must-follow-another-run). |
+| `--name "case 27.057"` | Name this one run, such as a test case, up to 120 bytes on one line. Keep `-j project:job` shared by every case (`rig:unit`) and put the case here: status, history, solo lines and the Mac app show the name, while learned memory, `--max-job` and grouping follow the job. |
+| `--ok-exit 2,134` | Count these exit codes as success for this run: done, not failed, not retried by `-r`, and a batch with no other failure exits 0. For a command whose nonzero exit is a result, such as a test that reports a counterexample. A single task still exits with its own code, and history keeps it (`ok_exits`). A code Ripsaw caused stays a failure: a `-t` timeout (124), a cancel (130), a cleanup failure (125), a memory kill, and a SIGKILL (137) while the kernel was killing for memory, where Ripsaw can tell (Linux). |
 
 To change a limit after submission, use `"$RS" set --run ID --max N` (or `none`)
 or `"$RS" set --job JOB --max-job N` on **your own** job. Raising takes
 effect on the next scheduling pass. Lowering never stops a task; new starts
 wait until the live count is below the limit. An unknown or finished run is
 refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
+To hand the rest of a batch to another host, `"$RS" set --run ID --last K`
+starts no task with `RIPSAW_INDEX` above K and prints the flags for the rest,
+for example `--index-base 40 -n 60 --count-total 100`: submit the same command
+elsewhere with those flags (`--json` gives them as `handoff.flags`). Tasks above
+K that already started finish here. The ones left out count as handed off, not
+cancelled, so the run can still succeed. A run waiting with `--after ID`
+starts when the tasks here end, not when the handed-off ones do.
 `"$RS" set --run ID --memory-need SIZE` (or `none`, to fall back to
 `--memory-max`) corrects a run's need the same way, alone or with `--max`. A
 lower need starts waiting tasks on the next pass if they fit; the run's running
@@ -325,9 +334,15 @@ this pool exists to prevent.
 "$RS" status --json
 ```
 
-`status` only inspects a running pool. “No running pool” is normal before the
-first run or after idle exit. Bare `"$RS"` starts or joins a pool and shows status.
-The background pool exits after one idle minute by default.
+`status` only inspects a running pool. No pool is normal before the first run
+or after idle exit: `status` then prints `No pool running; the next ripsaw run
+starts one.` and exits 0, and `status --json` prints `"running": false`. Before
+v0.5.1 it exited 1, so a script that waits for a pool with
+`until "$RS" status; do sleep 1; done` no longer waits. Check the JSON instead:
+`until "$RS" status --json | grep -q '"running":true'; do sleep 1; done`.
+Bare `"$RS"` starts or joins a pool and shows status. The background pool exits
+after one idle minute by default; `set --idle` changes that, and is kept for
+the pools later runs start.
 
 A task borrows one CPU at launch. Every 100 ms by default, Ripsaw measures CPU
 time across each live task's family. It charges the larger of the two latest

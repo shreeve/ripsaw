@@ -214,11 +214,15 @@ effect on admission.
 ### Per-CPU ticks
 
 When `hello.capabilities` includes `cpu_ticks` (v0.5.1, Linux and macOS),
-every overview carries `cpu_ticks`: `stamp` (Unix milliseconds of the
-reading), and `busy` and `idle`, arrays of each logical CPU's cumulative
-ticks in CPU order. Subtract two overviews' arrays for each CPU's busy share
-over that interval. A host with more than 512 logical CPUs, or one whose
-counters cannot be read, sends none. See [Host stats](DESIGN.md#host-stats).
+overviews carry `cpu_ticks`: `stamp` (Unix milliseconds of the reading), and
+`busy` and `idle`, arrays of each logical CPU's cumulative ticks by CPU
+number. Subtract two overviews' arrays for each CPU's busy share over that
+interval; an offline CPU reads 0 and 0, so treat a CPU with no ticks either
+side as a gap. A sampler reads them every 250 ms, so the first overview, two
+overviews with the same `stamp`, or a frame trimmed to fit may go without. A
+host with more than 512 logical CPUs, or one whose counters cannot be read,
+sends none: fall back to another source. At 96 CPUs the field adds about
+2 KiB per frame. See [Host stats](DESIGN.md#host-stats).
 
 The first observer starts a shared sampler. Allow two readings about a
 second apart. Faster streams can repeat the latest rates. Missing fields
