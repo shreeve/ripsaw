@@ -71,3 +71,40 @@ func TestSetMaxAndLabelLimit(t *testing.T) {
 		t.Fatal("remove or label with no jobs")
 	}
 }
+
+// Last leaves out the inputs above n that never started and lets the
+// started ones, and their retries, finish. The job then ends as usual,
+// not cancelled, and a handover keeps the count and the run's name.
+func TestLast(t *testing.T) {
+	p := New(4, 0, tick)
+	j := p.Add(Spec{Project: "emdb", Label: "emdb:case", Name: "case100", Count: 10, Retries: 1})
+	x := launch(t, p, start)
+	settle(p, start.Add(tick), false)
+	y := launch(t, p, start.Add(tick))
+	if dropped, last := p.Last(j, 1); dropped != 8 || last != 2 || j.Count != 2 || j.HandedOff != 8 || j.Waiting() != 0 {
+		t.Fatal(dropped, last, j.Count, j.HandedOff, j.Waiting())
+	}
+	if dropped, last := p.Last(j, 5); dropped != 0 || last != 2 {
+		t.Fatal("nothing left to leave out", dropped, last)
+	}
+	p.Finish(x, 1, time.Millisecond) // a started input still retries
+	if j.Waiting() != 1 || j.Retried != 1 {
+		t.Fatal(j.Waiting())
+	}
+	_, jobs, _ := roundTrip(t, p, []*Task{y})
+	if r := jobs[j.ID]; r.HandedOff != 8 || r.Count != 2 || r.Name != "case100" || r.Waiting() != 1 {
+		t.Fatalf("handover: %+v", r)
+	}
+	z := launch(t, p, start.Add(2*tick))
+	p.Finish(y, 0, time.Millisecond)
+	p.Finish(z, 0, time.Millisecond)
+	if p.Outstanding(j.ID) != nil || j.Done != 2 || j.Cancelled || j.Dropped != 0 {
+		t.Fatal("the job ends with its last task", j.Done, j.Failed)
+	}
+
+	// Nothing started: the job ends at once.
+	k := p.Add(Spec{Project: "b", Count: 3})
+	if dropped, last := p.Last(k, 0); dropped != 3 || last != 0 || p.Outstanding(k.ID) != nil {
+		t.Fatal(dropped, last)
+	}
+}

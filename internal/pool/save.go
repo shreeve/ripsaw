@@ -49,6 +49,7 @@ type SavedJob struct {
 	Warm      bool           `json:"warm,omitempty"`
 	Turn      bool           `json:"turn,omitempty"` // owed an ordinary start after a solo
 	Dropped   int            `json:"dropped,omitempty"`
+	HandedOff int            `json:"handed_off,omitempty"`   // left out by set --run --last
 	Peak      uint64         `json:"memory_peak,omitempty"`  // largest memory peak of any task
 	Peaks     []uint64       `json:"memory_peaks,omitempty"` // recent tasks' peaks, oldest first
 	Trimmed   bool           `json:"trimmed,omitempty"`
@@ -100,7 +101,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
-			Dropped: j.Dropped, Peak: j.peaks.top, Peaks: j.peaks.list(), Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
+			Dropped: j.Dropped, HandedOff: j.HandedOff, Peak: j.peaks.top, Peaks: j.peaks.list(), Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -160,7 +161,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		pr.refs++
 		j := &Job{Spec: v.Spec, ID: v.ID, Asked: asked(v.Asked, v.Weight), began: v.Began, Done: v.Done, Failed: v.Failed, Retried: v.Retried, Cancelled: v.Cancelled,
-			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, trimmed: v.Trimmed, label: p.profile(v.Label)}
+			next: v.Next, service: v.Service, project: pr, warm: v.Warm, Dropped: v.Dropped, HandedOff: v.HandedOff, trimmed: v.Trimmed, label: p.profile(v.Label)}
 		for _, peak := range v.Peaks[max(0, len(v.Peaks)-peakWindow):] {
 			j.peaks.add(peak)
 		}

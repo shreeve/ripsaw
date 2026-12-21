@@ -13,9 +13,15 @@ import (
 	"github.com/shreeve/ripsaw/internal/pressure"
 )
 
+// MaxName bounds a run's display name, in bytes.
+const MaxName = 120
+
 type Spec struct {
-	Project  string
-	Label    string
+	Project string
+	Label   string
+	// Name is the run's own display name (run --name), one line of at most
+	// MaxName bytes. Unlike the job, it plays no part in scheduling.
+	Name     string `json:",omitempty"`
 	Count    int
 	Max      int // concurrent attempts in this job, zero means no job limit
 	MaxLabel int `json:",omitempty"` // shared live limit across submissions with this label
@@ -51,6 +57,7 @@ type Job struct {
 	Running, Done, Failed int
 	Retried               int // failed attempts put back in the queue
 	Dropped               int // unstarted inputs withdrawn by cancel --waiting
+	HandedOff             int // unstarted inputs left out by set --run --last
 	Cancelled             bool
 	trimmed               bool // no more starts, retries included
 	next                  int
@@ -809,6 +816,26 @@ func (p *Pool) Withdraw(j *Job) int {
 		p.remove(j)
 	}
 	return n
+}
+
+// Last stops j from starting a first attempt of any input above n, counted
+// from 1 within this job. Inputs above n that never started are left out
+// and counted in HandedOff; those already started, and their retries, carry
+// on. It returns how many it left out and the job's new last input: n, or
+// the highest input already started if that is above n. Count shrinks to
+// it, so the job's other counts and its end follow as usual.
+func (p *Pool) Last(j *Job, n int) (dropped, last int) {
+	last = max(n, j.next, 0)
+	if j.Cancelled || last >= j.Count {
+		return 0, min(last, j.Count)
+	}
+	dropped = j.Count - last
+	j.Count = last
+	j.HandedOff += dropped
+	if j.Complete() {
+		p.remove(j)
+	}
+	return dropped, last
 }
 
 // SetMax changes a running job's concurrency limit. Zero removes it. A
