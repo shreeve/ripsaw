@@ -99,6 +99,33 @@ func AvailableMemory() (uint64, bool) {
 
 const arcStats = "/proc/spl/kstat/zfs/arcstats"
 
+// HostMemory is MemTotal and AvailableMemory from one read of
+// /proc/meminfo, for observers.
+func HostMemory() (total, available uint64, ok bool) {
+	mem, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0, false
+	}
+	arc, _ := os.ReadFile(arcStats)
+	return hostMemoryFrom(mem, arc)
+}
+
+func hostMemoryFrom(mem, arc []byte) (total, available uint64, ok bool) {
+	available, ok = availableFrom(mem, arc)
+	for _, line := range strings.Split(string(mem), "\n") {
+		if rest, found := strings.CutPrefix(line, "MemTotal:"); found {
+			kb, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
+			if err != nil {
+				return 0, 0, false
+			}
+			total = kb << 10
+		}
+	}
+	// The ARC above its floor can be counted as available beyond MemTotal's
+	// share only by error; never report more available than exists.
+	return total, min(available, total), ok && total > 0
+}
+
 func availableFrom(mem, arc []byte) (uint64, bool) {
 	for _, line := range strings.Split(string(mem), "\n") {
 		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {

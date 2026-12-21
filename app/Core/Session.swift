@@ -14,6 +14,8 @@ struct Session {
     var supportsRates = false
     /// The feed carries each overview's per-CPU ticks (v0.5.1).
     var supportsTicks = false
+    /// The feed carries the host's memory (v0.5.2).
+    var supportsMemory = false
     /// The pool sends each job's command and failures in the feed.
     var supportsDetail = false
     /// Commands by job ID. The feed sends each once per connection.
@@ -65,7 +67,7 @@ struct Session {
 
     mutating func accept(_ update: Update, uptime: Double) {
         switch update {
-        case let .hello(id,name,_,rates,detail,release,started,ticks):
+        case let .hello(id,name,_,rates,detail,release,started,ticks,memory):
             if generation != id { self = Session() }
             generation = id
             hostname = name
@@ -74,6 +76,7 @@ struct Session {
             supportsRates = rates
             supportsDetail = detail
             supportsTicks = ticks
+            supportsMemory = memory
         case .reading(var sample):
             finishing.removeAll { item in
                 uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }

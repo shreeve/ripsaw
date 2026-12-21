@@ -274,4 +274,49 @@ final class FleetTests: XCTestCase {
         more.combine(Group(label:"w",jobs:1,live:1,cpus:2))
         XCTAssertEqual(more.cpus_measured,3.5)
     }
+
+    /// v0.5.2 feeds send the host's memory: Jobs + Other + Free = physical.
+    func testMemorySplitFromFeed() throws {
+        let gib = 1 << 30
+        let frame = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":\#(end),"pid":3,"budget":4,"balance":4,"max_live":20,"sample_ms":100,"starts":1,"solo":null,"memory":{"state":"normal"},"counts":{"jobs":0,"running":0,"waiting":0},"groups":[],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0},"host_memory":{"total_bytes":\#(64*gib),"available_bytes":\#(41*gib),"jobs_bytes":\#(9*gib),"reserved_bytes":\#(4*gib)}}"#
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
+        XCTAssertEqual(r.system.memory_total,Double(64*gib))
+        XCTAssertEqual(r.system.memory_state,"normal")
+        let m = try XCTUnwrap(MemoryNow.make(session([r]).history,r))
+        XCTAssertEqual(m.free,Double(41*gib))
+        XCTAssertEqual(m.jobs,Double(9*gib))
+        XCTAssertEqual(m.other,Double(14*gib))
+        XCTAssertEqual(m.reserved,Double(4*gib))
+        XCTAssertEqual(m.jobs + m.other + m.free,m.total)
+        XCTAssertEqual(sizeText(UInt64(m.free)),"41.0 GiB")
+
+        // Tasks' shared pages can sum past what is in use: Jobs takes at most that.
+        var big = r
+        big.system.memory_jobs = Double(60*gib)
+        let capped = try XCTUnwrap(MemoryNow.make(session([big]).history,big))
+        XCTAssertEqual(capped.jobs,Double(23*gib))
+        XCTAssertEqual(capped.other,0)
+
+        // An older pool sends none: no split, the status line stays.
+        let old = frame.replacingOccurrences(of:#","host_memory":{"total_bytes":\#(64*gib),"available_bytes":\#(41*gib),"jobs_bytes":\#(9*gib),"reserved_bytes":\#(4*gib)}"#,with:"")
+        let o = try JSONDecoder().decode(WatchFrame.self,from:Data(old.utf8)).overview()
+        XCTAssertNil(o.system.memory_total)
+        XCTAssertNil(MemoryNow.make(session([o]).history,o))
+    }
+
+    /// Free memory is smoothed like the other panel figures.
+    func testMemorySmoothing() {
+        let gib = Double(1 << 30)
+        let rows = (0...4).map { i -> Reading in
+            var r = reading(end - (4-i)*500)
+            r.system.memory_total = 16*gib
+            r.system.memory_available = (i % 2 == 0 ? 6 : 8)*gib
+            r.system.memory_jobs = 2*gib
+            return r
+        }
+        let m = MemoryNow.make(session(rows).history,rows.last!)!
+        XCTAssertGreaterThan(m.free,6*gib)
+        XCTAssertLessThan(m.free,8*gib)
+        XCTAssertEqual(m.jobs + m.other + m.free,16*gib,accuracy:1)
+    }
 }

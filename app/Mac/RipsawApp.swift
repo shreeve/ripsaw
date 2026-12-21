@@ -9,7 +9,10 @@ struct RipsawApp: App {
 
     var body: some Scene {
         Window("Ripsaw", id:"main") {
+            // Focus rings after Tab or arrow keys only, never after a click,
+            // for every control in the window (Keyboard navigation on).
             Dashboard(m:model)
+                .modifier(KeyboardFocusRings())
                 .onAppear {
                     model.applyAppearance()
                     #if DEBUG
@@ -261,7 +264,6 @@ struct Dashboard: View {
         }
         .ignoresSafeArea(.container,edges:.top)
         .frame(minWidth:ui(820),minHeight:ui(600))
-        .modifier(KeyboardFocusRings())
         .sheet(item:$m.sheet) { sheet in
             SheetContent(m:m,sheet:sheet).modifier(KeyboardFocusRings())
         }

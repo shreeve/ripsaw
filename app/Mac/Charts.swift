@@ -32,7 +32,7 @@ final class TimeScaleSetting {
 
 enum CPUStyle: String { case stacked, heatmap }
 
-enum Trace { case cpu, disk, network }
+enum Trace { case cpu, disk, network, memory }
 
 /// The clock advances the traces and resamples activity under fixed cells.
 /// The trace mesh and live counters still update at the observer cadence.
@@ -267,6 +267,7 @@ struct Plot: View {
         case .cpu: return []
         case .disk: return [trace(themed("RSP0")) { $0.system.read_bytes_per_sec },trace(themed("RSP1")) { $0.system.write_bytes_per_sec }]
         case .network: return [trace(themed("RSP2")) { $0.system.rx_bytes_per_sec },trace(themed("RSP3")) { $0.system.tx_bytes_per_sec }]
+        case .memory: return [trace(themed("RSP2")) { $0.system.memory_available }]
         }
     }
 
@@ -291,11 +292,19 @@ struct Plot: View {
             return "\(ripsaw) · host \(decimal(r.system.host?.busy)) of " + taskCount(r.pool.budget,"CPU") + starts
         case .disk: return "\(bytes(r.system.read_bytes_per_sec)) R · \(bytes(r.system.write_bytes_per_sec)) W"
         case .network: return "\(bytes(r.system.rx_bytes_per_sec)) in · \(bytes(r.system.tx_bytes_per_sec)) out"
+        case .memory:
+            guard let free = r.system.memory_available, let total = r.system.memory_total else { return "Memory not measured" }
+            return "\(sizeText(UInt64(free))) free of \(sizeText(UInt64(total)))"
         }
     }
     func ceilingFor(_ rows: [Reading]) -> Double {
         if cpu { return Double(history.cpuScale) }
         var v = 1.0
+        if mode == .memory {
+            // Free memory on a fixed scale: the host's physical memory.
+            for s in rows { v = max(v,s.system.memory_total ?? 0) }
+            return v
+        }
         for s in rows {
             if mode == .network {
                 v = max(v,s.system.rx_bytes_per_sec ?? 0,s.system.tx_bytes_per_sec ?? 0)

@@ -74,6 +74,11 @@ struct WatchFrame: Decodable {
     let host: Host?
     let memory: Status.Memory?
     let memory_pressure: Bool?
+    /// The host's memory (capability host_memory, v0.5.2).
+    struct HostMemory: Decodable {
+        let total_bytes, available_bytes, jobs_bytes, reserved_bytes: UInt64
+    }
+    let host_memory: HostMemory?
     let label_limits, project_weights: [String:Int]?
     let max_weight: Int?
     struct Rates: Decodable {
@@ -128,7 +133,14 @@ struct WatchFrame: Decodable {
                         disk_stall: triple(rates?.disk_stall_pct,max:100),
                         write_iops: rates?.disk_write_iops.map { Double($0) },
                         flush_iops: rates?.disk_flush_iops.map { Double($0) })
-        var sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: m)
+        var system = m
+        if let h = host_memory, h.total_bytes > 0, h.available_bytes <= h.total_bytes {
+            system.memory_total = Double(h.total_bytes)
+            system.memory_available = Double(h.available_bytes)
+            system.memory_jobs = Double(min(h.jobs_bytes,h.total_bytes))
+            system.memory_reserved = Double(h.reserved_bytes)
+        }
+        var sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: system)
         sample.cpuTicks = cpu_ticks
         try sample.validate()
         return sample
@@ -142,7 +154,7 @@ private func triple(_ v: [Double]?, max: Double) -> [Double]? {
 }
 
 enum Update {
-    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil, ticks: Bool = false)
+    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil, ticks: Bool = false, memory: Bool = false)
     case reading(Reading)
     case solo(Solo?, Int)
     case finished(Completion)
@@ -194,7 +206,8 @@ struct Framer {
             try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true,
                                  detail: frame.capabilities?.contains("job_detail") == true,
                                  release: frame.release, started: frame.pool_started_ms,
-                                 ticks: frame.capabilities?.contains("cpu_ticks") == true))
+                                 ticks: frame.capabilities?.contains("cpu_ticks") == true,
+                                 memory: frame.capabilities?.contains("host_memory") == true))
             return
         }
         guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {

@@ -457,6 +457,10 @@ struct Metrics: Codable {
     /// each over 10 seconds, 1 minute and 5 minutes. Stall is Linux only.
     var disk_load, disk_stall: [Double]?
     var write_iops, flush_iops: Double?
+    /// The host's memory in bytes, from v0.5.2 feeds: physical total, what
+    /// new work can use (free), Ripsaw's tasks' share, and the part of free
+    /// set aside for running tasks to grow into.
+    var memory_total, memory_available, memory_jobs, memory_reserved: Double?
 
     mutating func clearRates() {
         io_sample_ms = nil

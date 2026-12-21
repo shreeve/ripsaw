@@ -157,6 +157,9 @@ struct Overview: View {
                 .frame(width:ui(18),height:ui(28)).contentShape(Rectangle())
         }
         .opacity(open == nil ? 0 : 1).disabled(open == nil)
+        // With Keyboard navigation on, a click would focus and ring it. The
+        // row's own toggle takes focus and keyboard input instead.
+        .focusable(false)
         .accessibilityHidden(true)
     }
 
@@ -512,17 +515,9 @@ struct Machine: View {
                         exclusive(s)
                     } else {
                         host
+                        memorySection
                         io(false)
                         io(true)
-                        HStack {
-                            title("Memory","memorychip")
-                            Spacer()
-                            let memory = memoryState
-                            Dot(memory.color)
-                            Text(memory.text).fontWeight(.semibold).foregroundStyle(memory.color)
-                        }.frame(height:ui(58))
-                        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_cause.map { " (\($0))" } ?? "")
-                              + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
                         Spacer(minLength:14)
                     }
                 }.padding(.horizontal,ui(23)).padding(.bottom,ui(21)).frame(minHeight:proxy.size.height,alignment:.topLeading)
@@ -754,6 +749,76 @@ struct Machine: View {
         HStack(alignment:.firstTextBaseline,spacing:ui(0)) {
             Text(name ?? "").font(.system(size:ui(12))).foregroundStyle(Ink.muted).frame(width:ui(58),alignment:.leading)
             ForEach(cells.indices,id:\.self) { i in cells[i].frame(maxWidth:.infinity,alignment:.trailing) }
+        }
+    }
+
+    private var memoryHeader: some View {
+        HStack {
+            title("Memory","memorychip")
+            Spacer()
+            let memory = memoryState
+            Dot(memory.color)
+            Text(memory.text).fontWeight(.semibold).foregroundStyle(memory.color)
+        }
+        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_cause.map { " (\($0))" } ?? "")
+              + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
+    }
+
+    /// Jobs, other programs and free memory, adding up to physical memory,
+    /// and free memory over the chart's window. A pool before v0.5.2 sends
+    /// no host memory: then only the pressure state shows, as before.
+    @ViewBuilder var memorySection: some View {
+        let now = MemoryNow.make(m.session.history,r)
+        if now == nil && !m.session.supportsMemory {
+            memoryHeader.frame(height:ui(58))
+            rule
+        } else {
+            VStack(alignment:.leading,spacing:ui(0)) {
+                memoryHeader.frame(height:ui(24)).padding(.top,ui(17))
+                if let now {
+                    GeometryReader { geo in
+                        let w = geo.size.width
+                        HStack(spacing:ui(0)) {
+                            themed("RSP0").frame(width:w*now.jobs/now.total)
+                            Ink.panel.frame(width:now.jobs > 0 ? ui(2) : 0)
+                            themed("RSP1").frame(width:max(0,w*now.other/now.total - (now.jobs > 0 ? ui(2) : 0)))
+                            themed("RSEdge")
+                        }.clipShape(Capsule())
+                    }
+                    .frame(height:ui(11)).padding(.top,ui(10))
+                    .accessibilityElement().accessibilityLabel("Memory: jobs \(sizeText(UInt64(now.jobs))), other programs \(sizeText(UInt64(now.other))), free \(sizeText(UInt64(now.free)))")
+                    let capacity = sizeText(UInt64(now.total))
+                    HStack(spacing:ui(0)) {
+                        key(0,"Jobs",sizeText(UInt64(now.jobs)),valueTemplate:capacity)
+                            .help("Memory used by the tasks of jobs Ripsaw runs")
+                        Spacer()
+                        key(1,"Other",sizeText(UInt64(now.other)),valueTemplate:capacity)
+                            .help("Memory used by programs outside Ripsaw and the system")
+                        Spacer()
+                        key(nil,"Free",sizeText(UInt64(now.free)),valueTemplate:capacity)
+                            .help("Memory new work can use. Jobs + Other + Free = \(capacity)")
+                    }.frame(height:ui(18)).padding(.top,ui(10))
+                    if now.reserved > 0 {
+                        Text("\(sizeText(UInt64(now.reserved))) of free set aside for running tasks to grow into")
+                            .font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(4))
+                            .help("Tasks with a memory need may still grow into this. New work with a need waits for the rest.")
+                    }
+                }
+                Plot(history:m.session.history,mode:.memory,host:m.endpoint.name,timeScale:m.timeScale).frame(height:ui(57))
+                    .overlay {
+                        if now == nil {
+                            Text(m.session.stale ? "Last known memory" : "Waiting for measurements…")
+                                .font(.caption).foregroundStyle(Ink.muted).padding(ui(4)).background(Ink.panel)
+                        }
+                    }
+                    .padding(.horizontal,ui(6)).padding(.vertical,ui(5))
+                    .background(Ink.paper,in:RoundedRectangle(cornerRadius:ui(6)))
+                    .overlay(RoundedRectangle(cornerRadius:ui(6)).strokeBorder(Ink.line,lineWidth:1))
+                    .padding(.top,ui(9))
+                    .help("Free memory over time: what new work can use, on a scale of the host's physical memory.")
+                Spacer(minLength:0)
+            }.frame(minHeight:ui(165),alignment:.top).padding(.bottom,ui(10))
+            rule
         }
     }
 

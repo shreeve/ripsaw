@@ -71,3 +71,14 @@ func TestAvailableCountsShrinkableARC(t *testing.T) {
 		t.Fatalf("supply share must count the shrinkable ARC: got %+v, want %.2f%%", s, pct)
 	}
 }
+
+func TestHostMemoryFrom(t *testing.T) {
+	mem := []byte("MemTotal:       32768000 kB\nMemFree:         1000000 kB\nMemAvailable:   20997752 kB\n")
+	total, avail, ok := hostMemoryFrom(mem, nil)
+	if !ok || total != 32768000<<10 || avail != 20997752<<10 {
+		t.Fatal(total, avail, ok)
+	}
+	if _, _, ok := hostMemoryFrom([]byte("MemAvailable: 1 kB\n"), nil); ok {
+		t.Fatal("no MemTotal accepted")
+	}
+}

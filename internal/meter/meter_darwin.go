@@ -334,6 +334,13 @@ func AvailableMemory() (uint64, bool) {
 	return uint64(n), true
 }
 
+// HostMemory is the Mac's RAM and AvailableMemory, for observers.
+func HostMemory() (total, available uint64, ok bool) {
+	total = PhysicalMemory()
+	available, ok = AvailableMemory()
+	return total, min(available, total), ok && total > 0
+}
+
 // PhysicalMemory is the Mac's RAM in bytes, or 0 when unreadable.
 func PhysicalMemory() uint64 {
 	var n C.uint64_t

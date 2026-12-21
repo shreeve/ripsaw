@@ -155,7 +155,8 @@ type watchOverview struct {
 	Pressure   bool             `json:"memory_pressure"`
 	Disk       *watchDisk       `json:"disk"`
 	Rates      *watchRates      `json:"rates,omitempty"`
-	CPUTicks   *cpuTicks        `json:"cpu_ticks,omitempty"` // capability cpu_ticks
+	CPUTicks   *cpuTicks        `json:"cpu_ticks,omitempty"`   // capability cpu_ticks
+	HostMemory *hostMemory      `json:"host_memory,omitempty"` // capability host_memory
 	Counts     watchCounts      `json:"counts"`
 	Groups     []*watchGroup    `json:"groups"`
 	Omitted    watchRemainder   `json:"omitted"`
@@ -182,6 +183,16 @@ func (s *server) overview(now time.Time) *watchOverview {
 	v.Accounting, _ = s.groups.Accounting()
 	v.Rates = s.watch.rates.current(now)
 	v.CPUTicks = s.watch.ticks.current(now)
+	if m := s.watch.rates.currentMemory(now); m != nil {
+		// A copy: the reading is shared with other observers' frames.
+		host := *m
+		for t := range p.Live {
+			host.Jobs += t.Memory
+		}
+		host.Jobs = min(host.Jobs, host.Total)
+		host.Reserved = p.ReservedMemory()
+		v.HostMemory = &host
+	}
 	byLabel := make(map[string]*watchGroup, watchGroupLimit)
 	add := func(label string) *watchGroup {
 		g, seen := byLabel[label]

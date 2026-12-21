@@ -4,6 +4,8 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/meter"
 )
 
 // Host counters are for observers only. Neither the OS reads nor a slow
@@ -31,6 +33,38 @@ type watchRates struct {
 type rateFeed struct {
 	stop   chan struct{}
 	latest atomic.Pointer[watchRates]
+	memory atomic.Pointer[hostMemory]
+}
+
+// The host's memory, read on the rates sampler's tick (capability
+// host_memory, v0.5.2): physical total and what new work can use, as the
+// pool's memory guard reads it. The overview adds Ripsaw's share.
+type hostMemory struct {
+	at        time.Time
+	Total     uint64 `json:"total_bytes"`
+	Available uint64 `json:"available_bytes"`
+	Jobs      uint64 `json:"jobs_bytes"`
+	Reserved  uint64 `json:"reserved_bytes"`
+}
+
+func readHostMemory() *hostMemory {
+	total, available, ok := meter.HostMemory()
+	if !ok {
+		return nil
+	}
+	return &hostMemory{at: time.Now(), Total: total, Available: available}
+}
+
+// currentMemory is the latest host memory reading, or nil if it is old.
+func (f *rateFeed) currentMemory(now time.Time) *hostMemory {
+	if f == nil {
+		return nil
+	}
+	m := f.memory.Load()
+	if m == nil || now.Sub(m.at) > 2*watchSlow {
+		return nil
+	}
+	return m
 }
 
 func (f *rateFeed) current(now time.Time) *watchRates {
@@ -48,6 +82,7 @@ func startRates() *rateFeed {
 	f := &rateFeed{stop: make(chan struct{})}
 	go func() {
 		before := readHostCounters()
+		f.memory.Store(readHostMemory())
 		var load loadAverage
 		t := time.NewTicker(watchSlow)
 		defer t.Stop()
@@ -65,6 +100,7 @@ func startRates() *rateFeed {
 					load = loadAverage{}
 				}
 				f.latest.Store(r)
+				f.memory.Store(readHostMemory())
 				before = after
 			}
 		}

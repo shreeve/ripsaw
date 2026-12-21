@@ -9,6 +9,9 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/meter"
+	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 func TestWatchRateSources(t *testing.T) {
@@ -244,5 +247,88 @@ func TestWatchCPUTicks(t *testing.T) {
 		if b.Busy[i] < a.Busy[i] || b.Idle[i] < a.Idle[i] {
 			t.Fatalf("CPU %d went back", i)
 		}
+	}
+}
+
+// The overview carries the host's memory behind the host_memory
+// capability, read on the rates sampler's tick: the Mac app's memory
+// bar and sparkline for any host, with Ripsaw's tasks' share added.
+func TestWatchHostMemory(t *testing.T) {
+	if !hostRates {
+		t.Skip("no host counters on this OS")
+	}
+	startPool(t, 1)
+	w := command("watch", "--jsonl")
+	out, err := w.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { w.Process.Kill(); w.Wait() }()
+	lines := bufio.NewScanner(out)
+	lines.Buffer(nil, 1<<20)
+	var capabilities []string
+	var memory *hostMemory
+	for overviews := 0; memory == nil && lines.Scan(); {
+		var f struct {
+			Type         string      `json:"type"`
+			Capabilities []string    `json:"capabilities"`
+			Memory       *hostMemory `json:"host_memory"`
+		}
+		if err := json.Unmarshal(lines.Bytes(), &f); err != nil {
+			t.Fatal(err)
+		}
+		switch f.Type {
+		case "hello":
+			capabilities = f.Capabilities
+		case "overview":
+			if overviews++; f.Memory == nil && overviews > 4 {
+				t.Fatalf("overview %d without host_memory: %s", overviews, lines.Text())
+			}
+			memory = f.Memory
+		}
+	}
+	if !slices.Contains(capabilities, "host_memory") || memory == nil {
+		t.Fatalf("capabilities %v, memory %+v", capabilities, memory)
+	}
+	total, _, _ := meter.HostMemory()
+	if memory.Total != total || memory.Available == 0 || memory.Available > memory.Total || memory.Jobs != 0 {
+		t.Fatalf("memory %+v, host total %d", memory, total)
+	}
+}
+
+// Ripsaw's share is the live tasks' memory, never more than the host has.
+func TestOverviewHostMemoryShare(t *testing.T) {
+	s := observationPool(4)
+	s.watch.rates = &rateFeed{}
+	now := time.Now()
+	s.watch.rates.memory.Store(&hostMemory{at: now, Total: 16 << 30, Available: 6 << 30})
+	for _, label := range []string{"a:x", "b:y", "c:z"} {
+		s.pool.Add(pool.Spec{Label: label, Count: 1})
+	}
+	for task := s.pool.Next(now); task != nil; task = s.pool.Next(now) {
+		task.Memory = 7 << 30
+	}
+	if len(s.pool.Live) != 3 {
+		t.Fatal(len(s.pool.Live))
+	}
+	// 21 GiB of tasks on a 16 GiB host (shared pages counted twice) is capped.
+	m := s.overview(now).HostMemory
+	if m == nil || m.Total != 16<<30 || m.Available != 6<<30 || m.Jobs != 16<<30 {
+		t.Fatal(m)
+	}
+	if again := s.overview(now).HostMemory; again.Jobs != 16<<30 {
+		t.Fatal("shared reading changed", again)
+	}
+	for task := range s.pool.Live {
+		task.Memory = 2 << 30
+	}
+	if m := s.overview(now).HostMemory; m.Jobs != 6<<30 {
+		t.Fatal(m)
+	}
+	if s.overview(now.Add(3*watchSlow)).HostMemory != nil {
+		t.Fatal("stale memory reading sent")
 	}
 }

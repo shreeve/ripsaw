@@ -51,7 +51,7 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus", "job_facts", "run_dir", "run_name", "cpu_ticks"},
 	}}
 	if hostRates {
-		hello.Capabilities = append(hello.Capabilities, "rates")
+		hello.Capabilities = append(hello.Capabilities, "rates", "host_memory")
 	}
 	frame := watchFrame{V: 1, Pool: s.watch.id}
 	batch := []watchEvent{hello, initial}

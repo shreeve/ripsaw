@@ -136,6 +136,21 @@ struct CPUNow: Equatable {
     }
 }
 
+/// The memory split now, smoothed like the CPU split. Jobs + Other + Free
+/// = physical memory. Free is what new work can use; reserved is the part
+/// of it set aside for running tasks to grow into.
+struct MemoryNow: Equatable {
+    let total, jobs, other, free, reserved: Double
+
+    static func make(_ h: History, _ r: Reading) -> MemoryNow? {
+        guard let total = r.system.memory_total, total > 0, r.system.memory_available != nil else { return nil }
+        let free = min(total,max(0,h.steady { $0.system.memory_available } ?? r.system.memory_available ?? 0))
+        let jobs = min(total - free,max(0,h.steady { $0.system.memory_jobs } ?? r.system.memory_jobs ?? 0))
+        let reserved = min(free,max(0,r.system.memory_reserved ?? 0))
+        return MemoryNow(total:total,jobs:jobs,other:max(0,total - free - jobs),free:free,reserved:reserved)
+    }
+}
+
 /// A sparkline on linear time over the last 15 minutes. x runs 0…1, left to
 /// right; `a` and `b` stack (Jobs, Other) or `b` is zero (a byte rate).
 struct Spark: Equatable {

@@ -215,6 +215,20 @@ effect on admission.
 | `disk_load` | Three averages (10 s, 1 min, 5 min) of requests in flight, like the CPU load average. On macOS, from the drivers' total read and write time. |
 | `disk_stall_pct` | Linux only: three averages (10 s, 1 min, 5 min) of the percent of time every non-idle task waited on storage, from the kernel's io pressure. |
 
+### Host memory
+
+When `hello.capabilities` includes `host_memory` (v0.5.2, Linux and macOS),
+overviews carry `host_memory`: `total_bytes` (physical memory: MemTotal, or
+the Mac's RAM), `available_bytes` (what new work can use, as the pool's
+memory guard reads it: MemAvailable plus reclaimable ZFS cache, or free,
+purgeable and file-backed pages on macOS), `jobs_bytes` (the live tasks'
+memory as the pool measures it, at most `total_bytes`) and `reserved_bytes`
+(the part of available set aside for running tasks with a memory need to
+grow into). The rates sampler reads it on its one-second tick, so the first
+overviews may go without, and a reading over two seconds old is not sent.
+Other programs use `total − available − jobs`. The Mac app draws its Memory
+bar and free-memory sparkline from it.
+
 ### Per-CPU ticks
 
 When `hello.capabilities` includes `cpu_ticks` (v0.5.1, Linux and macOS),
