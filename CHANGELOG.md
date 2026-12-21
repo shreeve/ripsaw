@@ -2,6 +2,14 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.1 — 2026-12-21
+
+- **`run --name TEXT`** gives a run its own name, such as a test case, up to 120 bytes on one line. Status (a NAME column, `jobs[].name`), history (`name`, also in `jobs.jsonl` and `history RUN`), the SOLO line and the Mac app's run rows show it. The job stays shared, so learned memory, `--max-job` and grouping are unchanged. The watch feed sends it once per run (capability `run_name`).
+- **`run --ok-exit LIST`** counts those exit codes as success for the run: done, not failed, no `-r` retry, a clean sample for learned memory. The real code is still recorded (history `ok_exits`) and a single task's client still exits with it. Codes Ripsaw produced itself (timeout 124, cancel 130, cleanup 125, a memory kill) stay failures.
+- **`set --run ID --last K`** starts no task with `RIPSAW_INDEX` above K and prints the flags that submit exactly the rest elsewhere: `--index-base K -n M --count-total N`. Tasks above K already running finish; the ones left out count as handed off, not cancelled.
+- **Idle is normal.** `set --idle` is kept across restarts in `state.json` and applies to the pool the next run starts. `status` without a pool prints `No pool running; the next ripsaw run starts one.` and exits 0 (it exited 1); `status --json` prints `{"running": false, …}`, and a pool's status now carries `"running": true`. `hosts` shows such a host as idle, and the Mac app shows "Ripsaw is idle" instead of an error.
+- **Host stats from the feed, on every OS.** The watch feed now carries each logical CPU's cumulative ticks (`cpu_ticks`, capability `cpu_ticks`) on Linux and macOS, and the disk and network `rates` block on macOS too. The rate arithmetic is OS-neutral, with one counter reader per OS. The Mac app draws the per-CPU heatmap and the disk and network panels from the feed for every host, local or remote; its own Mach and IOKit sampling and the python script over ssh remain only for older pools, until v0.6. See [Host stats](DESIGN.md#host-stats).
+
 ## v0.5.0 — 2026-12-19
 
 **Names.** A label (`rig:views`) is now a **job**, and a job (one `ripsaw run`, with an ID) is now a **run**: project `rig` → job `rig:views` → run 2621326 → task. Help, messages, the status and history tables, the docs and the Mac app use the new words. Every old flag still works, hidden from `-h`:

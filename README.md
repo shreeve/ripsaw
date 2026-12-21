@@ -242,6 +242,8 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | Command | Effect |
 | --- | --- |
 | `run -j project:job -n N -- command` | Run N tasks, numbered 1 through N. Defaults to one task and a job name based on the project directory and command. |
+| `run --name TEXT` | Give this run its own name, such as a test case, up to 120 bytes on one line. Status, history, the solo line and the Mac app's run rows show it; the job, and so learned memory, `--max-job` and the app's grouping, stay shared. |
+| `run --ok-exit 1,2,134` | Count these exit codes as success for this run: done, not failed, not retried, and a sample for learned memory. The task's own code is still recorded (history `ok_exits`) and a single task still exits with it. A code the pool produced itself (124 for `-t`, 130 for a cancel, 125 for a failed cleanup, a memory kill) stays a failure. Codes 1 to 255; 0 always succeeds. |
 | `run --solo` | Wait for current tasks to finish, then run alone in the pool. |
 | `run --solo --on 0-3` | On Linux, reserve only CPUs 0-3 for this run. Other runs keep running on the rest. On macOS the solo stays host-wide. |
 | `run --after ID` | Queue now, start once run ID has exited, whatever its outcome. Repeat for several runs. |
@@ -259,8 +261,8 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --index-base B --count-total N` | Number this batch's tasks B+1 onward, with `RIPSAW_COUNT` N, as one slice of a larger batch. |
 | `hosts [--json]` | One row per host in the host list: CPUs, busy, available, memory to spare, waiting and running tasks, solo, version and tags. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The run survives client exit. Read `result.json` for the actual result. |
-| `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle`, `--disk`, `--max-weight` or `--solo-gap`. Add `--json` for a machine-readable snapshot. |
-| `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, runs and tasks. |
+| `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle`, `--disk`, `--max-weight` or `--solo-gap`. Add `--json` for a machine-readable snapshot. `--idle` is kept in `state.json`: a pool a run starts later exits after it (1m unless set); an explicit `serve --idle` wins. |
+| `status` or `status --json` | Inspect an existing pool, including its PID, limits, signed balance, host activity, runs and tasks. Without a pool, which is normal once an idle pool has exited, it prints `No pool running; the next ripsaw run starts one.` and exits 0, and `--json` prints `{"running":false,"client_version":…}`; a pool's status has `"running":true`. |
 | [`watch --jsonl`](WATCH.md) | Stream a bounded read-only overview and solo and run completion events. Use `--interval 1s` for a quieter feed. |
 | `update [--app \| --cli-only]` | Update the CLI and any installed Mac dashboard. The pool hands over at once. |
 | `version` or `--version` | Show this client's build and the current pool's build and PID without starting a pool. |
@@ -269,12 +271,13 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `history [-n N] [--json] [RUN]` | List recently ended runs, newest first, or show one run's full record, without a running pool. See [run history](#run-history). |
 | `set --run ID --max N` | Change a run's `--max`. `0` or `none` removes it. Raising starts more at once; lowering stops no task. |
 | `set --run ID --memory-need SIZE` | Change a run's `--memory-need`; `SIZE!` pins it. `0` or `none` removes it, so the learned need or `--memory-max` applies. May be combined with `--max`. |
+| `set --run ID --last K` | Start no task of the run whose `RIPSAW_INDEX` is above K, to hand the rest to another host. Waiting tasks above K are left out and counted as handed off, not cancelled; tasks above K that already started carry on. Prints the flags that submit exactly the rest elsewhere, `--index-base B -n M --count-total N` (`--json` for an object). `RIPSAW_COUNT` is unchanged; K is absolute and at least the run's `--index-base`. |
 | `set --job L --max-job N` | Set a standing `--max-job` for that exact job name. It applies to outstanding and later runs until set to `none`. |
 | `set --project P --weight N` | Give project P a standing weight at once, even with runs outstanding. It beats any `run --weight` and is kept across restarts until set to `none`. |
 | `serve` | Run in the foreground. Accepts the limits from `set`, `--trace`, `--host-idle=false` and [Linux pool controls](PLATFORMS.md#linux-pool-controls). Idle exit defaults to off. The older `--max-live` spelling remains an alias for `--max` here. |
 | `stop` | Stop an idle pool. Refuses while runs remain. |
 
-Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY`, `RIPSAW_RUN` (the run ID) and `RIPSAW_JOB`, which holds the same run ID and is kept through v0.5.x. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal. A batch returns 1 if any task ultimately fails. Use retries only for work safe to repeat.
+Each command gets the original working directory and environment, plus `RIPSAW_INDEX`, `RIPSAW_COUNT`, `RIPSAW_TRY`, `RIPSAW_RUN` (the run ID) and `RIPSAW_JOB`, which holds the same run ID and is kept through v0.5.x. By default, standard output and error go directly to the caller, so concurrent output can interleave. Only a connected one-task run inherits stdin. A single task returns its exit code, 124 for timeout, or 128 plus its signal, also when `--ok-exit` lists that code. A batch returns 1 if any task ultimately fails; a task that exits with an `--ok-exit` code has not failed. Use retries only for work safe to repeat.
 
 ## Names before v0.5
 

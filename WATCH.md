@@ -173,6 +173,10 @@ With the `run_dir` capability (v0.5), the same entries carry `dir`, the run's
 working directory, sent once per connection together with `command`. Status
 gives it as `jobs[].dir`.
 
+With the `run_name` capability (v0.5.1), the same entries carry `name`, the
+run's `run --name`, sent once per connection with `command`; keep it from
+the earlier frame. Status gives it as `jobs[].name`.
+
 ### Job facts
 
 With the `job_facts` capability (v0.5), each group carries what the job's
@@ -191,19 +195,30 @@ Each overview also carries `label_limits` (standing `set --job` limits for
 the jobs listed), `project_weights` (standing `set --project` weights),
 `max_weight` and `solo_gap_pct`.
 
-### Optional Linux host rates
+### Optional host rates
 
-When `hello.capabilities` includes `rates`, an overview may contain a
-`rates` object. These are host totals, including work outside Ripsaw. The
-byte rates are integers per second. They have no effect on admission.
+When `hello.capabilities` includes `rates` (Linux; macOS from v0.5.1), an
+overview may contain a `rates` object. These are host totals, including
+work outside Ripsaw. The byte rates are integers per second. They have no
+effect on admission.
 
 | Fields | Source |
 | --- | --- |
-| `disk_read_bps`, `disk_write_bps` | [Whole disk counters](https://docs.kernel.org/block/stat.html) from device-backed entries in `/sys/block`. |
-| `net_rx_bps`, `net_tx_bps` | [Network byte counters](https://docs.kernel.org/networking/statistics.html) from device-backed interfaces in `/sys/class/net`. |
-| `disk_write_iops`, `disk_flush_iops` | Completed writes and flushes per second from the same disk counters. Flushes need Linux 5.5 or later. |
-| `disk_load` | Three averages (10 s, 1 min, 5 min) of requests in flight, like the CPU load average. |
-| `disk_stall_pct` | Three averages (10 s, 1 min, 5 min) of the percent of time every non-idle task waited on storage, from the kernel's io pressure. |
+| `disk_read_bps`, `disk_write_bps` | Linux: [whole disk counters](https://docs.kernel.org/block/stat.html) from device-backed entries in `/sys/block`. macOS: IOKit block storage driver statistics. |
+| `net_rx_bps`, `net_tx_bps` | Linux: [network byte counters](https://docs.kernel.org/networking/statistics.html) from device-backed interfaces in `/sys/class/net`. macOS: 64-bit counters of up, non-loopback interfaces from the routing sysctl. |
+| `disk_write_iops` | Completed writes per second from the same disk counters. |
+| `disk_flush_iops` | Linux only: completed flushes per second. Flushes need Linux 5.5 or later. |
+| `disk_load` | Three averages (10 s, 1 min, 5 min) of requests in flight, like the CPU load average. On macOS, from the drivers' total read and write time. |
+| `disk_stall_pct` | Linux only: three averages (10 s, 1 min, 5 min) of the percent of time every non-idle task waited on storage, from the kernel's io pressure. |
+
+### Per-CPU ticks
+
+When `hello.capabilities` includes `cpu_ticks` (v0.5.1, Linux and macOS),
+every overview carries `cpu_ticks`: `stamp` (Unix milliseconds of the
+reading), and `busy` and `idle`, arrays of each logical CPU's cumulative
+ticks in CPU order. Subtract two overviews' arrays for each CPU's busy share
+over that interval. A host with more than 512 logical CPUs, or one whose
+counters cannot be read, sends none. See [Host stats](DESIGN.md#host-stats).
 
 The first observer starts a shared sampler. Allow two readings about a
 second apart. Faster streams can repeat the latest rates. Missing fields

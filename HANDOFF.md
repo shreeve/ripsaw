@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.1 is built, not released** (2026-12-21, branch `worktree-agent-a6b3a9f30c443a994`): `run --name`, `run --ok-exit`, `set --run ID --last K`, idle kept across restarts with `status` exiting 0 without a pool, and the watch feed as the one host-stats source on Linux and macOS (`cpu_ticks`, `rates`). Build notes: `~/Documents/Ripsaw-tests/v051/BUILD.md`.
 - **Reviews:** a cold review found 4 high and 6 medium bugs, all fixed with regression tests. A second review found one more, learned memory taken from runs that declared less, fixed in 19061c9. The notes are in `~/Documents/Ripsaw-tests/v050/` (`review.md`, `rereview.md`, `fixpool-notes.md`, `fixcmd-notes.md`).
 - **Checked on screen:** the Overview's collapsed jobs and run rows. The ⓘ popover, which shows on hover, has not been checked.
 - **Second-review nits, not fixed:**
@@ -36,6 +37,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 - A fanned-out chunk that loses its connection is not retried elsewhere.
 - There is no wake hook for burst.
 - GNU make 4.2/4.3 support for `--jobserver` was tested only against a fake make.
+- **Remove in v0.6:** the Mac app's fallbacks for pools before v0.5.1, which send no `cpu_ticks` or (on macOS) `rates`: `Monitor.startProcessors`/`localTicks` and `sampleIO` with `HostIO.c`'s readers for the local Mac, and `Client.processorStream`'s python script over ssh for remote Linux. Each is marked in the code.
 
 ## Terms
 

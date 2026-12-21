@@ -198,6 +198,16 @@ The same event loop serializes submissions, completions, readings and settings. 
 
 `set --run ID --max N` and `set --job L --max-job N` change limits of outstanding submissions on the event loop, between dispatches. The live check before each launch already reads the current value, so a raise takes effect on the next dispatch and a cut only holds new starts. `set --run ID --memory-need SIZE` replaces the run's declared need the same way, refused above its `--memory-max`, and `SIZE!` pins it; the pool chooses the first run held for memory again at once, so the next dispatch judges every run by the new need without waiting for a reading. The running tasks' reservation follows the new need. Unpinned, it gives way to the job's learned need, and the reply says so. `set --job` records a standing limit for the job, kept in the handover state and keeping an idle pool from exiting, but lost if the pool stops, and replaces `--max-job` on all outstanding submissions with it, so it can raise a limit. The effective limit is the smallest positive one among the standing limit and outstanding submissions. `none` removes the standing limit and the submissions' values. A job with no outstanding submission is accepted, and the reply says so. `cancel --waiting` sets the run's cursor to its end, drops queued retries and suppresses later ones, and counts those inputs in `Dropped`. A start already made stays made, and an exit already queued is handled afterwards. A run with no running task ends at once. Its result is 130 with `cancelled: D done, F failed, C cancelled`, or 1 if a running task failed.
 
+`set --run ID --last K` hands the rest of a run to another host. On the event loop it lowers the run's count to K − `--index-base`, so the cursor starts no task with `RIPSAW_INDEX` above K; a lower count than the cursor has reached keeps the cursor, since a start already made stays made. Tasks above K that started carry on, and their retries with them. The waiting tasks it leaves out are counted as handed off (`handed_off` in status and history), not cancelled, so the run ends with exit 0 if what it kept succeeded. `RIPSAW_COUNT` stays the run's `--count-total`. The reply gives the exact flags for the rest, `--index-base S -n M --count-total N` where S is K or the highest task already started, whichever is larger. K below the run's `--index-base` is refused, and a cancelled run or one with nothing above K changes nothing and says so. An older pool refuses the request as an unknown operation. The test is `TestSetLast`.
+
+### Exit codes that succeed
+
+`run --ok-exit 1,2,134` lists codes that count as success for that run. A task that exits with one is done, not failed: it counts in `done`, a batch with nothing else failing exits 0, `-r` does not retry it, history records the run as succeeded, and its peak teaches learned memory like any clean exit. The pool still records the task's own code: history's `ok_exits` maps each such code to how many tasks exited with it, and a single task's client still exits with it, so a caller that tests `$?` sees what the command said. Only the command's own exit counts: a code the pool produced (124 for `-t`, 130 for a cancel, 125 for a failed cleanup or an unreadable exit status, a memory kill) stays a failure even if listed. Codes run from 1 to 255; 0 always succeeds. An older pool refuses the run as an unknown operation. The test is `TestOkExit`.
+
+### Idle exit across restarts
+
+`set --idle D` is kept in `state.json` beside the socket. A pool that `ripsaw run` starts on demand exits after that idle time (1 minute if never set); an explicit `serve --idle`, as in the systemd unit, wins. With no pool, `status` says `No pool running; the next ripsaw run starts one.` and exits 0, and `status --json` prints `{"running": false, "client_version": …}`; a pool's own status carries `"running": true`. `hosts` shows such a host as idle with all its CPUs available, and the Mac app shows a calm idle state, not an error. The tests are `TestIdleKept` and `TestStatusWithoutPool`.
+
 ### Project weights
 
 On burst on 2026-12-19, Emdb submitted `--weight 60` against Rig's 1, and Emdb runs kept taking the first-in-line memory spot. A project's weight changed only when it had nothing outstanding, so the one lever was capping Emdb's runs by hand, which freed nothing until its running tasks ended (11–90 minutes).
@@ -227,6 +237,23 @@ v0.5 renamed a label (`rig:views`) to a **job** and a job (one `ripsaw run`, num
 What scripts and older apps read stays as it was through v0.5.x: every JSON field name in status, the watch feed, history and `result.json`; the `held` values (`label limit` for a job limit, `job limit` for a run limit, `after job N`, `solo job N`, `waiting for ordinary jobs`), which the status table shows in the new words; the stderr lines `SOLO job N …` and `detached job N`, which harnesses match; `RIPSAW_JOB`, still the run ID, beside the new `RIPSAW_RUN`; the file `jobs.jsonl`; and the wire operations. A new field gets a new-vocabulary name beside the old one only where that is unambiguous (`tasks[].run`, history `run`). Reusing `job` for a name while `tasks[].job` and old `held` values mean a run would make one key mean two things across versions, so v0.6 renames the JSON in one step.
 
 The watch feed carries what a remote host's details need without local status: per job, the weight in force with `requested_weight` and `weight_source` (`standing`, `capped` or `submitted`), the memory need with its source, p90 and samples, and memory in use (`memory_bytes` over `memory_tasks` readings); per frame, `label_limits` for the jobs listed, `project_weights`, `max_weight` and `solo_gap_pct`; per run, `dir`, sent once per connection with its command. A job lists up to 40 runs and a frame up to 120 (`omitted_jobs` counts the rest), so the app can page 20 runs and "Show N more" on a remote host. A frame still over the 64 KiB line drops detail, then lists 20, 8 and finally no runs per job, rather than closing the stream. The tests are `TestSetJobShape`, `TestRenamedFlags`, `TestHelpHidesAliases`, `TestWatchJobFacts` and `TestWatchMemberCaps`.
+
+## Host stats
+
+From v0.5.1 the watch feed is the one source of host statistics for every viewer, local or remote, so the Mac app needs no sampler of its own. Each overview, every 250 ms or every `--interval`, carries:
+
+| Field | Units | Linux | macOS |
+| --- | --- | --- | --- |
+| `cpu_ticks.busy[]`, `cpu_ticks.idle[]` | cumulative ticks per logical CPU, in CPU order | `/proc/stat`; idle is idle + iowait, busy the rest of the first eight fields | `host_processor_info`; busy is user + nice + system |
+| `cpu_ticks.stamp` | Unix ms of the reading | yes | yes |
+| `rates.disk_read_bps`, `rates.disk_write_bps` | bytes/s | `/sys/block` | IOKit block storage drivers |
+| `rates.net_rx_bps`, `rates.net_tx_bps` | bytes/s | `/sys/class/net`, device-backed | routing sysctl, up and non-loopback, 64-bit |
+| `rates.disk_write_iops` | writes/s | yes | yes |
+| `rates.disk_load` | requests in flight, 10 s / 1 min / 5 min | yes | from total read and write time |
+| `rates.disk_flush_iops` | flushes/s | Linux 5.5+ | absent |
+| `rates.disk_stall_pct` | % of time, 10 s / 1 min / 5 min | io pressure | absent |
+
+`cpu_ticks` is read for each overview (capability `cpu_ticks`); `rates` comes from a sampler the first observer starts, reading about once a second and kept for two seconds (capability `rates`). A field a host cannot measure is absent, never zero. The rate arithmetic is OS-neutral (`watch_rates.go`); each OS supplies a counter reader (`counters_linux.go`, `counters_darwin.go`, and `counters_other.go`, which reads nothing), so Windows needs one file. An app talking to an older pool keeps its old paths, local Mach and IOKit sampling and a python script over ssh, until v0.6. The tests are `TestCPUTicks`, `TestHostCounters`, `TestWatchCPUTicks` and, in the app, `testHeatmapAndRatesComeFromTheFeed`.
 
 ## Updating a busy pool
 
