@@ -457,6 +457,8 @@ private final class Feed {
     private var epoch = 0
     private var processors: Task<Void,Never>?
     private var processorCount = 0
+    /// The heatmap from the feed's cpu_ticks, for pools from v0.5.1.
+    private var feedTicks = FeedTicks()
     private var rates = Metrics()
     private var reconnects = 0
     private var pendingHello: Update?
@@ -480,6 +482,7 @@ private final class Feed {
         child?.stop()
         child = nil
         stopProcessors()
+        feedTicks.reset()
     }
 
     func suspend(_ reason: String) {
@@ -544,6 +547,8 @@ private final class Feed {
                 pendingHello = nil
             }
             reconnects = 0
+            // Fallback for a pool before v0.5.1, which sends no rates on
+            // macOS: sample this Mac's counters here. Removable in v0.6.
             if !endpoint.remote && !next.supportsRates {
                 if sampler == nil { sampleIO(epoch) }
                 r.system.read_bytes_per_sec = r.system.read_bytes_per_sec ?? rates.read_bytes_per_sec
@@ -562,10 +567,25 @@ private final class Feed {
             if session.generation != r.stream || session.current?.pool.pid != r.pool.pid {
                 stopProcessors()
                 processorHistory.removeAll()
+                feedTicks.reset()
             }
             next.accept(.reading(r),uptime: ProcessInfo.processInfo.systemUptime)
             session = next
-            startProcessors(count:r.system.host?.cpus)
+            if next.supportsTicks {
+                // The feed carries every host's per-CPU ticks, local or
+                // remote, Linux or macOS.
+                if processors != nil { stopProcessors() }
+                if let interval = feedTicks.add(r.cpuTicks) {
+                    record(interval)
+                    processorFailure = false
+                } else if r.cpuTicks == nil {
+                    processorFailure = true
+                }
+            } else {
+                // Fallback for a pool before v0.5.1: Mach counters here, or
+                // the python script over ssh. Removable in v0.6.
+                startProcessors(count:r.system.host?.cpus)
+            }
             ready?()
             return
         default: break
@@ -575,6 +595,7 @@ private final class Feed {
             sampler?.cancel()
             sampler = nil
             rates.clearRates()
+            feedTicks.reset()
         }
         var next = session
         next.accept(update, uptime:ProcessInfo.processInfo.systemUptime)
@@ -589,6 +610,7 @@ private final class Feed {
         }
         sampler?.cancel()
         stopProcessors()
+        feedTicks.reset()
         ready?()
         if retry {
             let id = epoch
@@ -629,6 +651,8 @@ private final class Feed {
         processorFailure = false
     }
 
+    // Fallback for pools before v0.5.1, whose feed has no cpu_ticks.
+    // Removable in v0.6 with localTicks, sampleProcessors and HostIO.c.
     private func startProcessors(count:Int?) {
         guard let count, (1...4096).contains(count), count != processorCount else { return }
         stopProcessors()
@@ -694,6 +718,8 @@ private final class Feed {
         }
     }
 
+    // Fallback for pools before v0.5.1, which send no rates on macOS.
+    // Removable in v0.6.
     private func sampleIO(_ id: Int) {
         sampler = Task {
             var previous: (RSBytes,Double)?

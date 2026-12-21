@@ -390,7 +390,14 @@ private struct WorkloadRow: View {
         if finished { return "Finished" }
         if member { return "" }
         if group.jobs != 1 || group.progress?.job_id == nil { return taskCount(group.jobs,"run") }
-        return "Run " + String(group.progress?.job_id ?? 0)
+        return runTitle
+    }
+
+    /// "Run 2621326", followed by its run --name when it has one.
+    private var runTitle: String {
+        let run = "Run " + String(group.progress?.job_id ?? 0)
+        guard let name = group.progress?.name, !name.isEmpty else { return run }
+        return run + " · " + name
     }
 
     var body: some View {
@@ -404,8 +411,8 @@ private struct WorkloadRow: View {
                 VStack(alignment:.leading,spacing:ui(5)) {
                     // The solo mark follows the name, so every run name starts in one column.
                     HStack(spacing:ui(6)) {
-                        Text(member ? "Run " + String(group.progress?.job_id ?? 0) : group.label)
-                            .truncationMode(.tail).help(member ? "" : group.label)
+                        Text(member ? runTitle : group.label)
+                            .truncationMode(.tail).help(member ? group.progress?.name ?? "" : group.label)
                         if member, let s = soloJob { soloMark(s) }
                     }.font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold))
                     if !subtitle.isEmpty {

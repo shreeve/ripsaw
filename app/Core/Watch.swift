@@ -81,6 +81,8 @@ struct WatchFrame: Decodable {
         let window_ms: Int?
     }
     let rates: Rates?
+    /// Each logical CPU's cumulative ticks (capability cpu_ticks, v0.5.1).
+    let cpu_ticks: CPUTicks?
     let disk: Status.Disk?
     let solo: Solo?
     let counts, omitted: Counts?
@@ -122,7 +124,8 @@ struct WatchFrame: Decodable {
                         disk_stall: triple(rates?.disk_stall_pct,max:100),
                         write_iops: rates?.disk_write_iops.map { Double($0) },
                         flush_iops: rates?.disk_flush_iops.map { Double($0) })
-        let sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: m)
+        var sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: m)
+        sample.cpuTicks = cpu_ticks
         try sample.validate()
         return sample
     }
@@ -135,7 +138,7 @@ private func triple(_ v: [Double]?, max: Double) -> [Double]? {
 }
 
 enum Update {
-    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil)
+    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil, ticks: Bool = false)
     case reading(Reading)
     case solo(Solo?, Int)
     case finished(Completion)
@@ -186,7 +189,8 @@ struct Framer {
             generation = frame.pool_id
             try receive(.hello(frame.pool_id, frame.hostname ?? "", interval, rates: frame.capabilities?.contains("rates") == true,
                                  detail: frame.capabilities?.contains("job_detail") == true,
-                                 release: frame.release, started: frame.pool_started_ms))
+                                 release: frame.release, started: frame.pool_started_ms,
+                                 ticks: frame.capabilities?.contains("cpu_ticks") == true))
             return
         }
         guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
@@ -337,6 +341,18 @@ struct CPUTicks: Decodable, Sendable {
             return work+rest > 0 ? work/(work+rest) : .nan
         }
         return CPUInterval(start:old.stamp,end:stamp,loads:loads)
+    }
+}
+
+/// The heatmap's intervals from the watch feed's cpu_ticks, for one
+/// connection: each overview's ticks against the previous overview's.
+struct FeedTicks {
+    private var previous: CPUTicks?
+    mutating func reset() { previous = nil }
+    mutating func add(_ ticks: CPUTicks?) -> CPUInterval? {
+        guard let ticks else { previous = nil; return nil }
+        defer { previous = ticks }
+        return previous.flatMap { ticks.interval(since:$0) }
     }
 }
 

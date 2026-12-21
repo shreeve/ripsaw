@@ -1,3 +1,5 @@
+// Fallback samplers for pools before v0.5.1, whose watch feed carries no
+// cpu_ticks or macOS rates. Removable in v0.6.
 #include "HostIO.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>

@@ -191,6 +191,53 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(d.dir,"/home/x/emdb")
     }
 
+    /// From v0.5.1 the feed carries every host's per-CPU ticks and, on macOS
+    /// too, its disk and network rates: the heatmap and the network panel
+    /// read them there, for local and remote hosts alike. Run names arrive
+    /// once and stay on the run's row.
+    func testHeatmapAndRatesComeFromTheFeed() throws {
+        let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250,"os":"darwin","capabilities":["overview","rates","cpu_ticks","run_name"]}"#
+        func frame(_ seq: Int, _ ts: Int, _ busy: String, _ idle: String, name: Bool) -> String {
+            #"{"v":1,"seq":"# + String(seq) + #","type":"overview","pool_id":"p","ts_ms":"# + String(ts)
+                + #","pid":3,"budget":4,"balance":4,"max_live":4,"sample_ms":100,"starts":0,"host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":null,"#
+                + #""rates":{"disk_read_bps":1024,"disk_write_bps":2048,"net_rx_bps":300,"net_tx_bps":400,"disk_load":[0.5,0.25,0.1]},"#
+                + #""cpu_ticks":{"stamp":"# + String(ts) + #","busy":"# + busy + #","idle":"# + idle + #"},"#
+                + #""counts":{"jobs":1,"running":1,"waiting":0},"groups":[{"label":"rig:unit","jobs":1,"running":1,"waiting":0,"cpus":1,"holds":{},"#
+                + #""progress":{"total":1,"done":0,"failed":0,"withdrawn":0,"job_id":9"# + (name ? #","name":"probes 27.057""# : "") + "}}],"
+                + #""omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}}"#
+        }
+        var f = Framer()
+        var session = Session()
+        var ticks = FeedTicks()
+        var intervals: [CPUInterval] = []
+        try f.append(Data([hello, frame(2,1000,"[10,20]","[90,80]",name:true), frame(3,1250,"[60,20]","[90,130]",name:false)]
+            .joined(separator:"\n").utf8 + [10])) { e in
+            session.accept(e,uptime:0)
+            if case .reading(let r) = e, let i = ticks.add(r.cpuTicks) { intervals.append(i) }
+        }
+        XCTAssertTrue(session.supportsTicks)
+        XCTAssertTrue(session.supportsRates)
+        let i = try XCTUnwrap(intervals.first)
+        XCTAssertEqual(intervals.count,1)
+        XCTAssertEqual(i.start,1000)
+        XCTAssertEqual(i.end,1250)
+        XCTAssertEqual(i.loads,[1,0])
+        let r = try XCTUnwrap(session.current)
+        XCTAssertEqual(r.system.rx_bytes_per_sec,300)
+        XCTAssertEqual(r.system.tx_bytes_per_sec,400)
+        XCTAssertEqual(r.system.read_bytes_per_sec,1024)
+        XCTAssertEqual(r.system.disk_load,[0.5,0.25,0.1])
+        XCTAssertEqual(r.groups[0].progress?.name,"probes 27.057")
+        XCTAssertEqual(session.names[9],"probes 27.057")
+
+        // An older pool: no capability, no ticks, so the app keeps its own fallback.
+        var old = Session()
+        old.accept(.hello("q","h",250),uptime:0)
+        XCTAssertFalse(old.supportsTicks)
+        var none = FeedTicks()
+        XCTAssertNil(none.add(nil))
+    }
+
     let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250}"#
     func overview(_ solo: String) -> String {
         #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":101,"pid":3,"budget":4,"balance":4,"max_live":4,"sample_ms":100,"starts":0,"host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":"#

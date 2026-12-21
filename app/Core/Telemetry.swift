@@ -121,6 +121,8 @@ struct Job: Decodable, Identifiable, Story {
     var held, output_dir: String?
     /// The run's working directory (v0.5).
     var dir: String?
+    /// The run's own name, run --name (v0.5.1).
+    var name: String?
     var solo: Bool?
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
     var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
@@ -230,6 +232,8 @@ struct InputProgress: Codable, Story {
     var share: Share?
     /// The run's working directory, sent with its command (v0.5).
     var dir: String?
+    /// The run's own name (run --name, v0.5.1), sent with its command.
+    var name: String?
     var commandLine: String? { commandText(command,command_more) }
     var timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
@@ -469,6 +473,8 @@ struct Reading: Identifiable {
     var pool: Pool
     var groups: [Group]
     var system: Metrics
+    /// The host's per-CPU ticks from the feed (cpu_ticks), if it sends them.
+    var cpuTicks: CPUTicks? = nil
     var id: String { "\(stream):\(seq)" }
     var date: Date { Date(timeIntervalSince1970: Double(stamp) / 1000) }
     var phase: String { pool.solo?.state ?? "shared" }
@@ -522,6 +528,7 @@ struct Snapshot {
             p.finished_n = j.finished_n
             p.finished_wall_ms = j.finished_wall_ms
             p.finished_cpu_ms = j.finished_cpu_ms
+            p.name = j.name
             return Group(label:j.label,jobs:1,live:j.running,queued:j.waiting,cpus:nil,
                          holds:j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:],
                          progress:p,band:group.band,member:true,max_label:group.max_label ?? j.max_label)

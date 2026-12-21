@@ -74,6 +74,9 @@ struct Endpoint: Equatable {
 
     func details(_ seq: Int) async throws -> Snapshot {
         let data = try await run(["status","--json"])
+        // From v0.5.1, status without a pool exits 0 with "running": false.
+        struct Probe: Decodable { let running: Bool? }
+        if (try? JSONDecoder().decode(Probe.self, from: data))?.running == false { throw MonitorError.noPool }
         return try await Task.detached { try Snapshot.local(data, seq: seq) }.value
     }
 }
@@ -183,7 +186,9 @@ struct Submission {
 }
 
 extension Endpoint {
-    // Fixed read-only Linux observer, separate from the pool and its watch.
+    // Fallback for a pool before v0.5.1, whose watch feed has no cpu_ticks:
+    // removable in v0.6. Fixed read-only Linux observer, separate from the
+    // pool and its watch.
     // Report server time and raw ticks. Match the host meter's treatment of
     // iowait as idle and avoid counting guest ticks twice.
     private static let linuxTicks = """

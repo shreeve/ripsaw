@@ -12,12 +12,16 @@ struct Session {
     var release: String?
     var started: Int?
     var supportsRates = false
+    /// The feed carries each overview's per-CPU ticks (v0.5.1).
+    var supportsTicks = false
     /// The pool sends each job's command and failures in the feed.
     var supportsDetail = false
     /// Commands by job ID. The feed sends each once per connection.
     private(set) var commands: [Int:String] = [:]
     /// Each run's working directory, sent once with its command.
     private(set) var dirs: [Int:String] = [:]
+    /// Each run's run --name, sent once with its command.
+    private(set) var names: [Int:String] = [:]
     var current: Reading?
     var detail: Snapshot?
     var history = History()
@@ -61,7 +65,7 @@ struct Session {
 
     mutating func accept(_ update: Update, uptime: Double) {
         switch update {
-        case let .hello(id,name,_,rates,detail,release,started):
+        case let .hello(id,name,_,rates,detail,release,started,ticks):
             if generation != id { self = Session() }
             generation = id
             hostname = name
@@ -69,6 +73,7 @@ struct Session {
             self.started = started
             supportsRates = rates
             supportsDetail = detail
+            supportsTicks = ticks
         case .reading(var sample):
             finishing.removeAll { item in
                 uptime - item.time > 2 || sample.groups.contains { $0.id == item.group.id && $0.progress?.job_id != item.group.progress?.job_id }
@@ -77,10 +82,21 @@ struct Session {
                 for p in [g.progress].compactMap({ $0 }) + (g.progress?.jobs ?? []) {
                     if let id = p.job_id, let line = p.commandLine { commands[id] = line }
                     if let id = p.job_id, let dir = p.dir { dirs[id] = dir }
+                    if let id = p.job_id, let name = p.name { names[id] = name }
                 }
             }
             if commands.count > 4096 { commands.removeAll() }
             if dirs.count > 4096 { dirs.removeAll() }
+            if names.count > 4096 { names.removeAll() }
+            // Later frames leave the name out: put it back on each run's row.
+            for i in sample.groups.indices {
+                if let id = sample.groups[i].progress?.job_id, let name = names[id] { sample.groups[i].progress?.name = name }
+                for k in sample.groups[i].progress?.jobs?.indices ?? 0..<0 {
+                    if let id = sample.groups[i].progress?.jobs?[k].job_id, let name = names[id] {
+                        sample.groups[i].progress?.jobs?[k].name = name
+                    }
+                }
+            }
             if sample.pool.release == nil { sample.pool.release = release }
             if sample.pool.started_ms == nil { sample.pool.started_ms = started }
             current = history.add(sample, uptime: uptime)
@@ -117,6 +133,7 @@ struct Session {
             }
             commands[job.id] = nil
             dirs[job.id] = nil
+            names[job.id] = nil
             if detail?.detail?.jobs.contains(where: { $0.id == job.id }) == true { detailEpoch += 1 }
         }
     }

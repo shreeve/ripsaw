@@ -230,11 +230,21 @@ struct Dashboard: View {
                             Machine(m:m,r:r).frame(width:ui(341))
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else if m.session.message == "No running pool" && !m.paused {
+                    // No pool is the normal idle state: an idle pool exits, and
+                    // none runs after a reboot until the first run starts one.
+                    ContentUnavailableView {
+                        Label("Ripsaw is idle",systemImage:"moon.zzz").foregroundStyle(Ink.muted)
+                    } description: {
+                        Text("It starts with the next run, and this window follows it then.").foregroundStyle(Ink.muted)
+                    } actions: {
+                        Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill())
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else {
                     ContentUnavailableView {
-                        Label(m.session.message == "No running pool" ? "Ripsaw isn’t running" : m.endpoint.name,systemImage:"waveform.path.ecg")
+                        Label(m.endpoint.name,systemImage:"waveform.path.ecg")
                     } description: {
-                        Text(m.session.message == "No running pool" ? "The first run starts it. The app will reconnect automatically." : m.session.message)
+                        Text(m.session.message)
                     } actions: {
                         Button(m.paused ? "Resume telemetry" : "Reconnect") {
                             if m.paused { m.resume() } else { m.start() }
