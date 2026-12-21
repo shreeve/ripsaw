@@ -165,16 +165,20 @@ func roundNeed(p90 uint64) uint64 {
 // A build that spends its first second starting up at one CPU would shed
 // that charge at its second reading (v0.5.3 review: eight of twelve
 // builds started in the first second). So the charge stays a floor,
-// max(measured, learned), until a reading reaches rampReached of it or
-// the task has run RampBound, and while a task of the label is on its
-// floor no other task of the label starts ("measuring launch"), whatever
-// its run. Other jobs are not held. Admission still needs only one token
-// to start a task, so an empty pool always starts one.
+// max(measured, learned), until a reading reaches rampReached of the
+// label's median or the task has run RampBound. While a task of the label
+// is on its floor, another task of the label starts only if the learned
+// figure fits in the CPUs available ("measuring launch"), whatever its
+// run: a job of varied 1.5-4 CPU tasks held to one ramping task at a time
+// ran 1.3 tasks at once on 18 CPUs, against 7 in v0.5.2 (second review).
+// Other jobs are not held. Admission still needs only one token to start
+// a task, so an empty pool always starts one.
 
 // RampBound is the longest a task is charged its learned floor.
 const RampBound = 30 * time.Second
 
-// rampReached is the share of the floor a reading must reach to end it.
+// rampReached is the share of the label's median a reading must reach to
+// end a floor. The median, not the p90: most tasks average below the p90.
 const rampReached = 0.8
 
 // charged is what a rate of x costs: at least its floor while it ramps.
@@ -196,8 +200,9 @@ const MaxCPURate = 1 << 16
 type cpuWindow struct {
 	ring []float64
 	next int
-	p90s float64 // cached p90 of the window, while n90 is its size
-	n90  int     // zero after an add
+	p90s float64 // cached p90 and median of the window, while n90 is its size
+	p50s float64
+	n90  int // zero after an add
 }
 
 func (w *cpuWindow) add(v float64) {
@@ -223,9 +228,16 @@ func (w *cpuWindow) p90() (float64, int) {
 	}
 	if w.n90 != len(w.ring) {
 		sorted := slices.Sorted(slices.Values(w.ring))
-		w.p90s, w.n90 = sorted[(9*len(sorted)+9)/10-1], len(sorted)
+		n := len(sorted)
+		w.p90s, w.p50s, w.n90 = sorted[(9*n+9)/10-1], sorted[(n+1)/2-1], n
 	}
 	return w.p90s, w.n90
+}
+
+// median is the window's median (nearest rank), or zero.
+func (w *cpuWindow) median() float64 {
+	w.p90()
+	return w.p50s
 }
 
 // LearnedCPU is the p90 of the average CPUs of the label's recent clean
@@ -236,6 +248,32 @@ func (j *Job) LearnedCPU() (float64, int) {
 		return 0, 0
 	}
 	return j.label.cpus.p90()
+}
+
+// sideBudget is the CPUs a task of j may be charged: the budget, or its
+// side's share of a partitioned solo.
+func (p *Pool) sideBudget(j *Job) int {
+	if p.Reserved() == nil {
+		return p.Budget
+	}
+	if j == p.solo {
+		return p.ReservedBudget()
+	}
+	return p.Budget - p.ReservedBudget()
+}
+
+// rampHold holds a start of j while a task of its label is on its floor
+// and j's learned CPUs do not fit in what is available now: Rig's 14-CPU
+// builds start one at a time on 18 CPUs, while small tasks fill the host.
+func (p *Pool) rampHold(j *Job) bool {
+	if j.label == nil || j.label.ramping == 0 {
+		return false
+	}
+	available := p.Available()
+	if p.Reserved() != nil && j != p.solo {
+		available = p.OthersAvailable()
+	}
+	return available < j.StartCharge(p.sideBudget(j))
 }
 
 // StartCharge is what one unmeasured task of this job costs: one CPU, or

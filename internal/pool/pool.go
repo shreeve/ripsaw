@@ -103,7 +103,8 @@ type Task struct {
 	// floor is a learned start charge above one CPU, kept as the least it is
 	// charged while it ramps up (learned.go); zero once it is released.
 	floor   float64
-	partial bool // restored without its peak so far: its label does not learn from it
+	rampTo  float64 // a reading this high ends the floor
+	partial bool    // restored without its peak so far: its label does not learn from it
 	// Away means every thread runs outside the reserved CPUs of the
 	// partitioned solo. Next sets it for a start under a reservation, which
 	// the server must launch outside those CPUs. The server sets it for an
@@ -512,10 +513,6 @@ func (j *Job) Blocked() string {
 		return "job limit"
 	case j.pending > 0 && (!j.warm || j.wide > 0):
 		return "measuring launch"
-	case j.label != nil && j.label.ramping > 0:
-		// A task of the job still ramps up to its learned CPUs, whatever
-		// its run: one-task runs would otherwise each start one.
-		return "measuring launch"
 	}
 	return ""
 }
@@ -571,6 +568,9 @@ func (p *Pool) ordinaryBlock(j *Job) string {
 	}
 	if why := j.Blocked(); why != "" {
 		return why
+	}
+	if p.rampHold(j) {
+		return "measuring launch"
 	}
 	if side {
 		if p.sideLimit(j == p.solo) != "" {
@@ -707,17 +707,13 @@ func (p *Pool) Next(now time.Time) *Task {
 	}
 	// Until it ramps up, the task costs at least its job's learned CPUs,
 	// within its side's share of a partitioned solo.
-	budget := p.Budget
-	if p.Reserved() != nil {
-		budget = p.ReservedBudget()
-		if j != p.solo {
-			budget = p.Budget - budget
-		}
-	}
-	charge := j.StartCharge(budget)
+	charge := j.StartCharge(p.sideBudget(j))
 	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: charge, Rate: charge}
-	if charge > 1 {
+	if charge > 1 && j.Count == 1 {
+		// A one-task run. A batch's tasks follow its own measuring-launch
+		// and wide rules, which a floor would only slow (second review).
 		x.floor = charge
+		x.rampTo = min(charge, rampReached*j.label.cpus.median())
 		j.label.ramping++
 	}
 	// The server starts every other job's task outside a reservation.
@@ -811,7 +807,7 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		x.previous, x.Rate = x.Rate, (total-x.CPU).Seconds()/elapsed.Seconds()
 		x.lastRead = now
 		p.reconcile(x, total)
-		if x.floor > 0 && x.Rate >= rampReached*x.floor {
+		if x.floor > 0 && x.Rate >= x.rampTo {
 			x.release()
 		}
 		if x.Rate < quietThreshold {

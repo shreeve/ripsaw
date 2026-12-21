@@ -97,7 +97,8 @@ func TestLearnedCPUReplacedByReadings(t *testing.T) {
 	p := New(10, 0, tick)
 	j := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 5})
 	teachCPU(t, p, j, 5, 40)
-	k := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 3})
+	k := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 1})
+	next := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 1})
 	x := p.Next(start)
 	if x == nil || x.Job != k || p.Next(start) != nil {
 		t.Fatal("an empty pool must start one task")
@@ -112,8 +113,8 @@ func TestLearnedCPUReplacedByReadings(t *testing.T) {
 		at, cpu = at.Add(tick), cpu+3*tick
 		p.Sample(at, map[*Task]time.Duration{x: cpu})
 	}
-	if p.Free() != 0 || p.JobBlocked(k) != "measuring launch" {
-		t.Fatal("the floor ended early:", p.Free(), p.JobBlocked(k))
+	if p.Free() != 0 || p.JobBlocked(next) != "measuring launch" {
+		t.Fatal("the floor ended early:", p.Free(), p.JobBlocked(next))
 	}
 	// After RampBound readings alone count.
 	at, cpu = start.Add(RampBound), cpu+3*tick
@@ -123,7 +124,7 @@ func TestLearnedCPUReplacedByReadings(t *testing.T) {
 	if got := p.Free(); math.Abs(got-7) > 1e-6 {
 		t.Fatal(got)
 	}
-	if y := p.Next(at); y == nil || y.Rate != 10 {
+	if y := p.Next(at); y == nil || y.Job != next || y.Rate != 10 {
 		t.Fatal("measured: a second task starts with its charge")
 	}
 }
@@ -271,5 +272,80 @@ func TestLearnedCPUPersists(t *testing.T) {
 	}
 	if c, n := r.Add(Spec{Project: "rig", Label: "rig:build", Count: 1}).LearnedCPU(); c != 13.5 || n != 6 {
 		t.Fatal(c, n)
+	}
+}
+
+// varied runs a 200-task job of steady 20 s tasks using 1.5 to 4 CPUs on
+// 18 CPUs for two minutes, its label taught those rates or not, and
+// returns the tasks done, the most live at once and the mean live.
+func varied(t *testing.T, learned bool) (int, int, float64) {
+	p := New(18, 0, tick)
+	rate := func(i int) float64 { return 1.5 + 2.5*float64(i%11)/10 }
+	if learned {
+		teach := p.Add(Spec{Project: "a", Label: "a:test", Count: 11})
+		for i := range 11 {
+			x := p.Next(start)
+			p.FinishAt(x, 0, time.Duration(rate(i)*float64(10*time.Second)), start.Add(10*time.Second))
+		}
+		if teach.Running != 0 {
+			t.Fatal("teaching left tasks")
+		}
+	}
+	j := p.Add(Spec{Project: "a", Label: "a:test", Count: 200})
+	use := map[*Task]time.Duration{}
+	rates := map[*Task]float64{}
+	n, done, live, most := 0, 0, 0, 0
+	at := start
+	for step := range 1200 {
+		at = start.Add(time.Duration(step) * tick)
+		for x := range use {
+			use[x] += time.Duration(rates[x] * float64(tick))
+		}
+		p.Sample(at, use)
+		for x := range use {
+			if at.Sub(x.Started) >= 20*time.Second {
+				p.Finish(x, 0, use[x]) // no CPU learned mid-run
+				delete(use, x)
+				done++
+			}
+		}
+		for x := p.Next(at); x != nil; x = p.Next(at) {
+			use[x], rates[x] = 0, rate(n)
+			n++
+		}
+		live += len(use)
+		most = max(most, len(use))
+	}
+	if j.Done != done {
+		t.Fatal(j.Done, done)
+	}
+	return done, most, float64(live) / 1200
+}
+
+// The second review: a label-wide ramp hold ran varied 1.5-4 CPU tasks
+// 1.3 at once on 18 CPUs, against 7 in v0.5.2. Learning must not slow
+// them: as many run at once and finish as with no learned figure. The mean
+// may trail by a few ticks, since a start is charged 4 CPUs, not 1, until
+// it is read.
+func TestLearnedCPUVariedTasks(t *testing.T) {
+	baseDone, baseMost, baseLive := varied(t, false)
+	done, most, live := varied(t, true)
+	t.Logf("unlearned: %d done, %d most, %.3f mean live; learned: %d done, %d most, %.3f", baseDone, baseMost, baseLive, done, most, live)
+	if done < baseDone || most < baseMost || live < 0.99*baseLive {
+		t.Fatal("learning slowed varied tasks")
+	}
+}
+
+// One-task runs whose learned CPUs fit beside each other all start: the
+// ramp hold applies only while the next would not fit.
+func TestLearnedCPUSmallRunsFill(t *testing.T) {
+	p := New(18, 0, tick)
+	teach := p.Add(Spec{Project: "rig", Label: "rig:check", Count: 5})
+	teachCPU(t, p, teach, 5, 3)
+	for range 12 {
+		p.Add(Spec{Project: "rig", Label: "rig:check", Count: 1})
+	}
+	if n := burst(p, start); n != 6 {
+		t.Fatal("started", n, "of 18/3")
 	}
 }
