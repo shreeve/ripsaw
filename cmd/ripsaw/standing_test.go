@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -218,7 +219,7 @@ func TestStandingFileWrite(t *testing.T) {
 	p := pool.New(4, 0, 100*time.Millisecond)
 	p.SetMaxWeight(7)
 	for range 2 {
-		if err := writeStanding(path, p.Standing()); err != nil {
+		if err := writeStanding(path, stateFile{Standing: p.Standing()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,5 +229,56 @@ func TestStandingFileWrite(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatal("left files behind:", entries)
+	}
+}
+
+// set --idle is kept in state.json like the other standing settings, and
+// a pool a client starts later exits after it. After the 12-21 reboot
+// pop's idle exit was back to 1m, and the app said Ripsaw wasn't running.
+func TestIdleKept(t *testing.T) {
+	dir := private(t)
+	t.Cleanup(func() { command("stop").Run() })
+	check(t, 0, "run", "--", "true") // a pool started on demand, idle 1m
+	if v := readSettings(t, "status"); v["idle"] != "1m" {
+		t.Fatal(v)
+	}
+	stop := func() {
+		t.Helper()
+		pid := int(readSettings(t, "status")["pid"].(float64))
+		check(t, 0, "stop")
+		for end := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the pool did not exit")
+			}
+		}
+	}
+	check(t, 0, "set", "--idle", "45m")
+	data, err := os.ReadFile(filepath.Join(dir, standingFile))
+	for stop := time.Now().Add(5 * time.Second); (err != nil || !strings.Contains(string(data), `"idle_ms":2700000`)) && time.Now().Before(stop); {
+		time.Sleep(20 * time.Millisecond)
+		data, err = os.ReadFile(filepath.Join(dir, standingFile))
+	}
+	if !strings.Contains(string(data), `"idle_ms":2700000`) {
+		t.Fatalf("state.json: %s %v", data, err)
+	}
+	stop()
+	check(t, 0, "run", "--", "true") // the next pool started on demand
+	if v := readSettings(t, "status"); v["idle"] != "45m" {
+		t.Fatal("a restarted pool lost set --idle:", v["idle"])
+	}
+	// Other standing settings leave it in the file.
+	check(t, 0, "set", "--solo-gap", "30")
+	stop()
+	if d := savedIdle(filepath.Join(dir, standingFile)); d == nil || *d != 45*time.Minute {
+		t.Fatal(d)
+	}
+	// An explicit serve --idle wins over the saved one.
+	srv := command("serve", "--idle", "0", "--sample", "50ms")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Process.Signal(os.Interrupt); srv.Wait() })
+	if v := until(t, func(v snapshot) bool { return true }); v.Idle != "0s" {
+		t.Fatal(v.Idle)
 	}
 }

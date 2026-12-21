@@ -10,6 +10,7 @@ import (
 type soloView struct {
 	ID    int    `json:"id"`
 	Label string `json:"label"`
+	Name  string `json:"name,omitempty"` // run --name
 	State string `json:"state"`
 	Turns int    `json:"ordinary_turns,omitempty"`
 	// Time left in the interlude, when ordinary work runs as usual before
@@ -52,7 +53,7 @@ func (s *server) soloStatus() *soloView {
 		return nil
 	}
 	drain := s.pool.Draining(j)
-	v := &soloView{ID: j.ID, Label: j.Label, State: "active", Draining: len(drain)}
+	v := &soloView{ID: j.ID, Label: j.Label, Name: j.Name, State: "active", Draining: len(drain)}
 	if b := s.jobs[j]; b != nil {
 		v.Why = b.client.Why
 		if b.hostWide != "" {
@@ -187,6 +188,9 @@ func upTo(d time.Duration) string {
 // through v0.5.x: harnesses match them.
 func (v *soloView) title() string {
 	title := fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label)
+	if v.Name != "" {
+		title += fmt.Sprintf(" %q", v.Name)
+	}
 	switch {
 	case v.CPUs != "":
 		title += " on CPUs " + v.CPUs

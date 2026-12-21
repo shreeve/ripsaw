@@ -43,7 +43,7 @@ func TestAutostartPolicy(t *testing.T) {
 	}
 	// Inspection must not start a service or process the startup policy.
 	check(t, 0, "version")
-	check(t, 1, "status")
+	check(t, 0, "status")
 	res := command("run", "--", "touch", filepath.Join(dir, "ran"))
 	out, err := res.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "autostart") {

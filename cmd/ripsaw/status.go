@@ -31,12 +31,15 @@ type jobView struct {
 	Running         int    `json:"running"`
 	Done            int    `json:"done"`
 	Failed          int    `json:"failed"`
-	Cancelled       int    `json:"cancelled,omitempty"` // inputs that will never start
-	Held            string `json:"held,omitempty"`
-	DiskWaitMS      *int64 `json:"disk_wait_ms,omitempty"`
-	MaxLabel        int    `json:"max_label,omitempty"`
-	MemoryMax       int64  `json:"memory_max_bytes,omitempty"`
-	MemoryNeed      uint64 `json:"memory_need_bytes,omitempty"` // in force; see memory_need_source
+	Cancelled       int    `json:"cancelled,omitempty"`  // inputs that will never start
+	HandedOff       int    `json:"handed_off,omitempty"` // inputs left out by set --run --last
+	// Tasks that ended with a run --ok-exit code, by code. Done counts them.
+	OkExits    map[int]int `json:"ok_exits,omitempty"`
+	Held       string      `json:"held,omitempty"`
+	DiskWaitMS *int64      `json:"disk_wait_ms,omitempty"`
+	MaxLabel   int         `json:"max_label,omitempty"`
+	MemoryMax  int64       `json:"memory_max_bytes,omitempty"`
+	MemoryNeed uint64      `json:"memory_need_bytes,omitempty"` // in force; see memory_need_source
 	// learned (the label's p90 peak × 1.25), declared, pinned or cap, and
 	// the label's p90 peak and how many recent tasks it comes from.
 	MemoryNeedSource string `json:"memory_need_source,omitempty"`
@@ -56,11 +59,12 @@ type jobView struct {
 	jobDetail
 }
 
-// What a run runs, where, and how it failed: the argv as submitted, its
-// working directory, and the latest tasks that failed for good, oldest
-// first, with how many more failed. The watch feed sends the command and
-// directory once per connection.
+// What a run runs, where, and how it failed: its run --name, the argv as
+// submitted, its working directory, and the latest tasks that failed for
+// good, oldest first, with how many more failed. The watch feed sends the
+// name, command and directory once per connection.
 type jobDetail struct {
+	Name        string     `json:"name,omitempty"`
 	Command     []string   `json:"command,omitempty"`
 	Dir         string     `json:"dir,omitempty"`
 	CommandMore int        `json:"command_more,omitempty"` // arguments left out to bound the reply
@@ -74,7 +78,7 @@ func (s *server) jobDetail(j *pool.Job, bytes int) jobDetail {
 	if b == nil {
 		return jobDetail{}
 	}
-	var d jobDetail
+	d := jobDetail{Name: j.Name}
 	if b.client != nil {
 		d.Command, d.CommandMore = shownCommand(b.client.Args, bytes)
 		d.Dir = b.client.Dir
@@ -116,6 +120,9 @@ type taskView struct {
 	members   []int
 }
 type snapshot struct {
+	// Always true from a pool. status --json without one prints only
+	// "running": false and the client's version (idleStatus).
+	Running        bool    `json:"running"`
 	NowMS          int64   `json:"now_ms,omitempty"`
 	Starts         *uint64 `json:"starts,omitempty"` // absent from older pools, zero in a fresh pool
 	PoolVersion    string  `json:"pool_version,omitempty"`
@@ -199,7 +206,7 @@ func (s *server) cpuView() cpuView {
 func view(j *pool.Job) jobView {
 	need, from := j.NeedSource()
 	v := jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
-		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Held: j.Blocked(),
+		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), HandedOff: j.HandedOff, Held: j.Blocked(),
 		MemoryNeed: need, MemoryNeedSource: from, DiskNeed: j.DiskNeed}
 	if j.Asked != j.Weight {
 		v.RequestedWeight = j.Asked
@@ -244,7 +251,7 @@ func (s *server) status() *snapshot {
 	now := time.Now()
 	starts, gap := s.starts, p.SoloGap()
 	v := &snapshot{
-		NowMS: now.UnixMilli(), Starts: &starts,
+		Running: true, NowMS: now.UnixMilli(), Starts: &starts,
 		PoolVersion: buildVersion(), PoolRelease: releaseTag, PoolStartedMS: s.began.UnixMilli(),
 		PendingRelease: s.upgrade.Release, UpdateError: s.updateError,
 		Solo: s.soloStatus(), PID: os.Getpid(), Automatic: s.cfg.limit == 0, Idle: durationText(s.cfg.idle),
@@ -289,6 +296,7 @@ func (s *server) status() *snapshot {
 			row.MemoryMax = b.client.MemoryMax
 			row.OutputDir = b.client.outputDir
 			row.Affinity = b.client.Affinity
+			row.OkExits = b.okExits
 		}
 		v.Jobs = append(v.Jobs, row)
 	}
@@ -458,7 +466,13 @@ func (v *snapshot) write(w io.Writer) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(tw, "RUN\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
+	// A NAME column only when a run has a run --name.
+	named := slices.ContainsFunc(v.Jobs, func(j jobView) bool { return j.Name != "" })
+	if named {
+		fmt.Fprintln(tw, "RUN\tJOB\tNAME\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
+	} else {
+		fmt.Fprintln(tw, "RUN\tJOB\tWAITING\tLIVE\tDONE\tFAILED\tHELD BY")
+	}
 	for _, j := range v.Jobs {
 		if j.Solo {
 			j.Label += " [SOLO]"
@@ -479,7 +493,14 @@ func (v *snapshot) write(w io.Writer) {
 		if j.Held == pool.DiskSpace && j.DiskFree != nil {
 			j.Held += fmt.Sprintf(" (%s each, %s free, %s set aside)", bytesText(j.DiskNeed), bytesText(*j.DiskFree), bytesText(j.DiskReserved))
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
+		if j.HandedOff > 0 {
+			j.Held = strings.TrimPrefix(j.Held+fmt.Sprintf(", %d handed off", j.HandedOff), ", ")
+		}
+		if named {
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, cmp.Or(j.Name, "-"), j.Waiting, j.Running, j.Done, j.Failed, j.Held)
+		} else {
+			fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%s\n", j.ID, j.Label, j.Waiting, j.Running, j.Done, j.Failed, j.Held)
+		}
 	}
 	tw.Flush()
 	if len(v.Tasks) == 0 {

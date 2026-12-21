@@ -154,3 +154,77 @@ func (s *server) cancelWaiting(c *client) {
 	s.complete(j)
 	c.finish(reply{Notice: notice})
 }
+
+// handoffView answers set --run --last: what the run will no longer start
+// and the flags that submit exactly those tasks elsewhere.
+type handoffView struct {
+	Run        int    `json:"run"`
+	Last       int    `json:"last"`                 // the highest RIPSAW_INDEX it may still start
+	Dropped    int    `json:"dropped"`              // waiting tasks it will never start
+	From       int    `json:"from,omitempty"`       // the first RIPSAW_INDEX left out
+	To         int    `json:"to,omitempty"`         // the last
+	CountTotal int    `json:"count_total"`          // RIPSAW_COUNT, unchanged
+	Started    int    `json:"started_above"`        // tasks above --last already started here
+	Running    int    `json:"running_above"`        // of those, still running
+	Flags      string `json:"flags,omitempty"`      // --index-base B -n M --count-total N
+	HandedOff  int    `json:"handed_off,omitempty"` // all the run has left out so far
+}
+
+// setLast stops a run from starting any task whose RIPSAW_INDEX is above
+// --last. Waiting tasks above it are left out, counted as handed off, not
+// cancelled. Tasks above it that already started, and their retries, carry
+// on. The reply names the exact range left out, so it can be submitted
+// elsewhere with --index-base, -n and --count-total.
+func (s *server) setLast(c *client) {
+	j := s.pool.Outstanding(c.ID)
+	b := s.jobs[j]
+	if j == nil || b == nil || c.Changes.JobLast == nil {
+		c.finish(reply{Error: fmt.Sprintf("unknown or finished run %d", c.ID), Code: 1})
+		return
+	}
+	base, k := b.client.IndexBase, *c.Changes.JobLast
+	if k < base {
+		c.finish(reply{Error: fmt.Sprintf("run %d numbers its tasks from %d (--index-base %d): --last must be at least %d", j.ID, base+1, base, base), Code: 2})
+		return
+	}
+	end := base + j.Count // the run's last index before this change
+	v := handoffView{Run: j.ID, CountTotal: b.client.countTotal()}
+	for t := range s.procs {
+		if t.Job == j && base+t.Index > k {
+			v.Running++
+		}
+	}
+	v.Dropped, v.Last = s.pool.Last(j, k-base)
+	v.Last += base
+	v.Started = max(0, v.Last-k)
+	v.HandedOff = j.HandedOff
+	if v.Dropped > 0 {
+		v.From, v.To = v.Last+1, end
+		v.Flags = fmt.Sprintf("--index-base %d -n %d --count-total %d", v.Last, v.Dropped, v.CountTotal)
+	}
+	text := lastText(v, k)
+	s.tell(j, text)
+	if s.cfg.trace {
+		s.record("last", nil, 0, fmt.Sprintf(" job=%d last=%d dropped=%d", j.ID, k, v.Dropped))
+	}
+	s.complete(j)
+	c.finish(reply{Notice: text, Handoff: &v})
+}
+
+// lastText says what set --run --last did, ending with the handoff flags.
+func lastText(v handoffView, k int) string {
+	text := fmt.Sprintf("run %d starts no task above RIPSAW_INDEX %d", v.Run, k)
+	switch {
+	case v.Dropped > 0:
+		text += fmt.Sprintf("; left out %s, %d to %d", count(v.Dropped, "waiting task"), v.From, v.To)
+	default:
+		text += "; no waiting task was above it"
+	}
+	if v.Started > 0 {
+		text += fmt.Sprintf("; %s above it had already started here (%d to %d, %d running) and carry on", count(v.Started, "task"), k+1, v.Last, v.Running)
+	}
+	if v.Flags != "" {
+		text += "\nsubmit the rest elsewhere with: " + v.Flags
+	}
+	return text
+}

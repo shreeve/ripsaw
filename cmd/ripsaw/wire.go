@@ -38,9 +38,12 @@ type request struct {
 	// IndexBase+1 and RIPSAW_COUNT is CountTotal.
 	IndexBase  int `json:",omitempty"`
 	CountTotal int `json:",omitempty"`
-	Progress   bool
-	Notices    bool // understands intermediate notices without progress updates
-	Receipt    bool `json:",omitempty"` // wants its job ID before the result
+	// Exit codes that count as success for this run (run --ok-exit), 1 to
+	// 255, unless the pool itself produced the code.
+	OkExit   []int `json:",omitempty"`
+	Progress bool
+	Notices  bool // understands intermediate notices without progress updates
+	Receipt  bool `json:",omitempty"` // wants its job ID before the result
 
 	chunk bool // a fan-out's chunk: mark the admission on stderr
 }
@@ -70,6 +73,9 @@ type reply struct {
 	MaxLabel   int    `json:"max_label,omitempty"`
 	MemoryNeed uint64 `json:"memory_need_bytes,omitempty"`
 	Cancelled  int    `json:"cancelled,omitempty"`
+
+	// What set --run --last left out, and how to submit it elsewhere.
+	Handoff *handoffView `json:"handoff,omitempty"`
 
 	// A jobserver's reading of the pool's CPUs.
 	CPU *cpuReading `json:"cpu,omitempty"`
@@ -213,6 +219,14 @@ func send(c *net.UnixConn, r request) error {
 	if run && (r.IndexBase != 0 || r.CountTotal != 0) {
 		r.Op = "slice"
 	}
+	// An older pool would count an ok exit code as a failure.
+	if run && len(r.OkExit) > 0 {
+		r.Op = "ok-exit"
+	}
+	// An older pool would ignore --last and start every task.
+	if r.Op == "set" && r.Changes.JobLast != nil {
+		r.Op = "set-last"
+	}
 	if _, _, err := c.WriteMsgUnix([]byte{protocol}, rights, nil); err != nil {
 		return err
 	}
@@ -300,7 +314,7 @@ func (c *client) receive() error {
 			c.Op = "set-job"
 		}
 	}
-	if c.Op == "need" || c.Op == "disk-need" || c.Op == "slice" {
+	if c.Op == "need" || c.Op == "disk-need" || c.Op == "slice" || c.Op == "ok-exit" {
 		c.Op = "run" // the request's own Detach applies
 	} else {
 		c.Detach = c.Op == "detach" || c.Op == "detach-after"

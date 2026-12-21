@@ -99,7 +99,8 @@ func until(t *testing.T, condition func(snapshot) bool) snapshot {
 		msg = string(data)
 		// Optional fields omitted on recovery must not survive from a prior poll.
 		last = snapshot{}
-		if err == nil && json.Unmarshal(data, &last) == nil && condition(last) {
+		// Without a pool, status --json prints "running": false.
+		if err == nil && json.Unmarshal(data, &last) == nil && last.Running && condition(last) {
 			return last
 		}
 		time.Sleep(15 * time.Millisecond)

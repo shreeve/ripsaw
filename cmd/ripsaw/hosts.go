@@ -235,9 +235,16 @@ func (v *hostView) query(ctx context.Context, timeout time.Duration) {
 	why := lastLine(stderr.String())
 	var exit *exec.ExitError
 	var s snapshot
+	// From v0.5.1, status without a pool exits 0 with "running": false.
+	// Older clients send no running field with a pool.
+	var probe struct {
+		Running *bool `json:"running"`
+	}
 	switch {
 	case ctx.Err() != nil:
 		v.State, v.Error = "unreachable", fmt.Sprintf("no answer within %s", timeout)
+	case err == nil && json.Unmarshal(out, &probe) == nil && probe.Running != nil && !*probe.Running:
+		v.State, v.Available = "idle", float64(v.CPUs)
 	case err == nil && json.Unmarshal(out, &s) == nil:
 		v.State = "ok"
 		v.fill(s)

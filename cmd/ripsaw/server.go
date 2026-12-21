@@ -79,13 +79,16 @@ type server struct {
 	history      map[int]string // outcomes of recently finished jobs
 	records      *jobLog        // durable record of ended jobs, for ripsaw history
 	standing     *standingStore // weights and learned memory, kept beside the socket
+	idleSet      *time.Duration // set --idle as kept in the state file, if ever set
 }
 type batch struct {
 	submittedMS    int64
 	firstStartMS   int64
 	diskNotified   bool
-	memoryNotified bool // told its submitter that it waits for memory
-	spaceNotified  bool // told its submitter that it waits for disk space
+	memoryNotified bool        // told its submitter that it waits for memory
+	spaceNotified  bool        // told its submitter that it waits for disk space
+	okExits        map[int]int // tasks that ended with a run --ok-exit code, by code
+	okCode         int         // a single task's ok exit code, the client's exit status
 	sums           finishedSums
 	failures       []failure // latest tasks that failed for good
 	solo           *soloView
@@ -118,6 +121,7 @@ type exit struct {
 	code           int
 	cpu            time.Duration
 	peak           uint64 // the largest resident set the kernel saw, in bytes
+	unknown        bool   // no exit status: code is the pool's 125
 	cleanup        error
 	ended          time.Time
 	waited, posted time.Time
@@ -145,7 +149,12 @@ func startBackground(path string) error {
 		return err
 	}
 	// The pool runs without HOME, so the client reads the host's choices.
-	cmd := exec.Command(exe, "serve", "--idle", "1m", "--disk", startupDiskMode(),
+	// Idle exit is 1m unless set --idle kept another in the state file.
+	idle := time.Minute
+	if d := savedIdle(filepath.Join(filepath.Dir(path), standingFile)); d != nil {
+		idle = *d
+	}
+	cmd := exec.Command(exe, "serve", "--idle", idle.String(), "--disk", startupDiskMode(),
 		"--disk-reserve", strconv.FormatUint(startupDiskReserve(), 10))
 	cmd.Dir = "/"
 	cmd.Env = []string{"RIPSAW_HOME=" + strings.TrimSuffix(path, "/pool.sock")}
@@ -272,6 +281,7 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 	s.listener = l
 	s.records = openJobLog(filepath.Join(filepath.Dir(l.Addr().String()), historyFile), cfg.trace)
 	s.standing = openStanding(standingPath(l))
+	s.idleSet = savedIdle(s.standing.path) // kept as it is until set --idle
 	s.starts = cfg.priorStarts
 	s.pool.SetSpaceReserve(cfg.diskReserve)
 	s.pool.ResumeAfter(cfg.priorJobs)
@@ -613,7 +623,11 @@ func (s *server) request(c *client) (stop bool) {
 				s.notifySolo()
 			}
 		}
-		if d.MaxWeight != nil || d.SoloGap != nil {
+		if d.Idle != nil {
+			idle := cfg.idle
+			s.idleSet = &idle // kept for the pools clients start later
+		}
+		if d.MaxWeight != nil || d.SoloGap != nil || d.Idle != nil {
 			s.saveStanding()
 		}
 		if c.Changes.AutoCPUs {
@@ -630,6 +644,8 @@ func (s *server) request(c *client) (stop bool) {
 		c.finish(reply{Status: s.status()})
 	case "set-job", "set-need":
 		s.setJob(c)
+	case "set-last":
+		s.setLast(c)
 	case "cancel-waiting":
 		s.cancelWaiting(c)
 	case "cancel":
@@ -783,6 +799,7 @@ func (s *server) reap(t *pool.Task) {
 	e := exit{task: t, code: 125, ended: time.Now()}
 	e.waited = e.ended
 	if err != nil {
+		e.unknown = true
 		fmt.Fprintf(os.Stderr, "ripsaw: run %d task %d try %d: exit status unavailable: %v\n", t.Job.ID, t.Index, t.Try, err)
 	} else {
 		e.code = ws.ExitStatus()
@@ -861,9 +878,24 @@ func (s *server) finished(e exit) {
 	}
 	delete(s.procs, t)
 	t.Saw(e.peak) // a short task may exit before any sample
+	// The pool counts a run --ok-exit code as success, unless the pool
+	// itself produced the code: a timeout, a cancel, a memory kill, a
+	// failed cleanup or a lost exit status stays a failure.
+	code := e.code
+	if code != 0 && r.stopped == 0 && memory == "" && cleanup == nil && !e.unknown && slices.Contains(b.client.OkExit, code) {
+		code = 0
+		if b.okExits == nil {
+			b.okExits = make(map[int]int)
+		}
+		b.okExits[e.code]++
+		if j.Count == 1 && !j.Cancelled {
+			// The client still exits with the task's own code.
+			b.result.Code, b.okCode = e.code, e.code
+		}
+	}
 	measured := max(t.CPU, e.cpu)
-	b.sums.add(e.ended.Sub(t.Started), measured, e.code)
-	s.finish(t, e.code, e.cpu)
+	b.sums.add(e.ended.Sub(t.Started), measured, code)
+	s.finish(t, code, e.cpu)
 	delete(s.disk.evidence, t)
 	if len(s.procs) == 0 {
 		s.resetDisk()
@@ -878,7 +910,7 @@ func (s *server) finished(e exit) {
 		s.record("exit", t, e.code, fmt.Sprintf(" cpu_us=%d service_us=%d drain_us=%d exit_post_us=%d%s",
 			measured.Microseconds(), t.CPU.Microseconds(), e.posted.Sub(e.waited).Microseconds(), postDelay.Microseconds(), killed))
 	}
-	final := !j.Cancelled && e.code != 0 && t.Try > j.Retries
+	final := !j.Cancelled && code != 0 && t.Try > j.Retries
 	if final {
 		// A program can itself exit 124. Only the pool's final
 		// deadline should produce a timeout diagnostic.
@@ -929,7 +961,7 @@ func (s *server) complete(j *pool.Job) {
 	}
 	b := s.jobs[j]
 	delete(s.jobs, j)
-	if b.cleanup != "" && b.result.Code != 0 && b.result.Error == "" {
+	if b.cleanup != "" && b.failed() && b.result.Error == "" {
 		b.result.Error = "failed tasks include " + b.cleanup
 	}
 	if n := j.Unstarted(); n > 0 && j.Cancelled {

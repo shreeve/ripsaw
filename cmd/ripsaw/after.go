@@ -34,10 +34,16 @@ func outcome(b *batch) string {
 	switch {
 	case b.result.Code == 130 && strings.HasPrefix(b.result.Error, "cancelled"):
 		return "cancelled"
-	case b.result.Code != 0:
+	case b.failed():
 		return "failed"
 	}
 	return "succeeded"
+}
+
+// failed reports a nonzero result that is not a single task's run
+// --ok-exit code, which the client exits with although the run succeeded.
+func (b *batch) failed() bool {
+	return b.result.Code != 0 && (b.okCode == 0 || b.result.Code != b.okCode)
 }
 
 // checkAfter rejects an ID this pool never issued. A job that already

@@ -46,6 +46,8 @@ type changes struct {
 	JobNeed   *uint64 `json:",omitempty"` // bytes, zero removes it
 	JobPinned bool    `json:",omitempty"` // the need ends with !, so learning does not replace it
 	LabelMax  *int    `json:",omitempty"`
+	// The highest RIPSAW_INDEX a run may still start (set --run --last).
+	JobLast *int `json:",omitempty"`
 	// One project's standing weight (request Spec.Project), zero removes it.
 	ProjectWeight *int `json:",omitempty"`
 	// Pool policy kept across restarts in the pool's state file.
@@ -184,7 +186,7 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		maxHelp += "; with --run, that run's --max (0 or none removes it)"
 	}
 	f.Func("max", maxHelp, limit(&values.limit))
-	var run, labelLimit, weight, maxWeight, soloGap int
+	var run, labelLimit, weight, maxWeight, soloGap, last int
 	var label, project string
 	var need uint64
 	var pinned, aliased bool
@@ -236,6 +238,14 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			var err error
 			need, pinned, err = needSize(raw)
 			return err
+		})
+		f.Func("last", "with --run, start no task whose RIPSAW_INDEX is above this, so the rest can run elsewhere; prints the handoff flags", func(raw string) error {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				return errors.New("expected a RIPSAW_INDEX, 0 or more")
+			}
+			last = n
+			return nil
 		})
 		f.Func("label", "old name for --job NAME", jobName)
 		for _, name := range []string{"max-job", "max-label"} {
@@ -342,12 +352,18 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		if project != "" {
 			want = []string{"project", "weight"}
 		}
+		if slices.Contains(seen, "last") {
+			want = []string{"run", "last"}
+		}
 		other := slices.ContainsFunc(seen, func(name string) bool { return !slices.Contains(want, name) })
 		if other || len(seen) < 2 || !slices.Contains(seen, want[0]) {
 			if label != "" && slices.Contains(seen, "max") {
 				return cfg, fail(2, "a job's limit is --max-job: set --job "+label+" --max-job N. --max with --run RUN limits one run")
 			}
-			return cfg, fail(2, "use set --run RUN with --max N, --memory-need SIZE or both, set --job project:name --max-job N, or set --project P --weight N")
+			if slices.Contains(seen, "last") {
+				return cfg, fail(2, "use set --run RUN --last K on its own")
+			}
+			return cfg, fail(2, "use set --run RUN with --max N, --memory-need SIZE or both, set --run RUN --last K, set --job project:name --max-job N, or set --project P --weight N")
 		}
 		if project != "" {
 			r.Spec.Project, r.Changes = project, changes{ProjectWeight: &weight}
@@ -358,6 +374,10 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 			return cfg, -1
 		}
 		r.ID, r.Changes = run, changes{}
+		if slices.Contains(seen, "last") {
+			r.Changes.JobLast = &last
+			return cfg, -1
+		}
 		if slices.Contains(seen, "max") {
 			r.Changes.JobMax = &values.limit
 		}
@@ -374,6 +394,8 @@ func settings(f *flag.FlagSet, args []string, r *request, asJSON *bool) (config,
 		return cfg, fail(2, "--weight needs --project")
 	case slices.Contains(seen, "memory-need"):
 		return cfg, fail(2, "--memory-need needs --run")
+	case slices.Contains(seen, "last"):
+		return cfg, fail(2, "--last needs --run")
 	}
 	if r.Op == "set" && r.Changes == (changes{}) {
 		return cfg, fail(2, "set needs --cpus, --max, --sample, --disk, --disk-reserve, --idle, --max-weight, --solo-gap, --run, --job or --project")

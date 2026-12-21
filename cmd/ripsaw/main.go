@@ -18,15 +18,16 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
 const usage = `Ripsaw • run commands against a shared CPU budget
 
-  ripsaw run [-j project:name] [-n count] [--max live] [--max-job live]
-             [-r retries] [-t duration] [--weight n] [--memory-max size]
-             [--memory-need size[!]] [--disk-need size] [--on cpus]
+  ripsaw run [-j project:name] [--name text] [-n count] [--max live] [--max-job live]
+             [-r retries] [--ok-exit codes] [-t duration] [--weight n]
+             [--memory-max size] [--memory-need size[!]] [--disk-need size] [--on cpus]
              [--solo [--why reason]] [--after RUN]... [--jobserver [--jobserver-max n]]
              [--progress | --detach] -- command [args...]
   ripsaw run --host NAME|auto [--tag T]... [--dir D] [run options] -- command [args...]
@@ -40,6 +41,7 @@ const usage = `Ripsaw • run commands against a shared CPU budget
   ripsaw set [--cpus n|auto] [--max n] [--sample 100ms] [--idle 1m] [--disk auto|observe|off]
              [--disk-reserve size|none] [--max-weight n] [--solo-gap pct] [--json]
   ripsaw set --run RUN [--max n|none] [--memory-need size[!]|none]
+  ripsaw set --run RUN --last K [--json]
   ripsaw set --job project:name --max-job n|none
   ripsaw set --project name --weight n|none
   ripsaw serve [--cpus n|auto] [--max n] [--sample 100ms] [--idle 0] [--disk auto|observe|off] [--trace]
@@ -201,6 +203,11 @@ func cli(args []string) int {
 		for _, name := range []string{"j", "job", "l", "label"} {
 			f.StringVar(&s.Label, name, "", "job name, project:name (default: the git project and the command's name)")
 		}
+		f.StringVar(&s.Name, "name", "", fmt.Sprintf("this run's own name in status and history, such as a test case, up to %d bytes; the job stays the same", pool.MaxName))
+		f.Func("ok-exit", "exit codes that count as success for this run, e.g. 1,2,134: done, not failed, not retried, and a sample for learned memory (the client still exits with a single task's own code)", func(value string) (err error) {
+			r.OkExit, err = okCodes(value)
+			return err
+		})
 		f.IntVar(&s.Count, "n", 1, "number of tasks")
 		f.IntVar(&s.Max, "max", 0, "at most this many live tasks for this run (zero for no limit)")
 		for _, name := range []string{"max-job", "max-label"} {
@@ -348,6 +355,9 @@ func cli(args []string) int {
 				fmt.Println("Pool   not running")
 				return 0
 			}
+			if r.Op == "status" {
+				return noPool(asJSON)
+			}
 			return fail(1, "no running pool")
 		}
 		return fail(1, err)
@@ -373,6 +383,28 @@ func cli(args []string) int {
 	return saved(r, code)
 }
 
+// noPool answers status when no pool runs. That is normal: an idle pool
+// exits, and none runs after a reboot until the first run starts one.
+func noPool(asJSON bool) int {
+	if !asJSON {
+		fmt.Println("No pool running; the next ripsaw run starts one.")
+		return 0
+	}
+	v := idleStatus{ClientVersion: buildVersion(), ClientRelease: releaseTag}
+	if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
+		return fail(1, err)
+	}
+	return 0
+}
+
+// idleStatus is status --json without a pool. running tells it from a
+// pool's status, which always has "running": true.
+type idleStatus struct {
+	Running       bool   `json:"running"`
+	ClientVersion string `json:"client_version"`
+	ClientRelease string `json:"client_release,omitempty"`
+}
+
 // saved keeps a reserve the pool accepted for later pools. The client
 // saves it: a pool it starts runs without HOME and cannot find the file.
 func saved(r request, code int) int {
@@ -392,6 +424,12 @@ func validate(r request) error {
 	}
 	if r.Why != "" && (!j.Solo || strings.TrimSpace(r.Why) == "" || len(r.Why) > 256 || strings.IndexFunc(r.Why, unicode.IsControl) >= 0) {
 		return errors.New("--why needs --solo and a single line of text up to 256 bytes")
+	}
+	if len(j.Name) > pool.MaxName || strings.IndexFunc(j.Name, unicode.IsControl) >= 0 || !utf8.ValidString(j.Name) {
+		return fmt.Errorf("--name is one line of text up to %d bytes", pool.MaxName)
+	}
+	if len(r.OkExit) > 256 || slices.ContainsFunc(r.OkExit, func(code int) bool { return code < 1 || code > 255 }) {
+		return errors.New("--ok-exit takes exit codes from 0 to 255")
 	}
 	if len(j.After) > 64 {
 		return errors.New("at most 64 --after runs")
@@ -423,6 +461,23 @@ func validate(r request) error {
 		return errors.New("expected a project:name job name")
 	}
 	return nil
+}
+
+// okCodes reads run --ok-exit: exit codes from 0 to 255, separated by
+// commas. 0 always counts as success and is left out.
+func okCodes(value string) ([]int, error) {
+	var codes []int
+	for _, field := range strings.Split(value, ",") {
+		code, err := strconv.Atoi(strings.TrimSpace(field))
+		if err != nil || code < 0 || code > 255 {
+			return nil, errors.New("expected exit codes from 0 to 255, such as 1,2,134")
+		}
+		if code != 0 && !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
+	}
+	slices.Sort(codes)
+	return codes, nil
 }
 
 // validJob reports whether label is a job name: project:name, one line of
@@ -500,6 +555,12 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			}
 			continue
 		}
+		if msg.Handoff != nil && asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(msg.Handoff); err != nil {
+				return fail(1, err)
+			}
+			return msg.Code
+		}
 		if msg.Notice != "" {
 			if r.Progress {
 				fmt.Fprintln(os.Stderr)
@@ -528,6 +589,12 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 			fmt.Fprintln(os.Stderr)
 		}
 		if msg.Error != "" {
+			if len(r.OkExit) > 0 && msg.Code == 2 && (msg.Error == "unknown operation" || msg.Error == "unexpected file descriptors") {
+				return fail(2, "the running pool does not support --ok-exit. Check ripsaw version")
+			}
+			if r.Changes.JobLast != nil && msg.Code == 2 && msg.Error == "unknown operation" {
+				return fail(2, "the running pool does not support --last. Check ripsaw version")
+			}
 			// First: these send the request as set-weights, which an older
 			// pool refuses whatever else it carries.
 			if r.Changes.weights() && msg.Code == 2 && msg.Error == "unknown operation" {
@@ -591,6 +658,7 @@ func call(c *net.UnixConn, r request, asJSON bool) int {
 				return msg.Code
 			}
 			if asJSON {
+				v.Running = true // a pool before v0.5.1 sends no running field
 				v.ClientVersion = buildVersion()
 				v.ClientRelease = releaseTag
 				if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {

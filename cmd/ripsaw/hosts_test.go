@@ -138,9 +138,9 @@ func hostPool(t *testing.T, base, name string, cpus int) {
 		cmd.Wait()
 	})
 	for stop := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		c := command("status")
+		c := command("status", "--json")
 		c.Env = cmd.Env
-		if c.Run() == nil {
+		if out, err := c.Output(); err == nil && strings.Contains(string(out), `"running":true`) {
 			return
 		}
 		if time.Now().After(stop) {

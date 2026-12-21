@@ -16,7 +16,7 @@ import (
 )
 
 // The pool's standing state outlives the pool: set --project weights,
-// --max-weight, --solo-gap and what each label's tasks used. It lives
+// --max-weight, --solo-gap, --idle and what each label's tasks used. It lives
 // beside the socket, so each RIPSAW_HOME keeps its own, and the pool
 // writes it itself: it needs no HOME. A handover carries it in the
 // handover state instead. A file that cannot be read means the defaults:
@@ -25,6 +25,15 @@ import (
 // one, so the owner can still see what was lost.
 const standingFile = "state.json"
 
+// stateFile is state.json: the pool's standing state and set --idle.
+type stateFile struct {
+	pool.Standing
+	// set --idle in milliseconds, 0 for never; absent until set. A pool
+	// that a client starts on demand exits after it, 1m if absent. An
+	// explicit serve --idle wins.
+	IdleMS *int64 `json:"idle_ms,omitempty"`
+}
+
 // standingEvery bounds how often learning rewrites the file.
 const standingEvery = 10 * time.Second
 
@@ -32,13 +41,13 @@ const standingEvery = 10 * time.Second
 // scheduler only queues a copy and never waits for the disk.
 type standingStore struct {
 	path  string
-	queue chan pool.Standing
+	queue chan stateFile
 	done  chan struct{}
 	last  time.Time // when the loop last queued a copy
 }
 
 func openStanding(path string) *standingStore {
-	w := &standingStore{path: path, queue: make(chan pool.Standing, 1), done: make(chan struct{})}
+	w := &standingStore{path: path, queue: make(chan stateFile, 1), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		for st := range w.queue {
@@ -51,7 +60,7 @@ func openStanding(path string) *standingStore {
 }
 
 // save queues st, replacing a copy not yet written.
-func (w *standingStore) save(st pool.Standing) {
+func (w *standingStore) save(st stateFile) {
 	w.last = time.Now()
 	for {
 		select {
@@ -78,7 +87,7 @@ func (w *standingStore) close() {
 // writeStanding replaces the file whole: the new contents reach the disk
 // before the rename, and the rename before it returns, so a power loss
 // leaves the old file or the new one, never an empty one.
-func writeStanding(path string, st pool.Standing) error {
+func writeStanding(path string, st stateFile) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -113,8 +122,8 @@ func writeStanding(path string, st pool.Standing) error {
 // readStanding decodes the file. A value of the wrong type leaves that
 // field at its default and is reported with the rest decoded; broken JSON
 // gives nothing.
-func readStanding(path string) (pool.Standing, error) {
-	var st pool.Standing
+func readStanding(path string) (stateFile, error) {
+	var st stateFile
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil
@@ -126,9 +135,20 @@ func readStanding(path string) (pool.Standing, error) {
 	err = json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&st)
 	var typed *json.UnmarshalTypeError
 	if err != nil && !errors.As(err, &typed) {
-		return pool.Standing{}, err
+		return stateFile{}, err
 	}
 	return st, err
+}
+
+// savedIdle is the set --idle kept in the state file, if any. A file that
+// cannot be read, or a negative value, gives none.
+func savedIdle(path string) *time.Duration {
+	st, _ := readStanding(path)
+	if st.IdleMS == nil || *st.IdleMS < 0 {
+		return nil
+	}
+	d := time.Duration(*st.IdleMS) * time.Millisecond
+	return &d
 }
 
 // loadStanding reads the state file into a new pool. What is valid
@@ -136,7 +156,7 @@ func readStanding(path string) (pool.Standing, error) {
 // moved to state.json.bad, and the one line returned says so.
 func loadStanding(p *pool.Pool, path string) string {
 	st, err := readStanding(path)
-	if err = errors.Join(err, p.SetStanding(st)); err == nil {
+	if err = errors.Join(err, p.SetStanding(st.Standing)); err == nil {
 		return ""
 	}
 	var why []string
@@ -171,7 +191,12 @@ func (s *server) loadStanding() {
 // saveStanding queues the state at once, after a setting changed.
 func (s *server) saveStanding() {
 	if s.standing != nil {
-		s.standing.save(s.pool.Standing())
+		st := stateFile{Standing: s.pool.Standing()}
+		if d := s.idleSet; d != nil {
+			ms := d.Milliseconds()
+			st.IdleMS = &ms
+		}
+		s.standing.save(st)
 	}
 }
 

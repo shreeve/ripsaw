@@ -46,6 +46,7 @@ type watchJob struct {
 	watchTimes
 	ID     int    `json:"id"`
 	Label  string `json:"label"`
+	Name   string `json:"name,omitempty"` // run --name
 	Total  int    `json:"total"`
 	Done   int    `json:"done"`
 	Failed int    `json:"failed"`
@@ -207,12 +208,12 @@ func (h *watchHub) finished(j *pool.Job, b *batch) {
 	result := b.result
 	if (j.Cancelled || j.Dropped > 0) && result.Code == 130 {
 		status = "cancelled"
-	} else if result.Code != 0 || result.Error != "" || j.Failed != 0 {
+	} else if b.failed() || result.Error != "" || j.Failed != 0 {
 		status = "failure"
 	}
 	e := watchEvent{Type: "job_finished", Time: time.Now().UnixMilli(), Job: &watchJob{
 		watchTimes: b.watchTimes(),
-		ID:         j.ID, Label: j.Label, Total: j.Count, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Result: status, Code: result.Code,
+		ID:         j.ID, Label: j.Label, Name: j.Name, Total: j.Count, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), Result: status, Code: result.Code,
 	}}
 	for w := range h.clients {
 		w.offer(e)

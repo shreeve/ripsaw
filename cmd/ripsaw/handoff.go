@@ -130,6 +130,8 @@ type savedJob struct {
 	HostWide       string        `json:"host_wide,omitempty"` // why a solo given --on has the whole pool
 	PID            int           `json:"pid,omitempty"`       // the submitting client
 	CancelledBy    *jobActor     `json:"cancelled_by,omitempty"`
+	OkExits        map[int]int   `json:"ok_exits,omitempty"` // tasks that ended with a run --ok-exit code
+	OkCode         int           `json:"ok_code,omitempty"`  // a single task's ok exit code
 }
 
 type savedSums struct {
@@ -153,9 +155,10 @@ type savedTask struct {
 }
 
 type savedExit struct {
-	Code  int           `json:"code"`
-	CPU   time.Duration `json:"cpu"`
-	Ended time.Time     `json:"ended"`
+	Code    int           `json:"code"`
+	CPU     time.Duration `json:"cpu"`
+	Ended   time.Time     `json:"ended"`
+	Unknown bool          `json:"unknown,omitempty"` // no exit status, so code is the pool's 125
 }
 
 // save stops every client goroutine's use of its connection and files and
@@ -185,7 +188,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		}
 		v := savedTask{PID: r.pid, Group: r.group.Dir(), Deadline: r.deadline, Stopped: r.stopped, StoppedAt: r.stoppedAt, Moved: r.moved}
 		if e := r.reaped; e != nil {
-			v.Reaped = &savedExit{e.code, e.cpu, e.ended}
+			v.Reaped = &savedExit{e.code, e.cpu, e.ended, e.unknown}
 		}
 		st.Tasks = append(st.Tasks, v)
 	}
@@ -198,7 +201,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		v := savedJob{ID: j.ID, Request: c.request, OutputDir: c.outputDir, Conn: -1, SubmittedMS: b.submittedMS,
 			FirstStartMS: b.firstStartMS, DiskNotified: b.diskNotified, MemoryNotified: b.memoryNotified, SpaceNotified: b.spaceNotified, Solo: b.solo, Code: b.result.Code,
 			Error: b.result.Error, Cleanup: b.cleanup, Failures: b.failures, After: b.after, HostWide: b.hostWide, Files: []int{},
-			PID: b.pid, CancelledBy: b.cancelledBy,
+			PID: b.pid, CancelledBy: b.cancelledBy, OkExits: b.okExits, OkCode: b.okCode,
 			Sums: savedSums{b.sums.n, b.sums.fast, b.sums.wall, b.sums.cpu, b.sums.belowSince}}
 		if !c.Detach && c.conn != nil {
 			if f, err := c.conn.File(); err == nil {
@@ -423,7 +426,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 		}
 		s.jobs[j] = &batch{client: c, submittedMS: v.SubmittedMS, firstStartMS: v.FirstStartMS, diskNotified: v.DiskNotified, memoryNotified: v.MemoryNotified, spaceNotified: v.SpaceNotified,
 			solo: v.Solo, result: reply{Code: v.Code, Error: v.Error}, cleanup: v.Cleanup, failures: v.Failures,
-			after: v.After, hostWide: v.HostWide, pid: v.PID, cancelledBy: v.CancelledBy,
+			after: v.After, hostWide: v.HostWide, pid: v.PID, cancelledBy: v.CancelledBy, okExits: v.OkExits, okCode: v.OkCode,
 			sums: finishedSums{v.Sums.N, v.Sums.Fast, v.Sums.Wall, v.Sums.CPU, v.Sums.BelowSince}}
 		var conn *net.UnixConn
 		if v.Conn >= 0 {
@@ -476,7 +479,7 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 			r.timer = time.AfterFunc(time.Until(r.deadline), func() { s.post(deadline{t, false}) })
 		}
 		if e := v.Reaped; e != nil {
-			x := exit{task: t, code: e.Code, cpu: e.CPU, ended: e.Ended}
+			x := exit{task: t, code: e.Code, cpu: e.CPU, ended: e.Ended, unknown: e.Unknown}
 			r.reaped = &x
 			if r.group != nil {
 				group := r.group

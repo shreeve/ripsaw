@@ -107,7 +107,7 @@ func TestSetStartsAndReuses(t *testing.T) {
 	t.Cleanup(func() { command("stop").Run() })
 	check(t, 2, "set", "--cpus", "0")
 	check(t, 2, "set")
-	check(t, 1, "status")
+	check(t, 0, "status")
 	a := readSettings(t, "set", "--cpus", "1", "--max", "3")
 	b := readSettings(t, "status")
 	if a["pid"] == nil || a["pid"] != b["pid"] || b["budget"] != float64(1) || b["max_live"] != float64(3) {

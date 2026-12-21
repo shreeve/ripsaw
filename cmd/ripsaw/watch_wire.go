@@ -48,7 +48,7 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 	host, _ := os.Hostname()
 	hello := watchEvent{Type: "hello", Time: initial.Time, watchHello: &watchHello{
 		Version: buildVersion(), Release: releaseTag, Started: s.began.UnixMilli(), Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
-		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus", "job_facts", "run_dir"},
+		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus", "job_facts", "run_dir", "run_name"},
 	}}
 	if hello.OS == "linux" {
 		hello.Capabilities = append(hello.Capabilities, "rates")
@@ -188,9 +188,9 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 			return jobDetail{}
 		}
 		if sent[id] || id == 0 {
-			d.Command, d.CommandMore, d.Dir = nil, 0, ""
+			d.Name, d.Command, d.CommandMore, d.Dir = "", nil, 0, ""
 		}
-		size := len(d.Failures)*24 + len(d.Dir)
+		size := len(d.Failures)*24 + len(d.Dir) + len(d.Name)
 		for _, f := range d.Failures {
 			size += len(f.Error)
 		}
@@ -201,7 +201,7 @@ func trimDetail(e watchEvent, sent map[int]bool, budget int) (watchEvent, []int)
 			return jobDetail{Share: d.Share}
 		}
 		budget -= size
-		if d.Command != nil || d.Dir != "" {
+		if d.Command != nil || d.Dir != "" || d.Name != "" {
 			carried = append(carried, id)
 		}
 		return d

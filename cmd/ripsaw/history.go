@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +33,7 @@ type jobRecord struct {
 	// history --json fills it in.
 	Run       int       `json:"run,omitempty"`
 	Label     string    `json:"label"`
+	Name      string    `json:"name,omitempty"` // run --name
 	Args      []string  `json:"argv"`
 	Dir       string    `json:"dir"`
 	Submitted time.Time `json:"submitted"`
@@ -41,10 +44,14 @@ type jobRecord struct {
 	Count   int        `json:"count"`
 	Done    int        `json:"done"`
 	Failed  int        `json:"failed"`
-	Outcome string     `json:"outcome"` // succeeded, failed or cancelled
-	Code    int        `json:"exit_code"`
-	Reason  string     `json:"reason,omitempty"` // the job's error, such as who cancelled it
-	PID     int        `json:"pid,omitempty"`    // the submitting client, if the kernel said
+	// Tasks set --run --last left out, and tasks that ended with a run
+	// --ok-exit code, by code (Done counts them).
+	HandedOff int         `json:"handed_off,omitempty"`
+	OkExits   map[int]int `json:"ok_exits,omitempty"`
+	Outcome   string      `json:"outcome"` // succeeded, failed or cancelled
+	Code      int         `json:"exit_code"`
+	Reason    string      `json:"reason,omitempty"` // the job's error, such as who cancelled it
+	PID       int         `json:"pid,omitempty"`    // the submitting client, if the kernel said
 	// The client that ran cancel or cancel --waiting, if any.
 	CancelledBy *jobActor `json:"cancelled_by,omitempty"`
 	// The largest memory peak of any of its tasks, and the p90 of its
@@ -160,8 +167,8 @@ func (s *server) recordJob(j *pool.Job, b *batch) {
 		started = &t
 	}
 	peak, p90 := j.MemoryPeaks()
-	s.records.add(jobRecord{ID: j.ID, Run: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Args: clipArgs(c.Args), Dir: c.Dir,
-		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed,
+	s.records.add(jobRecord{ID: j.ID, Run: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Name: j.Name, Args: clipArgs(c.Args), Dir: c.Dir,
+		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed, HandedOff: j.HandedOff, OkExits: b.okExits,
 		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy})
 }
 
@@ -269,7 +276,13 @@ func historyCLI(f *flag.FlagSet, args []string) int {
 // and the start of the command.
 func printHistory(w io.Writer, records []jobRecord) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "RUN\tOUTCOME\tENDED\tJOB\tDIR\tCOMMAND")
+	// A NAME column only when a run has a run --name.
+	named := slices.ContainsFunc(records, func(r jobRecord) bool { return r.Name != "" })
+	if named {
+		fmt.Fprintln(tw, "RUN\tOUTCOME\tENDED\tJOB\tNAME\tDIR\tCOMMAND")
+	} else {
+		fmt.Fprintln(tw, "RUN\tOUTCOME\tENDED\tJOB\tDIR\tCOMMAND")
+	}
 	for _, r := range records {
 		how := r.Outcome
 		if r.Outcome == "failed" {
@@ -279,7 +292,11 @@ func printHistory(w io.Writer, records []jobRecord) {
 		if len(cmd) > 60 {
 			cmd = append(cmd[:57], []rune("...")...)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", r.ID, how, clock(r.Ended), r.Label, homeShort(r.Dir), string(cmd))
+		job := r.Label
+		if named {
+			job += "\t" + cmp.Or(r.Name, "-")
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", r.ID, how, clock(r.Ended), job, homeShort(r.Dir), string(cmd))
 	}
 	tw.Flush()
 }
@@ -290,6 +307,9 @@ func (r jobRecord) write(w io.Writer) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	row := func(name, format string, v ...any) {
 		fmt.Fprintf(tw, "  %s\t"+format+"\n", append([]any{name}, v...)...)
+	}
+	if r.Name != "" {
+		row("name", "%s", r.Name)
 	}
 	row("command", "%s", commandLine(r.Args))
 	row("dir", "%s", r.Dir)
@@ -305,7 +325,14 @@ func (r jobRecord) write(w io.Writer) {
 		row("started", "never")
 		row("ended", "%s, %s after submission", clock(r.Ended), r.Ended.Sub(r.Submitted).Round(time.Second))
 	}
-	row("tasks", "%d: %d done, %d failed", r.Count, r.Done, r.Failed)
+	tasks := fmt.Sprintf("%d: %d done, %d failed", r.Count, r.Done, r.Failed)
+	if text := okText(r.OkExits); text != "" {
+		tasks = fmt.Sprintf("%d: %d done (%s), %d failed", r.Count, r.Done, text, r.Failed)
+	}
+	if r.HandedOff > 0 {
+		tasks += fmt.Sprintf(", %d handed off (set --last)", r.HandedOff)
+	}
+	row("tasks", "%s", tasks)
 	if r.Reason != "" {
 		row("reason", "%s", r.Reason)
 	}
@@ -316,6 +343,16 @@ func (r jobRecord) write(w io.Writer) {
 		row("memory", "peak %s, p90 %s", bytesText(r.MemoryPeak), bytesText(r.MemoryP90))
 	}
 	tw.Flush()
+}
+
+// okText names the tasks that ended with a run --ok-exit code:
+// "3 exited 134, 1 exited 2".
+func okText(codes map[int]int) string {
+	var out []string
+	for _, code := range slices.Sorted(maps.Keys(codes)) {
+		out = append(out, fmt.Sprintf("%d exited %d", codes[code], code))
+	}
+	return strings.Join(out, ", ")
 }
 
 func clock(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
