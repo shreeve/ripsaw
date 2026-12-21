@@ -253,7 +253,7 @@ struct Tray: View {
                 }
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Pair("Running",r.pool.live.formatted()).frame(height:30)
-                Pair("Jobs","\(decimal(r.used == nil ? nil : m.session.history.steady { $0.used })) of " + taskCount(r.pool.budget,"CPU")).frame(height:30)
+                Pair("Jobs","\(r.used == nil ? "~" + decimal(r.usedAtLeast) : decimal(m.session.history.steady { $0.used })) of " + taskCount(r.pool.budget,"CPU")).frame(height:30)
                 Pair("Waiting",r.pool.queued.formatted()).frame(height:30)
                 Ink.line.frame(height:1).padding(.vertical,15)
                 Text(s.exclusive ? "Only \(s.label) can start tasks on this host. Other runs resume when it finishes." : "Ripsaw is clearing the host for a solo run. Running tasks keep running.")

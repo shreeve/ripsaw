@@ -117,18 +117,22 @@ struct CPUNow: Equatable {
     let other, idle: Double
     /// Host busy as a fraction of its CPUs.
     let busy: Double
+    /// Jobs is a lower bound: some task is too new to measure.
+    var estimated = false
 
+    /// Every group counts: a group with a task too new to measure adds what
+    /// its measured tasks use, so Jobs is a lower bound, never a group short.
     static func make(_ h: History, _ r: Reading) -> CPUNow? {
         guard let host = r.system.host, host.cpus > 0 else { return nil }
         let steady = h.steady
         let cpus = Double(host.cpus)
         let usage = (steady { $0.system.host?.busy } ?? host.busy) / cpus
-        let recent = h.values.last { $0.used != nil && r.date.timeIntervalSince($0.date) < 15 }
-        let measured = r.groups.compactMap(\.cpus)
-        let pool = (r.used != nil ? steady { $0.used } : nil) ?? r.used ?? recent?.used ?? (measured.isEmpty ? nil : measured.reduce(0,+))
+        let exact = r.used != nil
+        let pool = (exact ? steady { $0.used } : steady { $0.used ?? $0.usedAtLeast }) ?? r.usedAtLeast
         let idle = (min(cpus,max(0,steady { $0.system.host?.idle } ?? host.idle)) * 10).rounded() / 10
-        let jobs = pool.map { (min(cpus - idle,max(0,$0)) * 10).rounded() / 10 }
-        return CPUNow(cpus:host.cpus,jobs:jobs,other:max(0,cpus - idle - (jobs ?? 0)),idle:idle,busy:min(1,max(0,usage)))
+        let jobs = (min(cpus - idle,max(0,pool)) * 10).rounded() / 10
+        return CPUNow(cpus:host.cpus,jobs:jobs,other:max(0,cpus - idle - jobs),idle:idle,busy:min(1,max(0,usage)),
+                      estimated:!exact)
     }
 }
 
@@ -171,7 +175,8 @@ struct Spark: Equatable {
         return make(h.values,end:end,buckets:buckets) { r in
             guard let host = r.system.host else { return nil }
             let busy = min(Double(host.cpus),max(0,host.busy))
-            if let used = r.used { jobs = used }
+            // A partial reading still updates the floor when it has measured work.
+            if let used = r.used { jobs = used } else if r.usedAtLeast > 0 { jobs = r.usedAtLeast }
             let j = min(busy,max(0,jobs))
             return (j,busy - j)
         }
@@ -341,7 +346,7 @@ struct HostCard {
     private static func detail(_ r: Reading, cpu: CPUNow?, disk: Double?, network: Double?) -> String {
         var lines = [String]()
         if let c = cpu {
-            lines.append("Jobs \(c.jobs.map { String(format:"%.1f",$0) } ?? "—") · Other \(String(format:"%.1f",c.other)) · Idle \(String(format:"%.1f",c.idle)) CPUs")
+            lines.append("Jobs \(c.estimated ? "~" : "")\(c.jobs.map { String(format:"%.1f",$0) } ?? "—") · Other \(String(format:"%.1f",c.other)) · Idle \(String(format:"%.1f",c.idle)) CPUs")
         }
         let s = r.system
         var diskLine = "Disk: " + (s.disk_state ?? "not measured")

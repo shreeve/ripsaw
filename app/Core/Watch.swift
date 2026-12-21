@@ -15,6 +15,8 @@ struct WatchFrame: Decodable {
         let jobs, running, waiting: Int
         var groups: Int?
         var cpus: Double?
+        /// While cpus is null: what the overflow's measured tasks use (v0.5.2).
+        var cpus_measured: Double?
     }
     struct Row: Decodable {
         let label: String
@@ -100,9 +102,11 @@ struct WatchFrame: Decodable {
         }
         var rows = try groups.map { try $0.group() }
         if omitted.jobs > 0 {
-            rows.append(Group(label: "More jobs", jobs: omitted.jobs, live: omitted.running,
-                              queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
-                              holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true))
+            var more = Group(label: "More jobs", jobs: omitted.jobs, live: omitted.running,
+                             queued: omitted.waiting, cpus: omitted.running == 0 ? 0 : omitted.cpus,
+                             holds: omitted.waiting > 0 ? ["unreported": omitted.waiting] : [:], other: true)
+            if more.cpus == nil { more.cpus_measured = omitted.cpus_measured }
+            rows.append(more)
         }
         var p = Pool(pid: pid, budget: budget, balance: balance, charge: Double(budget) - balance,
                      max_live: max_live, sample_ms: sample_ms, jobs: counts.jobs,

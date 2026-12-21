@@ -377,7 +377,13 @@ struct Group: Codable, Identifiable {
         jobs += item.jobs
         live += item.live
         queued += item.queued
-        if let a = cpus, let b = item.cpus { cpus = a + b } else { cpus = nil }
+        if let a = cpus, let b = item.cpus { cpus = a + b; cpus_measured = nil }
+        else {
+            // What the measured tasks of both use, a lower bound.
+            let part = (cpus ?? cpus_measured ?? 0) + (item.cpus ?? item.cpus_measured ?? 0)
+            cpus = nil
+            cpus_measured = part > 0 || cpus_measured != nil || item.cpus_measured != nil ? part : nil
+        }
         for (key, value) in item.holds { holds[key, default: 0] += value }
     }
 }
@@ -482,14 +488,23 @@ struct Reading: Identifiable {
         guard groups.allSatisfy({ $0.cpus != nil }) else { return nil }
         return groups.reduce(0) { $0 + ($1.cpus ?? 0) }
     }
+    /// Jobs' CPUs, at least: each group's total, or while some of its tasks
+    /// are too new to measure, what its measured tasks use. Equal to `used`
+    /// when every group is measured. A host starting short tasks all the
+    /// time always has one unmeasured, and dropping whole groups for it
+    /// moved most of dude's jobs into Other (Jobs 3.8, Other 11.8).
+    var usedAtLeast: Double {
+        groups.reduce(0) { $0 + Swift.max(0,$1.cpus ?? $1.cpus_measured ?? 0) }
+    }
 
-    // Only measured work contributes to the stack. Never infer a missing
-    // band's height from another workload or expose a subtotal as pool use.
+    // Only measured work contributes to the stack: a group's total, or its
+    // measured tasks while others are new. Never infer a missing band's
+    // height from another workload or expose a subtotal as pool use.
     func cpuBand(_ band: Int) -> ClosedRange<Double>? {
         var base = 0.0, amount = 0.0
         var measured = false
         for group in groups {
-            guard let rate = group.cpus, rate >= 0 else { continue }
+            guard let rate = group.cpus ?? group.cpus_measured, rate >= 0 else { continue }
             let index = group.band ?? 6
             if index < band { base += rate }
             if index == band {
@@ -559,8 +574,11 @@ struct Snapshot {
             let present = a.count == j.running && a.allSatisfy { $0.measured != nil }
             let cpu = present ? a.reduce(0) { $0 + $1.cpus } : nil
             let holds = j.waiting > 0 ? [j.held ?? "unreported":j.waiting] : [:]
-            labels[j.label, default: Group(label: j.label)].combine(
-                Group(label: j.label, jobs: 1, live: j.running, queued: j.waiting, cpus: cpu, holds: holds))
+            var g = Group(label: j.label, jobs: 1, live: j.running, queued: j.waiting, cpus: cpu, holds: holds)
+            if cpu == nil, a.contains(where: { $0.measured != nil }) {
+                g.cpus_measured = a.reduce(0) { $0 + ($1.measured ?? 0) }
+            }
+            labels[j.label, default: Group(label: j.label)].combine(g)
             queued += j.waiting
         }
         let sorted = labels.values.sorted {

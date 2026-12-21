@@ -336,3 +336,34 @@ func TestWatchMeasuredCPUs(t *testing.T) {
 		t.Fatal("one pending", g.CPUs, g.Measured)
 	}
 }
+
+// Tasks of jobs past the sixteen listed still count. On dude a "More jobs"
+// row of 59 running tasks read ~0.0 CPUs and its work showed as Other.
+func TestWatchOverflowCPU(t *testing.T) {
+	s := observationPool(40)
+	now := time.Now()
+	for i := range 20 {
+		s.pool.Add(pool.Spec{Label: fmt.Sprintf("rig:unit/%02d", i), Count: 1})
+	}
+	var rest []*pool.Task
+	for task := s.pool.Next(now); task != nil; task = s.pool.Next(now) {
+		task.Pending, task.Rate = false, 0.5
+		if task.Job.Label >= "rig:unit/16" {
+			rest = append(rest, task)
+		}
+	}
+	v := s.overview(now)
+	if len(v.Groups) != watchGroupLimit || v.Omitted.Running != 4 || len(rest) != 4 ||
+		v.Omitted.CPUs == nil || *v.Omitted.CPUs != 2 || v.Omitted.Measured != nil {
+		t.Fatal(v.Omitted, len(rest))
+	}
+	rest[0].Pending = true
+	v = s.overview(now)
+	if v.Omitted.CPUs != nil || v.Omitted.Measured == nil || *v.Omitted.Measured != 1.5 {
+		t.Fatal(v.Omitted)
+	}
+	data, err := json.Marshal(v.Omitted)
+	if err != nil || !bytes.Contains(data, []byte(`"cpus_measured":1.5`)) || bytes.Contains(data, []byte(`"cpus":`)) {
+		t.Fatal(string(data), err)
+	}
+}

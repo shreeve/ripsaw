@@ -207,4 +207,71 @@ final class FleetTests: XCTestCase {
                             now:Date(timeIntervalSince1970:Double(end)/1000))
         XCTAssertEqual(card.cpuText,"96 CPUs · 64 budget")
     }
+
+    /// dude, 2026-12-21: dozens of one-task runs, one always too new to
+    /// measure, and 59 more in the overflow row. Every group still counts.
+    func testJobsCountPendingAndOverflowGroups() throws {
+        let frame = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":\#(end),"pid":3,"budget":18,"balance":2,"max_live":90,"sample_ms":100,"starts":9,"host":{"cpus":18,"busy":15.6,"idle":2.4},"memory":{"state":"normal"},"memory_pressure":false,"solo":null,"counts":{"jobs":62,"running":62,"waiting":0},"groups":[{"label":"a","jobs":1,"running":1,"waiting":0,"cpus":0.5,"holds":{}},{"label":"b","jobs":1,"running":1,"waiting":0,"cpus":null,"cpus_measured":0.3,"holds":{}},{"label":"c","jobs":1,"running":1,"waiting":0,"cpus":null,"holds":{}}],"omitted":{"groups":59,"jobs":59,"running":59,"waiting":0,"cpus_measured":11}}"#
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
+        let more = try XCTUnwrap(r.groups.last)
+        XCTAssertEqual(more.other,true)
+        XCTAssertNil(more.cpus)
+        XCTAssertEqual(more.cpus_measured,11)
+        XCTAssertNil(r.used)
+        XCTAssertEqual(r.usedAtLeast,11.8,accuracy:1e-9)
+
+        let now = try XCTUnwrap(CPUNow.make(session([r]).history,r))
+        XCTAssertEqual(now.jobs ?? 0,11.8,accuracy:1e-9)
+        XCTAssertTrue(now.estimated)
+        XCTAssertEqual(now.idle,2.4,accuracy:1e-9)
+        XCTAssertEqual(now.other,3.8,accuracy:1e-9)
+        XCTAssertEqual((now.jobs ?? 0) + now.other + now.idle,18,accuracy:1e-9)
+        let card = HostCard(SystemTarget(name:"dude",alias:"dude"),session:session([r]),viewing:true,
+                            now:Date(timeIntervalSince1970:Double(end)/1000))
+        XCTAssertTrue(card.detail.contains("Jobs ~11.8 · Other 3.8 · Idle 2.4 CPUs"),card.detail)
+
+        // A lower bound never takes more than the host's busy CPUs.
+        var over = r
+        over.groups[3].cpus_measured = 40
+        let capped = try XCTUnwrap(CPUNow.make(session([over]).history,over))
+        XCTAssertEqual(capped.jobs ?? 0,15.6,accuracy:1e-9)
+        XCTAssertEqual(capped.other,0)
+
+        // Bands: measured parts stack; a group with nothing measured has no band.
+        var banded = r
+        for (i,band) in [0,1,2,6].enumerated() { banded.groups[i].band = band }
+        XCTAssertEqual(banded.cpuBand(1)?.lowerBound,0.5)
+        XCTAssertEqual(banded.cpuBand(1)?.upperBound ?? 0,0.8,accuracy:1e-9)
+        XCTAssertNil(banded.cpuBand(2))
+        XCTAssertEqual(banded.cpuBand(6)?.upperBound ?? 0,11.8,accuracy:1e-9)
+
+        // Once every task is measured, Jobs is exact again.
+        var full = r
+        for i in full.groups.indices { full.groups[i].cpus = full.groups[i].cpus_measured ?? 0.5 }
+        let exact = try XCTUnwrap(CPUNow.make(session([full]).history,full))
+        XCTAssertFalse(exact.estimated)
+        XCTAssertEqual(exact.jobs ?? 0,12.3,accuracy:1e-9)
+    }
+
+    /// An older pool sends no overflow CPUs: the row adds nothing, as before.
+    func testOverflowFromOlderPool() throws {
+        let frame = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":1,"pid":3,"budget":4,"balance":3,"max_live":20,"sample_ms":100,"starts":1,"solo":null,"counts":{"jobs":2,"running":2,"waiting":0},"groups":[{"label":"a","jobs":1,"running":1,"waiting":0,"cpus":1,"holds":{}}],"omitted":{"groups":1,"jobs":1,"running":1,"waiting":0}}"#
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
+        XCTAssertNil(r.used)
+        XCTAssertEqual(r.usedAtLeast,1)
+    }
+
+    /// The local overflow row adds its groups' measured parts.
+    func testCombineKeepsMeasuredParts() {
+        var more = Group(label:"More jobs",other:true)
+        more.combine(Group(label:"x",jobs:1,live:1,cpus:1))
+        var partial = Group(label:"y",jobs:1,live:2,cpus:nil)
+        partial.cpus_measured = 0.5
+        more.combine(partial)
+        more.combine(Group(label:"z",jobs:1,live:1,cpus:nil))
+        XCTAssertNil(more.cpus)
+        XCTAssertEqual(more.cpus_measured,1.5)
+        more.combine(Group(label:"w",jobs:1,live:1,cpus:2))
+        XCTAssertEqual(more.cpus_measured,3.5)
+    }
 }

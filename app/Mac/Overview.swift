@@ -603,15 +603,15 @@ struct Machine: View {
                 .lineLimit(1).minimumScaleFactor(0.75).frame(height:ui(56))
                 .help("Total logical CPUs and the percentage in use on this host")
                 // The three parts always add up to the host's CPUs. A task too new
-                // to measure keeps Ripsaw's last full reading, marked with "~".
-                let recent = m.session.history.values.last { $0.used != nil && r.date.timeIntervalSince($0.date) < 15 }
-                let measured = r.groups.compactMap(\.cpus)
-                let pool = (r.used != nil ? steady { $0.used } : nil) ?? r.used ?? recent?.used ?? (measured.isEmpty ? nil : measured.reduce(0,+))
-                let exact = r.used != nil && r.system.alignedCPU == true
+                // to measure makes Jobs a lower bound, marked with "~": every job
+                // still counts what its measured tasks use (CPUNow.make).
+                let now = CPUNow.make(m.session.history,r)
+                let estimated = now?.estimated ?? false
+                let exact = !estimated && r.system.alignedCPU == true
                 let cpus = Double(h.cpus)
-                let idle = (min(cpus,max(0,steady { $0.system.host?.idle } ?? h.idle)) * 10).rounded() / 10
-                let ripsaw = pool.map { (min(cpus - idle,max(0,$0)) * 10).rounded() / 10 }
-                let other = max(0,cpus - idle - (ripsaw ?? 0))
+                let idle = now?.idle ?? (min(cpus,max(0,steady { $0.system.host?.idle } ?? h.idle)) * 10).rounded() / 10
+                let ripsaw = now?.jobs
+                let other = now?.other ?? max(0,cpus - idle)
                 // Retarget only the fills on each live tick. The figures stay exact,
                 // and a new host or stream starts at its own measured load.
                 let continuous = !m.session.stale && !m.session.history.breaks.contains(r.id)
@@ -634,9 +634,9 @@ struct Machine: View {
                 let capacity = decimal(Double(h.cpus))
                 HStack(spacing:ui(0)) {
                     // The plain number: with Other and Idle it sums to the CPUs.
-                    key(0,"Jobs",ripsaw.map { decimal($0) } ?? "—",
+                    key(0,"Jobs",ripsaw.map { (estimated ? "~" : "") + decimal($0) } ?? "—",
                         valueTemplate:capacity)
-                        .help(exact ? "CPU used by the tasks of jobs Ripsaw runs" : ripsaw == nil ? "Jobs' tasks are not measured yet" : "An estimate: CPU used by jobs' tasks at the last full reading. A new task is not measured yet.")
+                        .help(exact ? "CPU used by the tasks of jobs Ripsaw runs" : ripsaw == nil ? "Jobs' tasks are not measured yet" : estimated ? "At least this: CPU used by jobs' measured tasks. Tasks too new to measure are not counted yet." : "CPU used by the tasks of jobs Ripsaw runs, from Ripsaw's own sample")
                     Spacer()
                     key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),valueTemplate:capacity)
                         .help(ripsaw == nil ? "CPU in use on this host" : "CPU used by programs outside Ripsaw")

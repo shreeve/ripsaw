@@ -63,6 +63,10 @@ a solo release from a gap or disconnect.
   job names (`label`), solo owner first, then running and waiting job names in
   submission order. `omitted` gives the remaining distinct `groups` count
   and the same three counts. Visible totals plus omitted totals equal `counts`.
+  From v0.5.2 `omitted` also gives the omitted jobs' `cpus`, or `cpus_measured`
+  while one of their tasks is unmeasured, as a group does; earlier pools sent neither.
+  A viewer's Jobs figure is the sum over all groups and `omitted` of `cpus`, else
+  `cpus_measured`, else 0: a lower bound while any of them is not `cpus`.
 - Each group is one job name. It includes `label`, `jobs` (its outstanding runs), `running`, `waiting`, `cpus` and `holds`.
   `cpus` sums the latest rates and is null while a live reading is incomplete
   or pending. While it is null, `cpus_measured` can give what the measured

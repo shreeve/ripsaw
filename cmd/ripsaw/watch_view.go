@@ -124,6 +124,10 @@ func (g *watchGroup) add(j *pool.Job) {
 type watchRemainder struct {
 	Groups int `json:"groups"`
 	watchCounts
+	// The overflow's CPUs, as a group's: cpus once every task is measured,
+	// else cpus_measured for those that are (v0.5.2; absent before).
+	CPUs     *float64 `json:"cpus,omitempty"`
+	Measured *float64 `json:"cpus_measured,omitempty"`
 }
 
 type watchDisk struct {
@@ -242,9 +246,20 @@ func (s *server) overview(now time.Time) *watchOverview {
 		}
 	}
 	measured := make(map[*watchGroup]float64)
+	var rest float64
+	restExact, restMeasured, restLive := true, false, false
 	for t := range p.Live {
 		g := byLabel[t.Job.Label]
 		if g == nil {
+			// Overflow tasks count too, or a pool of many small jobs shows
+			// its work as other programs'.
+			restLive = true
+			if t.Pending || t.Misses > 0 {
+				restExact = false
+			} else {
+				rest += t.Rate
+				restMeasured = true
+			}
 			continue
 		}
 		if t.Memory > 0 {
@@ -268,6 +283,14 @@ func (s *server) overview(now time.Time) *watchOverview {
 			if n == g.Waiting {
 				g.Held = why
 			}
+		}
+	}
+	if restLive {
+		rest = roundAt(rest, 100)
+		if restExact {
+			v.Omitted.CPUs = &rest
+		} else if restMeasured {
+			v.Omitted.Measured = &rest
 		}
 	}
 	gap := p.SoloGap()
