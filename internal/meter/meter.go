@@ -14,10 +14,13 @@ import (
 type Reading struct {
 	CPU      map[int]time.Duration
 	sessions map[int]family
-	live     map[int]map[int]activity
-	IO       map[int]storage.Task
-	Members  map[int][]int     // session membership for optional Linux diagnostics
-	Memory   map[int]Footprint // each task session's memory: physical footprint on macOS, resident set on Linux
+	// macOS: members outside the session whose CPU can no longer be read.
+	// The session meter treats them as departed.
+	unreadable map[int]bool
+	live       map[int]map[int]activity
+	IO         map[int]storage.Task
+	Members    map[int][]int     // session membership for optional Linux diagnostics
+	Memory     map[int]Footprint // each task session's memory: physical footprint on macOS, resident set on Linux
 }
 
 // Footprint is a task session's memory and the processes that hold it, so

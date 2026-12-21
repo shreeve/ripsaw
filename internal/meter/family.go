@@ -71,12 +71,16 @@ func (l *lineage) assign(table []proc, roots []int, session func(pid int) int) [
 	}
 	// A session member started after its session's root. Most processes
 	// on a Mac are older than every task and need no getsid.
+	// A root missing from the table (it exited since the pool listed it)
+	// has no session members to find.
 	var oldest uint64
-	for i, root := range roots {
-		start := byPID[root].start
-		if i == 0 || start < oldest {
-			oldest = start
+	for _, root := range roots {
+		if p, ok := byPID[root]; ok && (oldest == 0 || p.start < oldest) {
+			oldest = p.start
 		}
+	}
+	if oldest == 0 {
+		oldest = ^uint64(0)
 	}
 
 	l.mu.Lock()

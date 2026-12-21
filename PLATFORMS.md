@@ -217,7 +217,7 @@ To keep more free for work outside the pool, such as another project's builds an
 
 macOS has no cgroups, so a Mac pool enforces memory itself. Every sample, about ten times a second, it adds up the physical footprint of each attempt's processes: the command, every descendant, and every process in its session, as for [CPU](DESIGN.md#which-processes-are-a-tasks). An attempt over its `--memory-max` is stopped at once with SIGKILL to every member, and fails with exit code 137 and the `memory limit` diagnostic. The pool log names the run, the footprint and the limit.
 
-An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that calls `setsid` stays in both the watchdog and the CPU accounting from v0.5.2, unless its parent exits before the first sample sees it.
+An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that calls `setsid` stays in both the watchdog and the CPU accounting from v0.5.2, unless its parent exits before the first sample sees it. So does a daemon the task starts, as in a Linux cgroup: while the task lives its memory counts, and the watchdog's SIGKILL stops it with the rest.
 
 ## Inspect contention and failures
 

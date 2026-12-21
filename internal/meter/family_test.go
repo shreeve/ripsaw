@@ -95,3 +95,24 @@ func TestLineageSessionMembers(t *testing.T) {
 		t.Fatalf("members %v, want %v", got, want)
 	}
 }
+
+// A root that already exited finds no session members, and costs no
+// getsid calls for the rest of the host.
+func TestLineageMissingRoot(t *testing.T) {
+	table := []proc{
+		{pid: 100, ppid: 50, pgid: 100, start: 10},
+		{pid: 300, ppid: 1, pgid: 300, start: 30},
+		{pid: 50, ppid: 1, pgid: 50, start: 5},
+	}
+	var asked []int
+	session := func(pid int) int { asked = append(asked, pid); return pid }
+	var l lineage
+	l.assign(table, []int{100, 999}, session)
+	if !reflect.DeepEqual(asked, []int{300}) {
+		t.Fatalf("asked for sessions of %v", asked)
+	}
+	asked = nil
+	if got := l.assign(table, []int{999}, session); len(got) != 1 || len(asked) != 0 {
+		t.Fatalf("members %v, asked %v", got, asked)
+	}
+}

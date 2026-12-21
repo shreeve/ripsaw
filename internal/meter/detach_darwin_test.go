@@ -1,6 +1,7 @@
 package meter
 
 import (
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -94,5 +95,49 @@ func TestDetachedDescendants(t *testing.T) {
 				t.Fatalf("after the worker exited: %s, then %s", burned, final)
 			}
 		})
+	}
+}
+
+// A member outside the session that turns unreadable (a setsid child that
+// runs a setuid program) counts as departed: its CPU so far stays, and the
+// task keeps its readings instead of missing every sample until it exits.
+func TestSessionUnreadableMember(t *testing.T) {
+	live := os.Getpid() // alive, so only the unreadable mark can explain its absence
+	self, err := Read([]int{live})
+	if err != nil || self.sessions[live][live].start == 0 {
+		t.Fatal(err)
+	}
+	reading := func(members map[int]usage, unreadable bool) Reading {
+		r := Reading{CPU: make(map[int]time.Duration), sessions: make(map[int]family)}
+		for _, pid := range []int{1, live} {
+			if u, ok := members[pid]; ok {
+				r.addCPU(1, pid, u)
+			}
+		}
+		if unreadable {
+			r.unreadable = map[int]bool{live: true}
+		}
+		return r
+	}
+	root := usage{start: 1, self: time.Second}
+	child := usage{start: self.sessions[live][live].start, self: 3 * time.Second}
+	var s Session
+	if v, ok := s.Read(reading(map[int]usage{1: root, live: child}, false), 1); !ok || v != 4*time.Second {
+		t.Fatal(v, ok)
+	}
+	var plain Session = s
+	if _, ok := plain.Read(reading(map[int]usage{1: root}, false), 1); ok {
+		t.Fatal("a live member vanished without a reason and the scan was accepted")
+	}
+	valid := 0
+	var v time.Duration
+	for range 3 {
+		var ok bool
+		if v, ok = s.Read(reading(map[int]usage{1: root}, true), 1); ok {
+			valid++
+		}
+	}
+	if valid < 2 || v != 4*time.Second {
+		t.Fatalf("after the member turned unreadable: %s, %d valid of 3", v, valid)
 	}
 }

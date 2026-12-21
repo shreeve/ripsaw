@@ -9,6 +9,7 @@ package meter
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <errno.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <net/if_types.h>
@@ -99,32 +100,36 @@ typedef struct {
  uint64_t start; // microseconds since the epoch, for PID reuse
 } proc_row;
 
-// proc_table reads the whole process table in one sysctl: each process's
-// parent, group and start time. It fills at most max rows and
-// returns how many processes there are, or -1.
-static int proc_table(proc_row *rows, int max) {
+// proc_table reads the whole process table in one sysctl into *buf, which
+// the caller keeps between calls; it grows only when the table outgrows
+// it. Returns how many processes there are, or -1.
+static int proc_table(struct kinfo_proc **buf, size_t *cap) {
  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
  for (int attempt = 0; attempt < 4; attempt++) {
-  size_t len = 0;
+  size_t len = *cap;
+  if (*buf != NULL) {
+   if (sysctl(mib, 4, *buf, &len, NULL, 0) == 0) return (int)(len / sizeof(struct kinfo_proc));
+   if (errno != ENOMEM) return -1;
+  }
+  len = 0;
   if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) return -1;
-  len += len / 8 + 64 * sizeof(struct kinfo_proc); // processes may start between the calls
-  struct kinfo_proc *kp = malloc(len);
-  if (kp == NULL) return -1;
-  if (sysctl(mib, 4, kp, &len, NULL, 0) != 0) {
-   free(kp);
-   continue; // ENOMEM: the table grew past the margin
-  }
-  int n = (int)(len / sizeof(struct kinfo_proc));
-  for (int i = 0; i < n && i < max; i++) {
-   rows[i].pid = kp[i].kp_proc.p_pid;
-   rows[i].ppid = kp[i].kp_eproc.e_ppid;
-   rows[i].pgid = kp[i].kp_eproc.e_pgid;
-   rows[i].start = (uint64_t)kp[i].kp_proc.p_starttime.tv_sec * 1000000 + kp[i].kp_proc.p_starttime.tv_usec;
-  }
-  free(kp);
-  return n;
+  len += len / 8 + 64 * sizeof(struct kinfo_proc); // room for processes that start later
+  struct kinfo_proc *grown = realloc(*buf, len);
+  if (grown == NULL) return -1;
+  *buf = grown;
+  *cap = len;
  }
  return -1;
+}
+
+// proc_rows copies each process's parent, group and start time.
+static void proc_rows(const struct kinfo_proc *kp, int n, proc_row *rows) {
+ for (int i = 0; i < n; i++) {
+  rows[i].pid = kp[i].kp_proc.p_pid;
+  rows[i].ppid = kp[i].kp_eproc.e_ppid;
+  rows[i].pgid = kp[i].kp_eproc.e_pgid;
+  rows[i].start = (uint64_t)kp[i].kp_proc.p_starttime.tv_sec * 1000000 + kp[i].kp_proc.p_starttime.tv_usec;
+ }
 }
 
 static int gone(int pid) {
@@ -197,6 +202,7 @@ import (
 	"errors"
 	"runtime"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -242,10 +248,19 @@ func (r *Reading) add(sid, pid int) {
 	version := C.cpu_ns(C.int(pid), &info)
 	if version != 0 {
 		r.addCPU(sid, pid, usage{start: uint64(info.start), self: time.Duration(info.self), children: time.Duration(info.children)})
-	} else if pid != sid && C.gone(C.int(pid)) == 0 && int(C.getsid(C.pid_t(pid))) == sid {
-		// A live session member with unreadable CPU invalidates this scan.
-		// One outside the session, such as a setuid helper, stays uncounted.
-		r.sessions[sid][pid] = usage{}
+	} else if pid != sid && C.gone(C.int(pid)) == 0 {
+		if int(C.getsid(C.pid_t(pid))) == sid {
+			// A live session member with unreadable CPU invalidates this scan.
+			r.sessions[sid][pid] = usage{}
+		} else {
+			// One outside the session, such as a setsid child that ran a
+			// setuid program, stays uncounted from here, as if it had
+			// left: its CPU so far stays in the total.
+			if r.unreadable == nil {
+				r.unreadable = make(map[int]bool)
+			}
+			r.unreadable[pid] = true
+		}
 	}
 	if version != 0 && r.Memory != nil {
 		f := r.Memory[sid]
@@ -281,24 +296,32 @@ func ReadForIO(roots []int) (Reading, error) { return read(roots, true) }
 // kept remembers task members across samples (see lineage).
 var kept lineage
 
+// The process table's buffers, kept between samples: a host with more
+// processes than a fresh buffer holds read the table twice and allocated
+// about 1.3 MB every 100 ms.
+var table struct {
+	sync.Mutex
+	kinfo *C.struct_kinfo_proc
+	size  C.size_t
+	rows  []C.proc_row
+}
+
 func processTable() ([]proc, error) {
-	rows := make([]C.proc_row, 1024)
-	for range 4 {
-		n := int(C.proc_table(&rows[0], C.int(len(rows))))
-		if n <= 0 {
-			return nil, errors.New("cannot read process table")
-		}
-		if n > len(rows) {
-			rows = make([]C.proc_row, n+256)
-			continue
-		}
-		table := make([]proc, n)
-		for i, row := range rows[:n] {
-			table[i] = proc{pid: int(row.pid), ppid: int(row.ppid), pgid: int(row.pgid), start: uint64(row.start)}
-		}
-		return table, nil
+	table.Lock()
+	defer table.Unlock()
+	n := int(C.proc_table(&table.kinfo, &table.size))
+	if n <= 0 {
+		return nil, errors.New("cannot read process table")
 	}
-	return nil, errors.New("incomplete process table")
+	if len(table.rows) < n {
+		table.rows = make([]C.proc_row, n+256)
+	}
+	C.proc_rows(table.kinfo, C.int(n), &table.rows[0])
+	out := make([]proc, n)
+	for i, row := range table.rows[:n] {
+		out[i] = proc{pid: int(row.pid), ppid: int(row.ppid), pgid: int(row.pgid), start: uint64(row.start)}
+	}
+	return out, nil
 }
 
 func read(roots []int, withIO bool) (Reading, error) {
@@ -311,11 +334,11 @@ func read(roots []int, withIO bool) (Reading, error) {
 	}
 	r.live = make(map[int]map[int]activity, len(roots))
 	r.sessions = make(map[int]family, len(roots))
-	table, err := processTable()
+	procs, err := processTable()
 	if err != nil {
 		return r, err
 	}
-	for _, m := range kept.assign(table, roots, func(pid int) int { return int(C.getsid(C.pid_t(pid))) }) {
+	for _, m := range kept.assign(procs, roots, func(pid int) int { return int(C.getsid(C.pid_t(pid))) }) {
 		if m.pid == m.root {
 			r.add(m.root, m.pid)
 		} else if _, ok := r.CPU[m.root]; ok {

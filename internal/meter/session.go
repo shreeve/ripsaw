@@ -31,7 +31,11 @@ type Session struct {
 }
 
 func (s *Session) Read(r Reading, root int) (time.Duration, bool) {
-	return s.read(root, r.sessions[root], r.CPU[root], departed)
+	gone := departed
+	if len(r.unreadable) > 0 {
+		gone = func(pid int, start uint64) bool { return r.unreadable[pid] || departed(pid, start) }
+	}
+	return s.read(root, r.sessions[root], r.CPU[root], gone)
 }
 
 // Confirming reports a possible loss of reaped CPU after a member left.
