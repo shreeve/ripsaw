@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## v0.5.2 (unreleased)
+## v0.5.2 — 2026-12-21
 
 - **macOS: a task's CPU includes descendants in other sessions.** The meter found a task's processes by session ID alone, so a descendant that called `setsid` (Python's `start_new_session`, an sshd's sessions, `perl -e 'POSIX::setsid()'`) read zero while it ran and arrived as one spike when reaped, or was lost when launchd reaped it. Such a task looked idle, and the pool admitted more work beside it. A task is now its command, every descendant by parent links, every process in its session, and every process found that way until it exits, from one read of the process table per sample (`KERN_PROC_ALL` into a buffer kept between samples; a whole scan takes about 0.10 ms with 1,100 processes on an M-series Mac, against 0.14 ms before, `BenchmarkReadScan`). Reaped children are still counted once. The memory watchdog sums and kills the same processes, so a daemon a task starts is the task's while it lives, as in a Linux cgroup. One outside the session that turns unreadable (a `setsid` child that runs a setuid program) counts as departed rather than voiding every sample. A process that leaves the session and loses its parent before any sample sees it is still not attributed. Linux is unchanged. See [which processes are a task's](DESIGN.md#which-processes-are-a-tasks).
 
