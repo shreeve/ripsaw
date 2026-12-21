@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"runtime"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/pool"
@@ -135,7 +134,7 @@ func (s *server) subscribe(w *watcher) {
 			h.labels[j.Label]++
 		}
 		h.ticker = time.NewTicker(watchFast)
-		if runtime.GOOS == "linux" {
+		if hostRates {
 			h.rates = startRates()
 		}
 		h.tick = h.ticker.C

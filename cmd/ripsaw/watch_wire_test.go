@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -145,7 +144,7 @@ func TestWatchRealJobs(t *testing.T) {
 	if !slices.Contains(hello.Capabilities, "group_progress") || !slices.Contains(hello.Capabilities, "job_story") {
 		t.Fatal(hello.Capabilities)
 	}
-	if slices.Contains(hello.Capabilities, "rates") != (runtime.GOOS == "linux") {
+	if slices.Contains(hello.Capabilities, "rates") != hostRates || !slices.Contains(hello.Capabilities, "cpu_ticks") {
 		t.Fatal(hello.Capabilities)
 	}
 	if hello.Interval != 1000 || string(read("overview").Solo) != "null" {

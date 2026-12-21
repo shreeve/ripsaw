@@ -9,24 +9,84 @@ package meter
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <net/if.h>
+#include <net/route.h>
+
+// cpu_loads reads every logical CPU's cumulative ticks, or NULL. The
+// caller frees them with vm_deallocate.
+static processor_cpu_load_info_t cpu_loads(natural_t *count, mach_msg_type_number_t *words) {
+ processor_cpu_load_info_t loads;
+ mach_port_t port = mach_host_self();
+ kern_return_t result = host_processor_info(port, PROCESSOR_CPU_LOAD_INFO, count,
+                            (processor_info_array_t *)&loads, words);
+ mach_port_deallocate(mach_task_self(), port);
+ return result == KERN_SUCCESS ? loads : NULL;
+}
+
+static uint64_t busy_ticks(processor_cpu_load_info_t load) {
+ return (uint64_t)load->cpu_ticks[CPU_STATE_USER] + load->cpu_ticks[CPU_STATE_NICE] +
+        load->cpu_ticks[CPU_STATE_SYSTEM];
+}
 
 static int host_ticks(uint64_t *busy, uint64_t *idle) {
- processor_cpu_load_info_t loads;
  mach_msg_type_number_t words;
  natural_t count;
- mach_port_t port = mach_host_self();
- kern_return_t result = host_processor_info(port, PROCESSOR_CPU_LOAD_INFO, &count,
-                            (processor_info_array_t *)&loads, &words);
- mach_port_deallocate(mach_task_self(), port);
- if (result != KERN_SUCCESS) return 0;
+ processor_cpu_load_info_t loads = cpu_loads(&count, &words);
+ if (loads == NULL) return 0;
  *busy = *idle = 0;
  for (natural_t i = 0; i < count; i++) {
-  *busy += (uint64_t)loads[i].cpu_ticks[CPU_STATE_USER] +
-           loads[i].cpu_ticks[CPU_STATE_NICE] + loads[i].cpu_ticks[CPU_STATE_SYSTEM];
+  *busy += busy_ticks(&loads[i]);
   *idle += loads[i].cpu_ticks[CPU_STATE_IDLE];
  }
  vm_deallocate(mach_task_self(), (vm_address_t)loads, words * sizeof(integer_t));
  return count;
+}
+
+// cpu_ticks fills each logical CPU's busy and idle ticks, at most max CPUs,
+// and returns how many the host has, 0 on failure.
+static int cpu_ticks(uint64_t *busy, uint64_t *idle, int max) {
+ mach_msg_type_number_t words;
+ natural_t count;
+ processor_cpu_load_info_t loads = cpu_loads(&count, &words);
+ if (loads == NULL) return 0;
+ for (natural_t i = 0; i < count && i < (natural_t)max; i++) {
+  busy[i] = busy_ticks(&loads[i]);
+  idle[i] = loads[i].cpu_ticks[CPU_STATE_IDLE];
+ }
+ vm_deallocate(mach_task_self(), (vm_address_t)loads, words * sizeof(integer_t));
+ return count;
+}
+
+// net_bytes fills each up, non-loopback adapter's index and 64-bit
+// received and sent byte counts, at most max, from the routing sysctl
+// (if_data64: getifaddrs's if_data counts wrap at 4 GiB). Returns how
+// many, or -1.
+static int net_bytes(uint64_t *index, uint64_t *rx, uint64_t *tx, int max) {
+ int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
+ size_t len = 0;
+ if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0) return -1;
+ len += len / 8 + 4096; // adapters may appear between the two calls
+ char *buf = malloc(len);
+ if (buf == NULL) return -1;
+ if (sysctl(mib, 6, buf, &len, NULL, 0) != 0) { free(buf); return -1; }
+ int n = 0;
+ for (char *p = buf; p + sizeof(struct if_msghdr) <= buf + len; ) {
+  struct if_msghdr *m = (struct if_msghdr *)p;
+  if (m->ifm_msglen == 0) break;
+  if (m->ifm_type == RTM_IFINFO2 && p + sizeof(struct if_msghdr2) <= buf + len) {
+   struct if_msghdr2 *m2 = (struct if_msghdr2 *)p;
+   if ((m2->ifm_flags & IFF_UP) && !(m2->ifm_flags & IFF_LOOPBACK)) {
+    if (n >= max) { n = -1; break; }
+    index[n] = m2->ifm_index;
+    rx[n] = m2->ifm_data.ifi_ibytes;
+    tx[n] = m2->ifm_data.ifi_obytes;
+    n++;
+   }
+  }
+  p += m->ifm_msglen;
+ }
+ free(buf);
+ return n;
 }
 
 // A zombie has no getsid result on Darwin. It still has readable CPU
@@ -246,6 +306,38 @@ func PhysicalMemory() uint64 {
 		return 0
 	}
 	return uint64(n)
+}
+
+// CPUTicks reads each logical CPU's cumulative busy and idle ticks, in
+// CPU order: busy is user, nice and system time, as in ReadHost.
+func CPUTicks() (busy, idle []uint64, err error) {
+	const most = 4096
+	b, i := make([]C.uint64_t, most), make([]C.uint64_t, most)
+	n := int(C.cpu_ticks(&b[0], &i[0], most))
+	if n == 0 || n > most {
+		return nil, nil, errors.New("per-CPU ticks unavailable")
+	}
+	busy, idle = make([]uint64, n), make([]uint64, n)
+	for k := range n {
+		busy[k], idle[k] = uint64(b[k]), uint64(i[k])
+	}
+	return busy, idle, nil
+}
+
+// NetBytes reads each up, non-loopback network adapter's cumulative
+// received and sent bytes, by interface index. false if unreadable.
+func NetBytes() (map[string][2]uint64, bool) {
+	const most = 1024
+	index, rx, tx := make([]C.uint64_t, most), make([]C.uint64_t, most), make([]C.uint64_t, most)
+	n := int(C.net_bytes(&index[0], &rx[0], &tx[0], most))
+	if n < 0 {
+		return nil, false
+	}
+	out := make(map[string][2]uint64, n)
+	for k := range n {
+		out[strconv.FormatUint(uint64(index[k]), 10)] = [2]uint64{uint64(rx[k]), uint64(tx[k])}
+	}
+	return out, true
 }
 
 func ReadHost() Counters {

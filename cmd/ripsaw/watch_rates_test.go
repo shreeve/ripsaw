@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -86,7 +88,7 @@ func TestWatchRateLifetime(t *testing.T) {
 	s.subscribe(w1)
 	defer s.watch.stop()
 	f := s.watch.rates
-	if (f != nil) != (runtime.GOOS == "linux") {
+	if (f != nil) != hostRates {
 		t.Fatal("wrong platform")
 	}
 	s.subscribe(w2)
@@ -162,5 +164,80 @@ func TestWatchDiskStall(t *testing.T) {
 	}
 	if ioStall(fstest.MapFS{}) != nil {
 		t.Fatal("no pressure file")
+	}
+}
+
+// The host's own counter reader, on Linux and macOS alike: two readings a
+// second apart give rates, none negative (they are unsigned), and a disk
+// or network rate where the host has one.
+func TestHostCounters(t *testing.T) {
+	if !hostRates {
+		t.Skip("no host counters on " + runtime.GOOS)
+	}
+	before := readHostCounters()
+	if before.block == nil && before.net == nil {
+		t.Fatal("no disk or network counters")
+	}
+	time.Sleep(time.Second)
+	r := readHostCounters().since(before)
+	if r == nil || (r.Read == nil) != (before.block == nil) || (r.RX == nil) != (before.net == nil) {
+		t.Fatalf("rates %+v from %+v", r, before)
+	}
+	if r.queue != nil && *r.queue < 0 {
+		t.Fatal("negative disk load", *r.queue)
+	}
+	if runtime.GOOS == "darwin" && (r.Flushes != nil || hostStall() != nil) {
+		t.Fatal("macOS measures no flushes or io stall")
+	}
+}
+
+// Every overview carries the host's per-CPU ticks, behind the cpu_ticks
+// capability: the Mac app's heatmap for any host, local or remote, Linux
+// or macOS, comes from the feed alone.
+func TestWatchCPUTicks(t *testing.T) {
+	startPool(t, 1)
+	w := command("watch", "--jsonl")
+	out, err := w.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { w.Process.Kill(); w.Wait() }()
+	lines := bufio.NewScanner(out)
+	lines.Buffer(nil, 1<<20)
+	var ticks []*cpuTicks
+	var capabilities []string
+	for len(ticks) < 3 && lines.Scan() {
+		var f struct {
+			Type         string    `json:"type"`
+			Capabilities []string  `json:"capabilities"`
+			Ticks        *cpuTicks `json:"cpu_ticks"`
+		}
+		if err := json.Unmarshal(lines.Bytes(), &f); err != nil {
+			t.Fatal(err)
+		}
+		switch f.Type {
+		case "hello":
+			capabilities = f.Capabilities
+		case "overview":
+			if f.Ticks == nil {
+				t.Fatalf("overview without cpu_ticks: %s", lines.Text())
+			}
+			ticks = append(ticks, f.Ticks)
+		}
+	}
+	if !slices.Contains(capabilities, "cpu_ticks") || slices.Contains(capabilities, "rates") != hostRates || len(ticks) < 2 {
+		t.Fatalf("capabilities %v, %d overviews", capabilities, len(ticks))
+	}
+	a, b := ticks[0], ticks[len(ticks)-1]
+	if len(a.Busy) == 0 || len(a.Busy) != len(a.Idle) || len(a.Busy) != len(b.Busy) || len(a.Busy) < runtime.NumCPU() || b.Stamp <= a.Stamp {
+		t.Fatalf("ticks %+v then %+v", a, b)
+	}
+	for i := range a.Busy {
+		if b.Busy[i] < a.Busy[i] || b.Idle[i] < a.Idle[i] {
+			t.Fatalf("CPU %d went back", i)
+		}
 	}
 }
