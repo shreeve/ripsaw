@@ -1,5 +1,7 @@
 // Package meter reads cumulative CPU time for dedicated task sessions.
 // Each command starts a fresh session whose ID is its root process ID.
+// On macOS a task also includes its root's descendants in other sessions
+// (see lineage).
 package meter
 
 import (

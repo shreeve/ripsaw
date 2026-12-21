@@ -76,6 +76,47 @@ func TestMeterMemberHelper(t *testing.T) {
 		}
 		touchFile(t, "reaped")
 		untilFile(t, "finish")
+	case "detach-wait":
+		// The worker starts its own session; the root waits for it.
+		spinner := memberProcess(".", "spinner")
+		spinner.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := spinner.Start(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "root-ready")
+		untilFile(t, "reap")
+		if err := spinner.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "reaped")
+		untilFile(t, "finish")
+	case "detach-orphan":
+		helper := memberProcess(".", "detach-helper")
+		if err := helper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "root-ready")
+		if err := helper.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "helper-gone")
+		untilFile(t, "finish")
+	case "detach-helper":
+		// Start a worker in its own session, then exit: launchd or init
+		// adopts a worker that is in neither the task's session nor its tree.
+		spinner := memberProcess(".", "spinner")
+		spinner.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := spinner.Start(); err != nil {
+			t.Fatal(err)
+		}
+		untilFile(t, "helper-exit")
+	case "spinner":
+		spin(t, 150*time.Millisecond)
+		touchFile(t, "ready")
+		untilFile(t, "release")
+		spin(t, 300*time.Millisecond)
+		touchFile(t, "burned")
+		untilFile(t, "finish")
 	case "worker":
 		for {
 			var r syscall.Rusage
@@ -95,6 +136,21 @@ func TestMeterMemberHelper(t *testing.T) {
 		t.Fatalf("unknown helper %q", role)
 	}
 	os.Exit(0)
+}
+
+// spin uses CPU until the process has used total.
+func spin(t *testing.T, total time.Duration) {
+	for {
+		var r syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Utime.Nano()+r.Stime.Nano() > int64(total) {
+			return
+		}
+		for i := 0; i < 10000; i++ {
+		}
+	}
 }
 
 func TestLiveSessionCounters(t *testing.T) {

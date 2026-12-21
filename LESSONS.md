@@ -44,6 +44,23 @@ The [nested wait test](internal/meter/session_test.go) checks that a mixed
 scan cannot change the baseline and that real work from a different child
 still counts. A chart limit alone leaves admission and fairness affected.
 
+## Workers in their own sessions read as idle
+
+On dude (18 CPUs) on 2026-12-21 the Mac app showed Jobs 3.8, Other 11.8 and
+Idle 2.4 with 76 tasks live, and a process-ancestry check found about 14
+CPUs of busy processes below the pool. The macOS meter found a task's
+processes by session ID only. A descendant that called `setsid` was
+invisible while it ran and arrived as one spike when its parent reaped it,
+or never if launchd did. A 20-minute watch of dude afterwards found one
+such escape, a pairsync profile's test sshd sessions (about 0.8 CPU), and
+otherwise task rates within 0.9 CPU of host busy less outside programs;
+the 14-CPU gap itself did not recur. Rig's `test/matrix.py` starts its
+programs with `start_new_session=True`. A local task running one-second
+programs that way read a median 0.00 CPUs before and 1.00 after the
+[fix](internal/meter/family.go), which adds every descendant by parent
+links and remembers members until they exit. `TestDetachedDescendants`
+read 4 ms of a worker's 150 ms before it.
+
 ## A chain of short measurements
 
 A whole-pool timing run used about one CPU on a 22-CPU host. Twelve ordinary submissions

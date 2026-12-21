@@ -22,7 +22,7 @@ The last row is important. A sleeping parent that already returned everything ha
 
 **Dispatch happens on events.** A submission creates a cursor. Each start advances one index or takes a retry from the tail. The pool records the attempt before spawning it. A start failure, exit or cancellation removes the attempt once. Refill happens in the same loop. Between two readings a CPU can finish many short tasks.
 
-**Measurement happens on a timer.** The session meter totals CPU time across processes, including reaped children. A delegated Linux pool reads the attempt's cumulative `cpu.stat` instead. Both include thread CPU time. Divide the change by elapsed monotonic time to obtain CPU equivalents. A task using 260 ms of CPU time in 100 ms of wall time costs 2.6 tokens. A hundred sleeping threads cost approximately zero.
+**Measurement happens on a timer.** The session meter totals CPU time across processes, including reaped children. On macOS a task's processes are its command and everything below it by parent links, every process in its session, and every process once found that way that has not exited since (see [which processes are a task's](#which-processes-are-a-tasks)). A delegated Linux pool reads the attempt's cumulative `cpu.stat` instead. Both include thread CPU time. Divide the change by elapsed monotonic time to obtain CPU equivalents. A task using 260 ms of CPU time in 100 ms of wall time costs 2.6 tokens. A hundred sleeping threads cost approximately zero.
 
 For each live task, retain two consecutive rates. A new task starts with one in both positions. Ignore a first interval shorter than half a period. Admission uses this calculation.
 
@@ -178,7 +178,7 @@ When the solo ends the server gives the reserved CPUs back: each recorded thread
 
 Status, the watch feed and the notices name the CPUs: `solo.cpus`, `others_cpus` and `moved_tasks`, and `draining` counts only tasks that cannot move. `serve --trace` records `reserve`, `pin-away`, `pin-failed` and `release`.
 
-Limits. macOS cannot pin threads, so a solo with `--on` keeps the whole pool there; status gives `requested_cpus` and `host_wide: "needs Linux"` and the notices say `on all CPUs`. A list covering every pool CPU is host-wide too, and a list outside the pool's own affinity is an error at submission. A process that leaves its session in session accounting escapes the move, as it escapes metering. Other programs, interrupts, SMT siblings and shared caches still reach the reserved CPUs. One partitioned solo holds the barrier at a time, even if a second asks for disjoint CPUs. The Lean model covers the host-wide solo only.
+Limits. macOS cannot pin threads, so a solo with `--on` keeps the whole pool there; status gives `requested_cpus` and `host_wide: "needs Linux"` and the notices say `on all CPUs`. A list covering every pool CPU is host-wide too, and a list outside the pool's own affinity is an error at submission. A process that leaves its session in Linux session accounting escapes the move, as it escapes metering. Other programs, interrupts, SMT siblings and shared caches still reach the reserved CPUs. One partitioned solo holds the barrier at a time, even if a second asks for disjoint CPUs. The Lean model covers the host-wide solo only.
 
 ## Runs after other runs
 
@@ -399,6 +399,12 @@ Take the larger value. If the reported sum falls short, treat the first
 drop as a miss. On the next complete scan carry forward only the deficit
 common to both scans. A normal transfer that catches up needs no correction.
 A stable sleeper now recovers on its own. The two CPU windows still apply.
+
+### Which processes are a task's
+
+On macOS the meter reads the process table once per sample (`KERN_PROC_ALL`: each process's parent, group and start time). A task's members are its root; every descendant by parent links, read parents first; every process in the root's process group or session; and every process once a member whose start time has not changed. A process in the session but outside the tree is a worker whose parent exited, and only processes that started after the oldest task need a `getsid` call to find one. Attribution was by session alone until v0.5.2. A descendant that called `setsid` (Python's `start_new_session`, an sshd's sessions, `perl -e 'POSIX::setsid()'`) was invisible while it ran, and its CPU arrived in one sample when its parent reaped it: a task running one-second programs that way read 0.00 CPUs between reaps. If it outlived its parent, launchd reaped it and its CPU was lost. Its parent's reaped-children counter still counts it once: the meter reads it directly while it lives, and on exit its time moves to that counter as any child's does. A member whose CPU cannot be read (another user's) invalidates the scan only if it is in the session, as before. The tests are `TestDetachedDescendants` and `TestLineage*`.
+
+Some work still cannot be attributed: a process that leaves the session and loses its parent before any sample sees it, as `( setsid prog & )` does within milliseconds, belongs to launchd from the start. Short-lived workers launchd reaps between samples are lost as before. Linux session accounting still uses the session alone; delegated cgroups need neither rule.
 
 Session samples can miss CPU between the last sighting of a worker and
 its exit outside the family. Unrelated child transfers can also mask a loss.

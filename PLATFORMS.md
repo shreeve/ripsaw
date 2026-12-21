@@ -5,7 +5,7 @@ Start with `ripsaw run -- command` on either OS. No thread counts, CPU estimates
 | | macOS | Linux session | Linux delegated |
 | --- | --- | --- | --- |
 | `accounting` | `session` | `session` | `cgroup-v2` |
-| CPU charged | Native process and reaped-child time | Process and reaped-child time from `/proc` | Attempt subtree's `cpu.stat` |
+| CPU charged | Native process and reaped-child time of the command's tree and session | Process and reaped-child time from `/proc` | Attempt subtree's `cpu.stat` |
 | Estimated time waiting for CPU | `ri_runnable_time` minus running time | Thread `schedstat` when available | Thread `schedstat` and separate group pressure |
 | Project weight | Next eligible start | Next eligible start | Next eligible start and kernel scheduling between running projects |
 | Leftover processes on exit | Original process group | Original process group | Entire attempt subtree, including new sessions |
@@ -215,9 +215,9 @@ To keep more free for work outside the pool, such as another project's builds an
 
 ### macOS memory watchdog
 
-macOS has no cgroups, so a Mac pool enforces memory itself. Every sample, about ten times a second, it adds up the physical footprint of each attempt's session: the command and every descendant that stays in its session. An attempt over its `--memory-max` is stopped at once with SIGKILL to every member, and fails with exit code 137 and the `memory limit` diagnostic. The pool log names the run, the footprint and the limit.
+macOS has no cgroups, so a Mac pool enforces memory itself. Every sample, about ten times a second, it adds up the physical footprint of each attempt's processes: the command, every descendant, and every process in its session, as for [CPU](DESIGN.md#which-processes-are-a-tasks). An attempt over its `--memory-max` is stopped at once with SIGKILL to every member, and fails with exit code 137 and the `memory limit` diagnostic. The pool log names the run, the footprint and the limit.
 
-An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that leaves the session with `setsid` escapes both the watchdog and the CPU accounting.
+An attempt without `--memory-max` is still stopped if it grows past the Mac's physical memory. A task that large is a runaway: on a Mac it fills swap, and then the disk. A descendant that calls `setsid` stays in both the watchdog and the CPU accounting from v0.5.2, unless its parent exits before the first sample sees it.
 
 ## Inspect contention and failures
 

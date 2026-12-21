@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.2 (unreleased)
+
+- **macOS: a task's CPU includes descendants in other sessions.** The meter found a task's processes by session ID alone, so a descendant that called `setsid` (Python's `start_new_session`, an sshd's sessions, `perl -e 'POSIX::setsid()'`) read zero while it ran and arrived as one spike when reaped, or was lost when launchd reaped it. Such a task looked idle, and the pool admitted more work beside it. A task is now its command, every descendant by parent links, every process in its session, and every process found that way until it exits, from one read of the process table per sample (`KERN_PROC_ALL`, about 0.2 ms for 1,000 processes on an M-series Mac). Reaped children are still counted once. The memory watchdog sums and kills the same processes. A process that leaves the session and loses its parent before any sample sees it is still not attributed. Linux is unchanged. See [which processes are a task's](DESIGN.md#which-processes-are-a-tasks).
+
 ## v0.5.1 — 2026-12-21
 
 - **`run --name TEXT`** gives a run its own name, such as a test case, up to 120 bytes on one line. Status (a NAME column, `jobs[].name`), history (`name`, also in `jobs.jsonl` and `history RUN`), the SOLO lines (last, after the state: `… active. Name: "case 9".`) and the Mac app's run rows show it. The job stays shared, so learned memory, `--max-job` and grouping are unchanged. The watch feed sends it once per run (capability `run_name`).

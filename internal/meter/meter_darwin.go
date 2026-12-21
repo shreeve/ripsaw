@@ -94,15 +94,35 @@ static int net_bytes(uint64_t *index, uint64_t *rx, uint64_t *tx, int max) {
  return n;
 }
 
-// A zombie has no getsid result on Darwin. It still has readable CPU
-// time until wait transfers that time to its parent. Count it once.
-static int family_id(int pid) {
- int sid = getsid(pid);
- if (sid >= 0) return sid;
- struct proc_bsdshortinfo info = {0};
- if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 1, &info, sizeof(info)) == sizeof(info)
-     && info.pbsi_status == SZOMB && info.pbsi_ppid > 1) {
-   return getsid(info.pbsi_ppid);
+typedef struct {
+ int pid, ppid, pgid;
+ uint64_t start; // microseconds since the epoch, for PID reuse
+} proc_row;
+
+// proc_table reads the whole process table in one sysctl: each process's
+// parent, group and start time. It fills at most max rows and
+// returns how many processes there are, or -1.
+static int proc_table(proc_row *rows, int max) {
+ int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+ for (int attempt = 0; attempt < 4; attempt++) {
+  size_t len = 0;
+  if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) return -1;
+  len += len / 8 + 64 * sizeof(struct kinfo_proc); // processes may start between the calls
+  struct kinfo_proc *kp = malloc(len);
+  if (kp == NULL) return -1;
+  if (sysctl(mib, 4, kp, &len, NULL, 0) != 0) {
+   free(kp);
+   continue; // ENOMEM: the table grew past the margin
+  }
+  int n = (int)(len / sizeof(struct kinfo_proc));
+  for (int i = 0; i < n && i < max; i++) {
+   rows[i].pid = kp[i].kp_proc.p_pid;
+   rows[i].ppid = kp[i].kp_eproc.e_ppid;
+   rows[i].pgid = kp[i].kp_eproc.e_pgid;
+   rows[i].start = (uint64_t)kp[i].kp_proc.p_starttime.tv_sec * 1000000 + kp[i].kp_proc.p_starttime.tv_usec;
+  }
+  free(kp);
+  return n;
  }
  return -1;
 }
@@ -222,8 +242,9 @@ func (r *Reading) add(sid, pid int) {
 	version := C.cpu_ns(C.int(pid), &info)
 	if version != 0 {
 		r.addCPU(sid, pid, usage{start: uint64(info.start), self: time.Duration(info.self), children: time.Duration(info.children)})
-	} else if pid != sid && C.gone(C.int(pid)) == 0 {
-		// A live member with unreadable CPU invalidates this scan.
+	} else if pid != sid && C.gone(C.int(pid)) == 0 && int(C.getsid(C.pid_t(pid))) == sid {
+		// A live session member with unreadable CPU invalidates this scan.
+		// One outside the session, such as a setuid helper, stays uncounted.
 		r.sessions[sid][pid] = usage{}
 	}
 	if version != 0 && r.Memory != nil {
@@ -256,6 +277,30 @@ func (r *Reading) add(sid, pid int) {
 
 func Read(roots []int) (Reading, error)      { return read(roots, false) }
 func ReadForIO(roots []int) (Reading, error) { return read(roots, true) }
+
+// kept remembers task members across samples (see lineage).
+var kept lineage
+
+func processTable() ([]proc, error) {
+	rows := make([]C.proc_row, 1024)
+	for range 4 {
+		n := int(C.proc_table(&rows[0], C.int(len(rows))))
+		if n <= 0 {
+			return nil, errors.New("cannot read process table")
+		}
+		if n > len(rows) {
+			rows = make([]C.proc_row, n+256)
+			continue
+		}
+		table := make([]proc, n)
+		for i, row := range rows[:n] {
+			table[i] = proc{pid: int(row.pid), ppid: int(row.ppid), pgid: int(row.pgid), start: uint64(row.start)}
+		}
+		return table, nil
+	}
+	return nil, errors.New("incomplete process table")
+}
+
 func read(roots []int, withIO bool) (Reading, error) {
 	r := Reading{CPU: make(map[int]time.Duration), Memory: make(map[int]Footprint)}
 	if withIO {
@@ -264,31 +309,18 @@ func read(roots []int, withIO bool) (Reading, error) {
 	if len(roots) == 0 {
 		return r, nil
 	}
-	ids := targets(roots)
 	r.live = make(map[int]map[int]activity, len(roots))
 	r.sessions = make(map[int]family, len(roots))
-	n := int(C.proc_listallpids(nil, 0))
-	if n <= 0 {
-		return r, errors.New("cannot size process list")
+	table, err := processTable()
+	if err != nil {
+		return r, err
 	}
-	pids := make([]C.int, n+128)
-	n = int(C.proc_listallpids(unsafe.Pointer(&pids[0]), C.int(len(pids)*int(unsafe.Sizeof(pids[0])))))
-	if n <= 0 || n >= len(pids) {
-		return r, errors.New("incomplete process list")
-	}
-	// Read roots first to limit double accounting during wait().
-	for _, pid := range roots {
-		r.add(pid, pid)
-	}
-	for _, pid := range pids[:n] {
-		if pid <= 1 || ids[int(pid)] {
-			continue
+	for _, m := range kept.assign(table, roots, func(pid int) int { return int(C.getsid(C.pid_t(pid))) }) {
+		if m.pid == m.root {
+			r.add(m.root, m.pid)
+		} else if _, ok := r.CPU[m.root]; ok {
+			r.add(m.root, m.pid)
 		}
-		sid := int(C.family_id(pid))
-		if _, ok := r.CPU[sid]; !ok {
-			continue
-		}
-		r.add(sid, int(pid))
 	}
 	return r, nil
 }
