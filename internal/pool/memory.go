@@ -145,3 +145,42 @@ func (p *Pool) memoryBlock(j *Job) string {
 	}
 	return ""
 }
+
+// MemoryFront is the run at the front of the memory queue: the first held
+// for memory, whom the others with a need wait behind, or without one the
+// first in fair order whose own need does not fit now. Nil when no run
+// waits for memory.
+func (p *Pool) MemoryFront() *Job {
+	if j := p.firstHeld; j != nil && j.Waiting() > 0 {
+		return j
+	}
+	var front *Job
+	for _, j := range p.Jobs {
+		if j.Waiting() > 0 && j.Need() > 0 && (front == nil || j.less(front)) && p.JobBlocked(j) == MemoryNeed {
+			front = j
+		}
+	}
+	return front
+}
+
+// MemoryFits is the largest need that fits now, beside what running tasks
+// may still grow into and the margin; zero without a reading.
+func (p *Pool) MemoryFits() uint64 {
+	used := p.ReservedMemory() + MemoryMargin
+	if !p.freeKnown || p.free <= used {
+		return 0
+	}
+	return p.free - used
+}
+
+// SetAsideMemory is what each run's running tasks may still grow into, for
+// runs that set any aside. The values sum to ReservedMemory.
+func (p *Pool) SetAsideMemory() map[*Job]uint64 {
+	aside := make(map[*Job]uint64)
+	for t := range p.Live {
+		if need := t.Job.Need(); need > t.Memory {
+			aside[t.Job] += need - t.Memory
+		}
+	}
+	return aside
+}

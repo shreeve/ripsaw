@@ -224,3 +224,25 @@ func TestMemoryNeedRunningJobHoldsNoOne(t *testing.T) {
 		t.Fatal(p.JobBlocked(small), p.JobBlocked(huge), p.JobBlocked(plain))
 	}
 }
+
+// Status names the run at the front of the memory queue, what fits now and
+// what each run sets aside.
+func TestMemoryFront(t *testing.T) {
+	p := New(16, 0, tick)
+	big := p.Add(Spec{Project: "a", Label: "a:big", Count: 2, MemoryNeed: 3 * gib, MemoryPinned: true})
+	p.SetMemory(8*gib, true, nil)
+	x := startMeasured(t, p, start) // 3G set aside
+	p.SetMemory(8*gib, true, map[*Task]uint64{x: gib})
+	if p.MemoryFront() != nil {
+		t.Fatal("a front with nothing held")
+	}
+	if aside := p.SetAsideMemory(); aside[big] != 2*gib || p.MemoryFits() != 5*gib {
+		t.Fatal(aside, p.MemoryFits())
+	}
+	huge := p.Add(Spec{Project: "b", Label: "b:huge", Count: 1, MemoryNeed: 6 * gib})
+	small := p.Add(Spec{Project: "c", Label: "c:small", Count: 4, MemoryNeed: gib})
+	p.SetMemory(8*gib, true, map[*Task]uint64{x: gib})
+	if p.JobBlocked(huge) != MemoryNeed || p.JobBlocked(small) != MemoryTurn || p.MemoryFront() != huge {
+		t.Fatal(p.JobBlocked(huge), p.JobBlocked(small), p.MemoryFront())
+	}
+}
