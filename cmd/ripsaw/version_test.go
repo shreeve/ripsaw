@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,8 +62,15 @@ func TestStatusWithoutPool(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 	v := readSettings(t, "status")
-	if v["running"] != false || v["client_version"] != buildVersion() || len(v) > 3 {
+	if v["running"] != false || v["client_version"] != buildVersion() {
 		t.Fatal(v)
+	}
+	// A hosts or run --host auto before v0.5.1 decodes it as a pool's
+	// status: an empty pool of this build with every CPU available.
+	var old snapshot
+	if err := json.Unmarshal([]byte(check(t, 0, "status", "--json")), &old); err != nil || old.Budget < 1 ||
+		old.Available != float64(old.Budget) || old.PoolVersion != buildVersion() || len(old.Jobs) != 0 {
+		t.Fatal(err, old)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("RIPSAW_HOME"), "pool.sock")); !os.IsNotExist(err) {
 		t.Fatal("status must not start a pool", err)

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -390,7 +391,9 @@ func noPool(asJSON bool) int {
 		fmt.Println("No pool running; the next ripsaw run starts one.")
 		return 0
 	}
-	v := idleStatus{ClientVersion: buildVersion(), ClientRelease: releaseTag}
+	cpus := min(runtime.NumCPU(), runtime.GOMAXPROCS(0)) // the budget a pool started now would have
+	v := idleStatus{ClientVersion: buildVersion(), ClientRelease: releaseTag, PoolVersion: buildVersion(), PoolRelease: releaseTag,
+		Budget: cpus, Available: float64(cpus)}
 	if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
 		return fail(1, err)
 	}
@@ -398,11 +401,17 @@ func noPool(asJSON bool) int {
 }
 
 // idleStatus is status --json without a pool. running tells it from a
-// pool's status, which always has "running": true.
+// pool's status, which always has "running": true. A reader before v0.5.1
+// (hosts, run --host auto) decodes it as a pool's status, so it also reads
+// as an empty pool of this client's build with every CPU available.
 type idleStatus struct {
-	Running       bool   `json:"running"`
-	ClientVersion string `json:"client_version"`
-	ClientRelease string `json:"client_release,omitempty"`
+	Running       bool    `json:"running"`
+	Budget        int     `json:"budget"`
+	Available     float64 `json:"available"`
+	PoolVersion   string  `json:"pool_version"`
+	PoolRelease   string  `json:"pool_release,omitempty"`
+	ClientVersion string  `json:"client_version"`
+	ClientRelease string  `json:"client_release,omitempty"`
 }
 
 // saved keeps a reserve the pool accepted for later pools. The client
@@ -425,7 +434,8 @@ func validate(r request) error {
 	if r.Why != "" && (!j.Solo || strings.TrimSpace(r.Why) == "" || len(r.Why) > 256 || strings.IndexFunc(r.Why, unicode.IsControl) >= 0) {
 		return errors.New("--why needs --solo and a single line of text up to 256 bytes")
 	}
-	if len(j.Name) > pool.MaxName || strings.IndexFunc(j.Name, unicode.IsControl) >= 0 || !utf8.ValidString(j.Name) {
+	if len(j.Name) > pool.MaxName || strings.IndexFunc(j.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 ||
+		!utf8.ValidString(j.Name) {
 		return fmt.Errorf("--name is one line of text up to %d bytes", pool.MaxName)
 	}
 	if len(r.OkExit) > 256 || slices.ContainsFunc(r.OkExit, func(code int) bool { return code < 1 || code > 255 }) {

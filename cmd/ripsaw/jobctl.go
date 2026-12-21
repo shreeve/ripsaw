@@ -189,6 +189,11 @@ func (s *server) setLast(c *client) {
 	}
 	end := base + j.Count // the run's last index before this change
 	v := handoffView{Run: j.ID, CountTotal: b.client.countTotal()}
+	if j.Cancelled {
+		v.HandedOff = j.HandedOff
+		c.finish(reply{Notice: fmt.Sprintf("run %d is cancelled; nothing changed", j.ID), Handoff: &v})
+		return
+	}
 	for t := range s.procs {
 		if t.Job == j && base+t.Index > k {
 			v.Running++
@@ -225,6 +230,7 @@ func lastText(v handoffView, k int) string {
 	}
 	if v.Flags != "" {
 		text += "\nsubmit the rest elsewhere with: " + v.Flags
+		text += fmt.Sprintf("\na run waiting with --after %d starts when the tasks here end, not the ones submitted elsewhere", v.Run)
 	}
 	return text
 }

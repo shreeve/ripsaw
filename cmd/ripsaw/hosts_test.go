@@ -37,9 +37,11 @@ func TestParseHosts(t *testing.T) {
 		t.Fatalf("got %+v", hosts)
 	}
 
-	// Like the app, a list without a local entry gets one first.
-	hosts, err = parseHosts([]byte(`{"targets":[{"name":"pup","ssh":"pup"}]}`))
-	if err != nil || len(hosts) != 2 || !hosts[0].Local || hosts[0].Name == "" || hosts[1].Name != "pup" {
+	// Like the app, a list without a local entry gets one first, named for
+	// this host; a remote name no hostname has keeps the test from
+	// colliding with it (it failed on pup).
+	hosts, err = parseHosts([]byte(`{"targets":[{"name":"remote-host.test","ssh":"pup"}]}`))
+	if err != nil || len(hosts) != 2 || !hosts[0].Local || hosts[0].Name == "" || hosts[1].Name != "remote-host.test" {
 		t.Fatalf("implicit local: %+v %v", hosts, err)
 	}
 	if hosts, err = parseHosts([]byte(`{}`)); err != nil || len(hosts) != 1 || !hosts[0].Local {
