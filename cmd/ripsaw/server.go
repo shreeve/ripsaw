@@ -882,13 +882,14 @@ func (s *server) finished(e exit) {
 	// itself produced the code: a timeout, a cancel, a memory kill, a
 	// failed cleanup or a lost exit status stays a failure.
 	code := e.code
-	if code != 0 && r.stopped == 0 && memory == "" && cleanup == nil && !e.unknown && slices.Contains(b.client.OkExit, code) {
+	if code != 0 && r.stopped == 0 && memory == "" && cleanup == nil && !e.unknown && slices.Contains(b.client.OkExit, code) &&
+		!(code == codeMemory && s.oomDuring(t.Started)) {
 		code = 0
 		if b.okExits == nil {
 			b.okExits = make(map[int]int)
 		}
 		b.okExits[e.code]++
-		if j.Count == 1 && !j.Cancelled {
+		if b.client.single() && !j.Cancelled {
 			// The client still exits with the task's own code.
 			b.result.Code, b.okCode = e.code, e.code
 		}
@@ -922,11 +923,11 @@ func (s *server) finished(e exit) {
 		}
 		b.fail(t.Index, e.code, why)
 		b.result.Code = 1
-		if j.Count == 1 {
+		if b.client.single() {
 			b.result.Code, b.result.Error = e.code, why
 		}
 	}
-	if memory != "" && !(final && j.Count == 1) {
+	if memory != "" && !(final && b.client.single()) {
 		s.tell(j, fmt.Sprintf("run %d task %d try %d killed: %s", j.ID, t.Index, t.Try, memory))
 	}
 	s.complete(j)
@@ -972,13 +973,25 @@ func (s *server) complete(j *pool.Job) {
 	s.recordJob(j, b)
 	b.result.After = b.after
 	if b.solo != nil && b.solo.ID == j.ID {
-		b.result.Notice = b.solo.title() + " ended."
+		b.result.Notice = b.solo.named(b.solo.title() + " ended.")
 	}
 	if b.client.Progress {
 		v := view(j)
 		b.result.Update = &v
 	}
 	b.client.finish(b.result)
+}
+
+// oomDuring says the pool saw an out-of-memory kill since start, so a
+// SIGKILL may be the kernel's, not the command's own choice: run --ok-exit
+// 137 never makes that a success. A pool with no kill count (macOS) cannot
+// tell.
+func (s *server) oomDuring(start time.Time) bool {
+	if !s.oomAt.IsZero() && !s.oomAt.Before(start) {
+		return true
+	}
+	n, _, ok := s.outOfMemory()
+	return ok && s.oomKnown && n > s.oomCount
 }
 
 // outOfMemory reads the pool cgroup's own limit kills, or the host's kills

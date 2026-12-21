@@ -512,11 +512,12 @@ func TestFanOutAcrossHosts(t *testing.T) {
 		}
 	}
 
-	// A failed chunk fails the fan-out with its code.
+	// A failed chunk fails the fan-out with its code. A chunk is a slice of
+	// a batch even when it holds one task, so that code is 1, as a batch's.
 	c = command("run", "-n", "6", "--host", "auto", "--", "sh", "-c", `[ "$RIPSAW_INDEX" != 4 ] || exit 3`)
 	errout.Reset()
 	c.Stderr = &errout
-	if c.Run(); c.ProcessState.ExitCode() != 3 || !strings.Contains(errout.String(), "failed") {
+	if c.Run(); c.ProcessState.ExitCode() != 1 || !strings.Contains(errout.String(), "failed") {
 		t.Fatal(c.ProcessState.ExitCode(), errout.String())
 	}
 	check(t, 2, "run", "-n", "6", "--host", "auto", "--detach", "--", "true")

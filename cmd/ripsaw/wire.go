@@ -349,3 +349,10 @@ func (r request) countTotal() int {
 	}
 	return r.IndexBase + r.Spec.Count
 }
+
+// single says the run was submitted as one task, not a batch or a slice of
+// one: its client exits with the task's own code. A run that set --last
+// cuts to one task, or a one-task chunk of a fan-out, is still a batch.
+func (r request) single() bool {
+	return r.Spec.Count == 1 && r.IndexBase == 0 && r.CountTotal == 0
+}

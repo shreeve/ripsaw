@@ -188,9 +188,6 @@ func upTo(d time.Duration) string {
 // through v0.5.x: harnesses match them.
 func (v *soloView) title() string {
 	title := fmt.Sprintf("SOLO job %d (%s)", v.ID, v.Label)
-	if v.Name != "" {
-		title += fmt.Sprintf(" %q", v.Name)
-	}
 	switch {
 	case v.CPUs != "":
 		title += " on CPUs " + v.CPUs
@@ -203,7 +200,18 @@ func (v *soloView) title() string {
 	return title
 }
 
-func (v *soloView) message() string {
+// named ends a solo line with the run's --name, after the state, so a
+// harness matching "SOLO job N (JOB) <state>" still matches.
+func (v *soloView) named(line string) string {
+	if v.Name == "" {
+		return line
+	}
+	return fmt.Sprintf("%s Name: %q.", line, v.Name)
+}
+
+func (v *soloView) message() string { return v.named(v.state()) }
+
+func (v *soloView) state() string {
 	elsewhere := " Other jobs keep running"
 	if v.OthersCPUs != "" {
 		elsewhere += " on CPUs " + v.OthersCPUs
@@ -246,7 +254,7 @@ func (s *server) notifySolo() {
 			if prev == nil {
 				continue
 			}
-			notice = prev.title() + " ended. Normal scheduling resumed."
+			notice = prev.named(prev.title() + " ended. Normal scheduling resumed.")
 		case prev != nil && prev.ID == next.ID && prev.phase() == next.phase():
 			continue
 		case next.ID != j.ID && j.Waiting() == 0:

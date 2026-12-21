@@ -34,6 +34,7 @@ func TestRunName(t *testing.T) {
 	startPool(t, 2)
 	var stderr bytes.Buffer
 	c := background(t, new(bytes.Buffer), &stderr, "run", "-j", "app:unit", "--name", "probes 27.057", "-n", "2", "--", "sh", "-c", gated)
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 })
 	plain := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-j", "app:other", "--", "sh", "-c", "sleep 30")
 	v := until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && len(v.Tasks) == 2 })
 	if v.Jobs[0].Label != "app:unit" || v.Jobs[0].Name != "probes 27.057" || v.Jobs[1].Name != "" {
@@ -85,10 +86,23 @@ func TestRunName(t *testing.T) {
 		t.Fatalf("history table:\n%s", out)
 	}
 
-	for _, bad := range []string{strings.Repeat("x", 121), "two\nlines", "tab\there", "\xff"} {
+	for _, bad := range []string{strings.Repeat("x", 121), "two\nlines", "tab\there", "\xff", "bidi \u202e override"} {
 		if out := check(t, 2, "run", "--name", bad, "--", "true"); !strings.Contains(out, "--name is one line of text up to 120 bytes") {
 			t.Fatal(out)
 		}
 	}
 	check(t, 0, "run", "--name", strings.Repeat("é", 60), "--", "true")
+}
+
+// A solo line names the run last, so a harness matching
+// "SOLO job N (JOB) <state>" still matches a named run.
+func TestSoloLineName(t *testing.T) {
+	v := &soloView{ID: 5, Label: "emdb:bench", Name: "case 9", State: "active"}
+	if got := v.message(); got != `SOLO job 5 (emdb:bench) active. Only this job may start tasks. Name: "case 9".` {
+		t.Fatal(got)
+	}
+	v.Name = ""
+	if got := v.named(v.title() + " ended."); got != "SOLO job 5 (emdb:bench) ended." {
+		t.Fatal(got)
+	}
 }

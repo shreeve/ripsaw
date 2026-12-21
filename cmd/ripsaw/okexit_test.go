@@ -71,4 +71,27 @@ func TestOkExit(t *testing.T) {
 		}
 	}
 	check(t, 0, "run", "--ok-exit", "0", "--", "true")
+
+	// A slice of one task, such as a fan-out chunk, is part of a batch:
+	// only ok codes, so it exits 0, as the same slice of two does.
+	check(t, 0, "run", "-n", "1", "--index-base", "1", "--count-total", "2", "--ok-exit", "2", "--", "sh", "-c", "exit 2")
+	if r := recorded(t, 10); r.Outcome != "succeeded" || r.Code != 0 || r.OkExits[2] != 1 {
+		t.Fatalf("one-task slice: %+v", r)
+	}
+	// So is a batch that set --last cuts to one task.
+	gate := filepath.Join(dir, "ok.go")
+	var stderr bytes.Buffer
+	c = background(t, new(bytes.Buffer), &stderr, "run", "-n", "5", "--max", "1", "--ok-exit", "3", "--", "sh", "-c",
+		`while [ ! -f "$RIPSAW_HOME/ok.go" ]; do sleep .02; done; exit 3`)
+	until(t, func(v snapshot) bool { return len(v.Tasks) == 1 })
+	check(t, 0, "set", "--run", "11", "--last", "1")
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal("a batch cut to one task with an ok code exits 0:", err, stderr.String())
+	}
+	if r := recorded(t, 11); r.Outcome != "succeeded" || r.Code != 0 || r.OkExits[3] != 1 || r.HandedOff != 4 {
+		t.Fatalf("batch cut to one: %+v", r)
+	}
 }
