@@ -215,6 +215,8 @@ struct HostCard {
         case stale(seconds: Int)
         case connecting
         case offline(reason: String, seen: Int?)
+        /// Reachable with no pool, the normal state once an idle pool exits.
+        case idle
         case paused
     }
     enum Solo: Equatable { case exclusive(String), next(String) }
@@ -243,12 +245,13 @@ struct HostCard {
 
     static func phase(_ s: Session, paused: Bool, now: Date) -> Phase {
         if paused { return .paused }
+        if s.message == "No running pool" { return .idle }
         guard let r = s.current else {
             return s.message == "Connecting…" || s.message.isEmpty ? .connecting : .offline(reason:s.message,seen:nil)
         }
         let age = Int(now.timeIntervalSince(r.date).rounded())
         guard s.stale else { return .live }
-        if age <= offlineAfter && s.message != "No running pool" { return .stale(seconds:max(0,age)) }
+        if age <= offlineAfter { return .stale(seconds:max(0,age)) }
         return .offline(reason:s.message,seen:age)
     }
 
@@ -265,6 +268,7 @@ struct HostCard {
         let end = phase == .live ? r.stamp : max(r.stamp,Int(now.timeIntervalSince1970 * 1000))
         cpuSpark = .cpu(h,end:end)
         if case .offline = phase { return }
+        if phase == .idle { return }
         let free = shownAvailable(h,r)
         self.free = free
         cpu = CPUNow.make(h,r)
@@ -318,6 +322,7 @@ struct HostCard {
         switch phase {
         case .paused: parts.append("telemetry paused")
         case .connecting: parts.append("connecting")
+        case .idle: parts.append("idle, no pool running")
         case let .offline(reason,seen):
             parts.append("offline" + (seen.map { ", last seen " + ago($0) } ?? "") + (reason.isEmpty ? "" : ", " + reason))
         case .live, .stale:

@@ -336,7 +336,8 @@ struct CPUTicks: Decodable, Sendable {
               busy.count == idle.count, busy.count == old.busy.count,
               busy.count == old.idle.count, !busy.isEmpty else { return nil }
         let loads: [Float] = busy.indices.map { i in
-            guard busy[i] >= old.busy[i], idle[i] >= old.idle[i] else { return .nan }
+            // An offline CPU reads 0 and 0 in the feed: no load either side.
+            guard busy[i] >= old.busy[i], idle[i] >= old.idle[i], old.busy[i] | old.idle[i] != 0 else { return .nan }
             let work = Float(busy[i]-old.busy[i]), rest = Float(idle[i]-old.idle[i])
             return work+rest > 0 ? work/(work+rest) : .nan
         }
@@ -348,9 +349,14 @@ struct CPUTicks: Decodable, Sendable {
 /// connection: each overview's ticks against the previous overview's.
 struct FeedTicks {
     private var previous: CPUTicks?
-    mutating func reset() { previous = nil }
+    private var missing = 0
+    /// Eight overviews in a row without ticks (two seconds at 250 ms): the
+    /// pool cannot read them, so the viewer falls back to its own sampler.
+    var absent: Bool { missing >= 8 }
+    mutating func reset() { previous = nil; missing = 0 }
     mutating func add(_ ticks: CPUTicks?) -> CPUInterval? {
-        guard let ticks else { previous = nil; return nil }
+        guard let ticks else { previous = nil; missing += 1; return nil }
+        missing = 0
         defer { previous = ticks }
         return previous.flatMap { ticks.interval(since:$0) }
     }

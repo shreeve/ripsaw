@@ -236,6 +236,17 @@ final class OverviewTests: XCTestCase {
         XCTAssertFalse(old.supportsTicks)
         var none = FeedTicks()
         XCTAssertNil(none.add(nil))
+        // A pool that never sends ticks: after two seconds, the old sampler.
+        for _ in 0..<7 { _ = none.add(nil) }
+        XCTAssertTrue(none.absent)
+        none.reset()
+        XCTAssertFalse(none.absent)
+        // An offline CPU reads 0 and 0: a gap, not a load.
+        let a = try JSONDecoder().decode(CPUTicks.self, from: Data(#"{"stamp":1000,"busy":[10,0],"idle":[90,0]}"#.utf8))
+        let b = try JSONDecoder().decode(CPUTicks.self, from: Data(#"{"stamp":1250,"busy":[20,500],"idle":[100,900]}"#.utf8))
+        let gap = try XCTUnwrap(b.interval(since:a))
+        XCTAssertEqual(gap.loads[0],0.5)
+        XCTAssertTrue(gap.loads[1].isNaN)
     }
 
     let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250}"#

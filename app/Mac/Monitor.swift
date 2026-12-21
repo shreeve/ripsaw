@@ -571,17 +571,18 @@ private final class Feed {
             }
             next.accept(.reading(r),uptime: ProcessInfo.processInfo.systemUptime)
             session = next
-            if next.supportsTicks {
+            if next.supportsTicks && !feedTicks.absent {
                 // The feed carries every host's per-CPU ticks, local or
                 // remote, Linux or macOS.
                 if processors != nil { stopProcessors() }
                 if let interval = feedTicks.add(r.cpuTicks) {
                     record(interval)
                     processorFailure = false
-                } else if r.cpuTicks == nil {
-                    processorFailure = true
                 }
             } else {
+                // A pool that cannot read its ticks (over 512 CPUs, an
+                // unreadable /proc/stat) sends none for good: sample as for
+                // an older pool. A new connection tries the feed again.
                 // Fallback for a pool before v0.5.1: Mach counters here, or
                 // the python script over ssh. Removable in v0.6.
                 startProcessors(count:r.system.host?.cpus)

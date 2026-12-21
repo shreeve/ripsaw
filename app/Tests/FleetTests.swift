@@ -156,6 +156,17 @@ final class FleetTests: XCTestCase {
         var never = Session()
         never.disconnect("Host key verification failed")
         XCTAssertEqual(HostCard(target,session:never,viewing:false,now:now).phase,.offline(reason:"Host key verification failed",seen:nil))
+
+        // No pool is the normal idle state, not an outage, with or without
+        // earlier readings, and shows no stale figures.
+        var none = Session()
+        none.disconnect("No running pool")
+        XCTAssertEqual(HostCard(target,session:none,viewing:false,now:now).phase,.idle)
+        s.disconnect("No running pool")
+        let idle = HostCard(target,session:s,viewing:false,now:now.addingTimeInterval(5))
+        XCTAssertEqual(idle.phase,.idle)
+        XCTAssertNil(idle.free)
+        XCTAssertTrue(idle.accessibility.contains("idle"))
     }
 
     func testCardFiguresAndFailures() {

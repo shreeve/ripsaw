@@ -289,6 +289,7 @@ struct HostCardView: View {
         case .live, .stale: live
         case .connecting: connecting
         case let .offline(reason,seen): offline(reason:reason,seen:seen)
+        case .idle: idle
         case .paused: paused
         }
     }
@@ -433,6 +434,18 @@ struct HostCardView: View {
                 .frame(height:ui(46)).padding(.top,ui(12))
             Spacer(minLength:14)
             Button("Reconnect",action:reconnect).buttonStyle(Pill())
+        }
+    }
+
+    private var idle: some View {
+        VStack(alignment:.leading,spacing:ui(0)) {
+            Label("Idle",systemImage:"moon.zzz")
+                .font(.system(size:ui(20),weight:.semibold)).foregroundStyle(Ink.muted).frame(height:ui(38))
+            Text("No pool running; the next run starts one.").font(.system(size:ui(12))).foregroundStyle(Ink.muted)
+                .lineLimit(2).fixedSize(horizontal:false,vertical:true)
+            CPUSpark(spark:card.cpuSpark,cpus:card.cpus,budget:card.budget,gray:true)
+                .frame(height:ui(46)).padding(.top,ui(12))
+            Spacer(minLength:14)
         }
     }
 
