@@ -207,6 +207,14 @@ that already finished is not waited for. IDs restart with the pool, so use
 - Capture the exit status and both output streams. Only a single task inherits
   stdin by default. Concurrent output can interleave. Progress and solo notices go to stderr.
   Use per-input result files when you need a complete failure list.
+- Cap a multithreaded task's own threads (`zig build -j6`, `make -j6`,
+  `cargo build -j6`) or run it under a job limit (`--max-job 1`). Ripsaw
+  charges a task it has not measured yet one CPU, or once its job has five
+  clean tasks what they used; until then twelve builds that each use 14 CPUs
+  can all start at once.
+- Never put a per-case or per-run id in the job name. Use
+  `-j project:job --name CASE`: learned memory, learned CPU, `--max-job` and
+  the app's grouping all follow the job, and a job seen once never learns.
 
 ## Work that outlives the shell
 
@@ -392,7 +400,7 @@ The `held` values below are the JSON values, which keep their old words through 
 | `live limit` | A live command exits or enough sleepers in other runs qualify for extra places under automatic limits. |
 | `incomplete CPU reading` | A valid reading restores evidence for extra places, or a normal place opens. Check `missed_samples` and `warning`. |
 | `memory need` | The run's `memory_need_bytes` (its `--memory-need`, else its `--memory-max`) does not fit in `memory_free_bytes` beyond `memory_reserved_bytes` and a 1 GiB margin. Running tasks finishing or reaching their need releases it. |
-| `memory turn` | An earlier run with a need and no task running is first in line for memory, and will fit once running tasks with a need exit. Its start releases the wait. |
+| `memory turn` | An earlier run with a need and no task running is first in line for memory, and will fit once running tasks with a need exit. Its start releases the wait. `memory_turn` names that run, its need and the need's source, and what fits now; the status text adds a `Memory turn` line and a `Set aside` line by job, with the learned p90 beside a pinned or declared need, so an over-pin shows. |
 | `disk space` | The run's `disk_need_bytes` does not fit in `disk_free_bytes` beyond `disk_reserved_bytes` and the reserve (`disk_reserve_bytes`, else 2 GiB, which an empty pool drops), on the filesystem of its working directory. A running task with a need exiting, or space freed by anyone, releases it. The submitter is told once. |
 | `disk turn` | An earlier run with a disk need on the same filesystem and no task running is first in line, and will fit once running tasks with a need there exit. Its start releases the wait. |
 | `memory pressure` | Critical macOS pressure or high Linux memory stalls must ease, or the pool must empty. A missing reading preserves a prior guard. |

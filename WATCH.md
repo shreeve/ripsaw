@@ -232,6 +232,19 @@ overviews may go without, and a reading over two seconds old is not sent.
 Other programs use `total − available − jobs`. The Mac app draws its Memory
 bar and free-memory sparkline from it.
 
+### Memory turn and low disk
+
+When `hello.capabilities` includes `memory_turn` (v0.5.3), an overview
+carries `memory_turn` while any run is held for `memory need` or
+`memory turn`: the run at the front of the memory queue (`run`, `label`,
+`name`), its `need_bytes` and `source` (`pinned`, `learned`, `declared` or
+`cap`), and `fits_bytes`, the largest need that fits now. When it includes
+`disk_low` (v0.5.3), an overview carries `disk_low` while a filesystem the
+pool can see has less free space than the host's warning level: one entry
+per filesystem with `mount`, `free_bytes` and `threshold_bytes`. Both are
+absent otherwise. The Mac app shows them in the Memory and Disk I/O panels,
+in the warning color.
+
 ### Per-CPU ticks
 
 When `hello.capabilities` includes `cpu_ticks` (v0.5.1, Linux and macOS),
