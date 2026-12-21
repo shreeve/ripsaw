@@ -715,6 +715,18 @@ struct Machine: View {
 
     private var diskExtraHeight: CGFloat {
         (loadValues == nil ? 0 : 44) + (stallValues == nil ? 0 : 30) + (diskOperations == nil ? 0 : 22)
+            + CGFloat(r.system.disk_low?.count ?? 0) * 18
+    }
+
+    /// Filesystems below the host's warning level, in the warning color.
+    /// Ripsaw only warns: nothing is held for it.
+    @ViewBuilder private var diskLow: some View {
+        ForEach(r.system.disk_low ?? [],id:\.mount) { low in
+            Text(low.text)
+                .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                .padding(.top,ui(4))
+                .help("Less free space than the host keeps in reserve" + (low.threshold_bytes.map { " (\(sizeText($0)))" } ?? "") + ". Free some before commands start failing.")
+        }
     }
 
     // Like `uptime`: the latest 10 seconds large, then 1 and 5 minutes.
@@ -809,6 +821,13 @@ struct Machine: View {
                             .help("Tasks with a memory need may still grow into this. New work with a need waits for the rest.")
                     }
                 }
+                if let turn = r.system.memory_turn {
+                    Text(turn.text)
+                        .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                        .padding(.top,ui(4))
+                        .help("Run \(turn.run)" + (turn.name.map { " (\($0))" } ?? "") + " is first in line for memory; runs with a memory need wait behind it."
+                              + (turn.fits_bytes.map { " \(sizeText($0)) fits now." } ?? ""))
+                }
                 Plot(history:m.session.history,mode:.memory,host:m.endpoint.name,timeScale:m.timeScale).frame(height:ui(57))
                     .overlay {
                         if now == nil {
@@ -845,7 +864,7 @@ struct Machine: View {
             if network && !m.network {
                 Text("Network activity is hidden. It has no effect on scheduling.").foregroundStyle(Ink.muted).padding(.top,ui(19))
             } else if a != nil || b != nil || m.session.supportsRates || !m.endpoint.remote {
-                if !network { diskLoad }
+                if !network { diskLow; diskLoad }
                 // A white card with a hairline edge, like the CPU chart's ground,
                 // so the chart reads as something to hover over.
                 Plot(history:m.session.history,mode:network ? .network : .disk,host:m.endpoint.name,timeScale:m.timeScale).frame(height:ui(57))

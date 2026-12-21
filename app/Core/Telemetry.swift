@@ -461,6 +461,12 @@ struct Metrics: Codable {
     /// new work can use (free), Ripsaw's tasks' share, and the part of free
     /// set aside for running tasks to grow into.
     var memory_total, memory_available, memory_jobs, memory_reserved: Double?
+    /// The run at the front of the memory queue while runs wait for memory
+    /// (capability memory_turn, v0.5.3).
+    var memory_turn: MemoryTurn?
+    /// Filesystems with less free space than the host's warning level
+    /// (capability disk_low, v0.5.3).
+    var disk_low: [DiskLow]?
 
     mutating func clearRates() {
         io_sample_ms = nil
@@ -473,6 +479,27 @@ struct Metrics: Codable {
         rx_bytes_per_sec = nil
         tx_bytes_per_sec = nil
     }
+}
+
+struct MemoryTurn: Codable, Equatable {
+    let run: Int
+    let label: String
+    var name: String?
+    let need_bytes: UInt64
+    let source: String
+    var fits_bytes: UInt64?
+
+    /// "Waiting: emdb:soak needs 3.0 GiB (pinned)"
+    var text: String { "Waiting: \(label) needs \(sizeText(need_bytes))" + (source.isEmpty ? "" : " (\(source))") }
+}
+
+struct DiskLow: Codable, Equatable {
+    let mount: String
+    let free_bytes: UInt64
+    var threshold_bytes: UInt64?
+
+    /// "Low disk: /System/Volumes/Data has 3.0 GiB free"
+    var text: String { "Low disk: \(mount) has \(sizeText(free_bytes)) free" }
 }
 
 // Full details only live in the current snapshot. History keeps small projections.

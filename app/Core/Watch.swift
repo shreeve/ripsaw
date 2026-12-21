@@ -81,6 +81,8 @@ struct WatchFrame: Decodable {
         let total_bytes, available_bytes, jobs_bytes, reserved_bytes: UInt64?
     }
     let host_memory: HostMemory?
+    let memory_turn: MemoryTurn?
+    let disk_low: [DiskLow]?
     let label_limits, project_weights: [String:Int]?
     let max_weight: Int?
     struct Rates: Decodable {
@@ -143,6 +145,8 @@ struct WatchFrame: Decodable {
             system.memory_jobs = h.jobs_bytes.map { Double(min($0,total)) }
             system.memory_reserved = h.reserved_bytes.map { Double($0) }
         }
+        system.memory_turn = memory_turn
+        system.disk_low = disk_low.flatMap { $0.isEmpty ? nil : $0 }
         var sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: system)
         sample.cpuTicks = cpu_ticks
         try sample.validate()

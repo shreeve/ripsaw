@@ -334,6 +334,21 @@ final class FleetTests: XCTestCase {
         XCTAssertEqual(m.short,0)
     }
 
+    /// v0.5.3 feeds name the run at the front of the memory queue and any
+    /// filesystem below the warning level; older feeds send neither.
+    func testMemoryTurnAndLowDiskFromFeed() throws {
+        let gib = 1 << 30
+        let base = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":\#(end),"pid":3,"budget":4,"balance":4,"max_live":20,"sample_ms":100,"starts":1,"solo":null,"memory":{"state":"normal"},"counts":{"jobs":0,"running":0,"waiting":0},"groups":[],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}"#
+        let frame = base + #","memory_turn":{"run":812,"label":"emdb:soak","name":"soak","need_bytes":\#(3*gib),"source":"pinned","fits_bytes":\#(gib)},"disk_low":[{"mount":"/System/Volumes/Data","free_bytes":\#(3*gib),"threshold_bytes":\#(15*gib)}]}"#
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
+        XCTAssertEqual(r.system.memory_turn?.text,"Waiting: emdb:soak needs 3.0 GiB (pinned)")
+        XCTAssertEqual(r.system.memory_turn?.fits_bytes,UInt64(gib))
+        XCTAssertEqual(r.system.disk_low?.map(\.text),["Low disk: /System/Volumes/Data has 3.0 GiB free"])
+        let old = try JSONDecoder().decode(WatchFrame.self,from:Data((base + "}").utf8)).overview()
+        XCTAssertNil(old.system.memory_turn)
+        XCTAssertNil(old.system.disk_low)
+    }
+
     /// Free memory is smoothed like the other panel figures.
     func testMemorySmoothing() {
         let gib = Double(1 << 30)

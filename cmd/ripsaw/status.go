@@ -45,6 +45,13 @@ type jobView struct {
 	MemoryNeedSource string `json:"memory_need_source,omitempty"`
 	MemoryP90        uint64 `json:"memory_p90_bytes,omitempty"`
 	MemorySamples    int    `json:"memory_samples,omitempty"`
+	// What the run's running tasks may still grow into (memory_reserved_bytes
+	// is the sum over runs).
+	MemorySetAside uint64 `json:"memory_set_aside_bytes,omitempty"`
+	// The p90 of the job's recent clean tasks' average CPUs, once it has
+	// enough: an unmeasured task is charged that (at least 1, at most the
+	// budget) until its first reading.
+	CPULearned float64 `json:"cpu_learned,omitempty"`
 	// --disk-need, and the latest free space on the job's filesystem and
 	// what running tasks with a need set aside there.
 	DiskNeed     uint64  `json:"disk_need_bytes,omitempty"`
@@ -159,8 +166,13 @@ type snapshot struct {
 	// need may still grow into.
 	MemoryFree     *uint64 `json:"memory_free_bytes,omitempty"`
 	MemoryReserved uint64  `json:"memory_reserved_bytes,omitempty"`
-	Warning        string  `json:"warning,omitempty"`
-	Lingering      int     `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
+	// The run at the front of the memory queue, while any run waits for
+	// memory (held "memory turn" or "memory need").
+	MemoryTurn *memoryTurnView `json:"memory_turn,omitempty"`
+	// Filesystems the pool can see with less free than the warning level.
+	DiskLow   []diskLow `json:"disk_low,omitempty"`
+	Warning   string    `json:"warning,omitempty"`
+	Lingering int       `json:"lingering_groups,omitempty"` // attempt groups kept after cgroup.kill
 	// Standing set --label limits, by label, kept until set to none.
 	LabelLimits map[string]int `json:"label_limits,omitempty"`
 	// Standing labels held lower by a waiting or running job's own
@@ -203,11 +215,39 @@ func (s *server) cpuView() cpuView {
 	return v
 }
 
+// memoryTurnView names the run at the front of the memory queue: its need,
+// where the need comes from, and the largest need that fits now.
+type memoryTurnView struct {
+	Run    int    `json:"run"`
+	Label  string `json:"label"`
+	Name   string `json:"name,omitempty"`
+	Need   uint64 `json:"need_bytes"`
+	Source string `json:"source"`
+	Fits   uint64 `json:"fits_bytes"`
+}
+
+// memoryTurn is the front of the memory queue when held names a run held
+// for memory, else nil.
+func (s *server) memoryTurn(held []string) *memoryTurnView {
+	if !slices.Contains(held, pool.MemoryTurn) && !slices.Contains(held, pool.MemoryNeed) {
+		return nil
+	}
+	j := s.pool.MemoryFront()
+	if j == nil {
+		return nil
+	}
+	need, source := j.NeedSource()
+	return &memoryTurnView{Run: j.ID, Label: j.Label, Name: j.Name, Need: need, Source: source, Fits: s.pool.MemoryFits()}
+}
+
 func view(j *pool.Job) jobView {
 	need, from := j.NeedSource()
 	v := jobView{Solo: j.Solo, ID: j.ID, Label: j.Label, Weight: j.Weight, Total: j.Count,
 		Waiting: j.Waiting(), Running: j.Running, Done: j.Done, Failed: j.Failed, Cancelled: withdrawn(j), HandedOff: j.HandedOff, Held: j.Blocked(),
 		MemoryNeed: need, MemoryNeedSource: from, DiskNeed: j.DiskNeed}
+	if c, n := j.LearnedCPU(); n >= pool.MinSamples {
+		v.CPULearned = roundAt(c, 100)
+	}
 	if j.Asked != j.Weight {
 		v.RequestedWeight = j.Asked
 	}
@@ -278,6 +318,8 @@ func (s *server) status() *snapshot {
 		v.MemoryFree, v.MemoryReserved = &free, p.ReservedMemory()
 	}
 	book, turns := s.storyBook(now), s.turns()
+	aside := p.SetAsideMemory()
+	var held []string
 	for _, j := range p.Jobs {
 		row := s.jobView(j, now)
 		var share *shareView
@@ -287,6 +329,8 @@ func (s *server) status() *snapshot {
 		if row.MemoryNeed > 0 {
 			row.MemoryP90, row.MemorySamples = j.Learned()
 		}
+		row.MemorySetAside = aside[j]
+		held = append(held, row.Held)
 		row.After = j.AfterIDs()
 		row.jobStory = s.story(j, row.Held, book)
 		row.jobDetail = s.jobDetail(j, commandBytes)
@@ -300,6 +344,8 @@ func (s *server) status() *snapshot {
 		}
 		v.Jobs = append(v.Jobs, row)
 	}
+	v.MemoryTurn = s.memoryTurn(held)
+	v.DiskLow = s.lowDisk.current()
 	v.Disk = s.diskView(now, v.Jobs)
 	v.DiskReserve = s.cfg.diskReserve
 	var stale, fallback int
@@ -415,6 +461,19 @@ func (v *snapshot) write(w io.Writer) {
 	if needs := needsText(v.Jobs); needs != "" {
 		fmt.Fprintln(w, "Memory needs  "+needs)
 	}
+	if t := v.MemoryTurn; t != nil {
+		name := ""
+		if t.Name != "" {
+			name = fmt.Sprintf(" %q", t.Name)
+		}
+		fmt.Fprintf(w, "Memory turn  run %d %s%s needs %s (%s)   •   %s fits now\n", t.Run, t.Label, name, bytesText(t.Need), t.Source, bytesText(t.Fits))
+		if aside := asideText(v.Jobs); aside != "" {
+			fmt.Fprintln(w, "Set aside  "+aside)
+		}
+	}
+	if cpus := learnedCPUText(v.Jobs); cpus != "" {
+		fmt.Fprintln(w, "Learned CPU  "+cpus)
+	}
 	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
 		fmt.Fprintf(w, "Memory %s for %ss", v.Memory.State, decimal(float64(v.MemoryAge)/1000))
 		value := "unavailable"
@@ -444,6 +503,9 @@ func (v *snapshot) write(w io.Writer) {
 	}
 	if v.DiskReserve > 0 {
 		fmt.Fprintf(w, "Disk reserve  %s kept free beyond each --disk-need\n", bytesText(v.DiskReserve))
+	}
+	for _, d := range v.DiskLow {
+		fmt.Fprintf(w, "Low disk  %s has %s free, below %s\n", d.Mount, bytesText(d.Free), bytesText(d.Threshold))
 	}
 	if len(v.LabelLimits) > 0 {
 		var limits []string
@@ -510,7 +572,7 @@ func (v *snapshot) write(w io.Writer) {
 	for _, t := range v.Tasks {
 		reading := decimal(t.CPU)
 		if t.Pending {
-			reading = "starting (1)"
+			reading = "starting (" + decimal(max(1, t.CPU)) + ")"
 		}
 		if t.Misses >= 3 {
 			reading = "estimate (1)"
@@ -573,7 +635,76 @@ func needsText(jobs []jobView) string {
 			out = append(out, text)
 		}
 	}
-	return strings.Join(out, "   •   ")
+	return capped(out)
+}
+
+// shownItems is how many entries a status line lists before "+N more".
+const shownItems = 5
+
+// capped joins the first shownItems entries and counts the rest: on pup
+// the Memory needs line listed 90 per-case jobs.
+func capped(items []string) string {
+	if len(items) > shownItems {
+		items = append(items[:shownItems:shownItems], fmt.Sprintf("+%d more", len(items)-shownItems))
+	}
+	return strings.Join(items, "   •   ")
+}
+
+// asideText breaks down the memory set aside by job, largest first: how
+// many tasks run × the need of each, its source, and beside a pinned or
+// declared need the job's learned p90, so an over-pin shows.
+func asideText(jobs []jobView) string {
+	type part struct {
+		label, source string
+		need, p90     uint64
+		samples, n    int
+	}
+	var parts []*part
+	for _, j := range jobs {
+		if j.Running == 0 || j.MemoryNeed == 0 {
+			continue
+		}
+		i := slices.IndexFunc(parts, func(p *part) bool {
+			return p.label == j.Label && p.need == j.MemoryNeed && p.source == j.MemoryNeedSource
+		})
+		if i < 0 {
+			parts = append(parts, &part{label: j.Label, source: j.MemoryNeedSource, need: j.MemoryNeed})
+			i = len(parts) - 1
+		}
+		parts[i].n += j.Running
+		if j.MemorySamples > parts[i].samples {
+			parts[i].p90, parts[i].samples = j.MemoryP90, j.MemorySamples
+		}
+	}
+	slices.SortStableFunc(parts, func(a, b *part) int {
+		return cmp.Compare(b.need*uint64(b.n), a.need*uint64(a.n))
+	})
+	var out []string
+	for _, p := range parts {
+		from := p.source
+		if (from == "pinned" || from == "declared") && p.samples > 0 {
+			from += fmt.Sprintf(", learned p90 %s of %s", bytesText(p.p90), count(p.samples, "task"))
+		}
+		text := fmt.Sprintf("%s %d × %s", p.label, p.n, bytesText(p.need))
+		if from != "" {
+			text += " (" + from + ")"
+		}
+		out = append(out, text)
+	}
+	return capped(out)
+}
+
+// learnedCPUText names each job whose unmeasured tasks are charged more
+// than one CPU, by what its recent tasks used.
+func learnedCPUText(jobs []jobView) string {
+	var out []string
+	for _, j := range jobs {
+		text := fmt.Sprintf("%s %s", j.Label, decimal(j.CPULearned))
+		if j.CPULearned > 1 && !slices.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return capped(out)
 }
 
 // weightsText names the standing project weights and the projects whose

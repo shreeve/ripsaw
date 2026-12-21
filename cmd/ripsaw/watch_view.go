@@ -157,6 +157,8 @@ type watchOverview struct {
 	Rates      *watchRates      `json:"rates,omitempty"`
 	CPUTicks   *cpuTicks        `json:"cpu_ticks,omitempty"`   // capability cpu_ticks
 	HostMemory *hostMemory      `json:"host_memory,omitempty"` // capability host_memory
+	MemoryTurn *memoryTurnView  `json:"memory_turn,omitempty"` // capability memory_turn
+	DiskLow    []diskLow        `json:"disk_low,omitempty"`    // capability disk_low
 	Counts     watchCounts      `json:"counts"`
 	Groups     []*watchGroup    `json:"groups"`
 	Omitted    watchRemainder   `json:"omitted"`
@@ -225,6 +227,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 	diskHolds := make(map[string]int)
 	members := make(map[*watchGroup][]*pool.Job, len(v.Groups))
 	held := make(map[*pool.Job]string)
+	var reasons []string
 	for _, j := range p.Jobs {
 		v.Counts.add(j)
 		g := add(j.Label)
@@ -249,6 +252,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 		}
 		reason, shares[j] = turns.hold(j, reason)
 		held[j] = reason
+		reasons = append(reasons, reason)
 		if g != nil && reason != "" {
 			g.Holds[reason] += j.Waiting()
 		}
@@ -317,6 +321,8 @@ func (s *server) overview(now time.Time) *watchOverview {
 		g.facts(p, members[g], v.ProjectWeights)
 	}
 	s.addStories(now, v.Groups, members, held, shares)
+	v.MemoryTurn = s.memoryTurn(reasons)
+	v.DiskLow = s.lowDisk.current()
 	v.Omitted.Groups = len(s.watch.labels) - len(v.Groups)
 	if d := s.diskSummary(now, diskHolds); d != nil {
 		v.Disk = &watchDisk{diskView: d}

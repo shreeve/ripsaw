@@ -59,8 +59,17 @@ func TestMemoryNeed(t *testing.T) {
 		return len(v.Tasks) == 1 && len(v.Jobs) == 1 && v.Jobs[0].Held == pool.MemoryNeed &&
 			v.Jobs[0].MemoryNeed == 4<<40 && v.MemoryFree != nil && v.MemoryReserved > 0
 	})
-	if out := check(t, 0, "status"); !strings.Contains(out, "set aside for running tasks") {
-		t.Fatal(out)
+	v := until(t, func(v snapshot) bool { return v.MemoryTurn != nil })
+	if turn := *v.MemoryTurn; turn.Run != v.Jobs[0].ID || turn.Label != "app:big" || turn.Need != 4<<40 || turn.Source != "declared" ||
+		v.Jobs[0].MemorySetAside == 0 || v.Jobs[0].MemorySetAside > 4<<40 {
+		t.Fatalf("%+v %+v", turn, v.Jobs[0])
+	}
+	out := check(t, 0, "status")
+	for _, want := range []string{"set aside for running tasks", "Memory turn  run 1 app:big needs 4096.0 GiB (declared)",
+		"Set aside  app:big 1 × 4096.0 GiB (declared)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("no %q in\n%s", want, out)
+		}
 	}
 	check(t, 0, "run", "-l", "app:plain", "--", "true")
 	if err := os.WriteFile(filepath.Join(os.Getenv("RIPSAW_HOME"), "release"), nil, 0600); err != nil {

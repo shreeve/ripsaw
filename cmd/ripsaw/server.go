@@ -67,6 +67,7 @@ type server struct {
 	memorySince   time.Time
 	memoryAt      time.Time // the latest free memory reading
 	spaceAt       time.Time // the latest free disk space reading
+	lowDisk       lowDisk   // filesystems below the warning level (disk_low.go)
 	// The last out-of-memory count, when a kill last held new work and
 	// what ran out then: pressure.OOMPool or OOMHost.
 	oomCount     uint64
@@ -385,6 +386,9 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 	// scan. A failed or empty process scan must not mask memory pressure.
 	s.observeMemory(readPressure())
 	counters := meter.ReadHost()
+	lowRequests := make(chan lowRequest, 1)
+	go s.lowDisk.sample(lowRequests)
+	defer close(lowRequests)
 	stopping := s.stopRequested
 	var failure error
 	// A closed channel is always ready. A nil one disables the case.
@@ -423,6 +427,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			}
 			s.trackShares(time.Now())
 			s.learned(time.Now())
+			s.checkDisk(time.Now(), lowRequests)
 			// A standing label limit keeps an idle pool: exiting would drop it.
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle && len(s.pool.StandingLimits()) == 0 {
 				return nil
@@ -749,7 +754,7 @@ func (s *server) start(t *pool.Task) {
 	if err != nil {
 		b.result = reply{Error: fmt.Sprintf("cannot launch task %d: %v", t.Index, err), Code: 126}
 		s.pool.Cancel(t.Job)
-		s.finish(t, 126, 0)
+		s.finish(t, 126, 0, time.Time{})
 		s.complete(t.Job)
 		return
 	}
@@ -896,7 +901,7 @@ func (s *server) finished(e exit) {
 	}
 	measured := max(t.CPU, e.cpu)
 	b.sums.add(e.ended.Sub(t.Started), measured, code)
-	s.finish(t, code, e.cpu)
+	s.finish(t, code, e.cpu, e.ended)
 	delete(s.disk.evidence, t)
 	if len(s.procs) == 0 {
 		s.resetDisk()
@@ -934,10 +939,10 @@ func (s *server) finished(e exit) {
 }
 
 // finish counts terminal outcomes for the whole pool. A requeued retry is neither.
-func (s *server) finish(t *pool.Task, code int, cpu time.Duration) {
+func (s *server) finish(t *pool.Task, code int, cpu time.Duration, ended time.Time) {
 	j := t.Job
 	done, failed := j.Done, j.Failed
-	s.pool.Finish(t, code, cpu)
+	s.pool.FinishAt(t, code, cpu, ended)
 	s.done += uint64(j.Done - done)
 	s.failed += uint64(j.Failed - failed)
 }

@@ -236,7 +236,8 @@ func TestWatchCPUTicks(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Contains(capabilities, "cpu_ticks") || slices.Contains(capabilities, "rates") != hostRates || len(ticks) < 2 {
+	if !slices.Contains(capabilities, "cpu_ticks") || slices.Contains(capabilities, "rates") != hostRates || len(ticks) < 2 ||
+		!slices.Contains(capabilities, "memory_turn") || !slices.Contains(capabilities, "disk_low") {
 		t.Fatalf("capabilities %v, %d overviews", capabilities, len(ticks))
 	}
 	a, b := ticks[0], ticks[len(ticks)-1]

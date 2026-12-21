@@ -112,6 +112,26 @@ func TestLearnedMemoryNeed(t *testing.T) {
 	check(t, 2, "run", "--memory-need", "!", "--", "true")
 }
 
+// Five clean tasks teach a job its CPUs, also after a restart: status and
+// JSON show the learned figure.
+func TestLearnedCPU(t *testing.T) {
+	srv := startPool(t, 2)
+	for range 5 {
+		check(t, 0, "run", "-l", "cpu:busy", "--", "sh", "-c", "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done")
+	}
+	learned := func(v snapshot) bool { return len(v.Jobs) == 1 && v.Jobs[0].CPULearned > 0.3 }
+	start := func() {
+		background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "cpu:busy", "--", "sleep", "20")
+	}
+	start()
+	v := until(t, learned)
+	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 0 })
+	srv = restartPool(t, srv, 2)
+	start()
+	until(t, learned)
+}
+
 // runsByJob indexes a status's runs by job name; the last run of a name wins.
 func runsByJob(v snapshot) map[string]jobView {
 	m := map[string]jobView{}

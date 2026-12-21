@@ -125,13 +125,13 @@ func TestFinishedSums(t *testing.T) {
 	s, j := storyPool(4)
 	j.Retries = 1
 	now := time.Now()
-	s.finish(s.pool.Next(now), 1, 0) // requeued, not a failure
-	s.finish(s.pool.Next(now), 0, 0)
+	s.finish(s.pool.Next(now), 1, 0, time.Time{}) // requeued, not a failure
+	s.finish(s.pool.Next(now), 0, 0, time.Time{})
 	if s.done != 1 || s.failed != 0 || j.Retried != 1 {
 		t.Fatal(s.done, s.failed, j.Retried)
 	}
 	j.Retries = 0
-	s.finish(s.pool.Next(now), 1, 0)
+	s.finish(s.pool.Next(now), 1, 0, time.Time{})
 	if s.done != 1 || s.failed != 1 {
 		t.Fatal(s.done, s.failed)
 	}
