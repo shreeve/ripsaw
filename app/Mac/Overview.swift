@@ -772,8 +772,13 @@ struct Machine: View {
             Dot(memory.color)
             Text(memory.text).fontWeight(.semibold).foregroundStyle(memory.color)
         }
-        .help("Memory pressure reading: \(r.system.memory_state)" + (r.system.memory_cause.map { " (\($0))" } ?? "")
-              + (r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."))
+        .help(memoryHeaderHelp)
+    }
+
+    private var memoryHeaderHelp: String {
+        let cause: String = r.system.memory_cause.map { " (\($0))" } ?? ""
+        let held: String = r.system.memory_guard == true ? ". Ripsaw holds new tasks until it eases." : "."
+        return "Memory pressure reading: \(r.system.memory_state)\(cause)\(held)"
     }
 
     /// Jobs, other programs and free memory, adding up to physical memory,
@@ -787,47 +792,8 @@ struct Machine: View {
         } else {
             VStack(alignment:.leading,spacing:ui(0)) {
                 memoryHeader.frame(height:ui(24)).padding(.top,ui(17))
-                if let now {
-                    GeometryReader { geo in
-                        let w = geo.size.width
-                        HStack(spacing:ui(0)) {
-                            themed("RSP0").frame(width:w*now.jobs/now.total)
-                            Ink.panel.frame(width:now.jobs > 0 ? ui(2) : 0)
-                            themed("RSP1").frame(width:max(0,w*now.other/now.total - (now.jobs > 0 ? ui(2) : 0)))
-                            themed("RSEdge")
-                        }.clipShape(Capsule())
-                    }
-                    .frame(height:ui(11)).padding(.top,ui(10))
-                    .accessibilityElement().accessibilityLabel("Memory: jobs \(sizeText(UInt64(now.jobs))), other programs \(sizeText(UInt64(now.other))), free \(sizeText(UInt64(now.free)))")
-                    let capacity = sizeText(UInt64(now.total))
-                    HStack(spacing:ui(0)) {
-                        key(0,"Jobs",sizeText(UInt64(now.jobs)),valueTemplate:capacity)
-                            .help("Memory used by the tasks of jobs Ripsaw runs")
-                        Spacer()
-                        key(1,"Other",sizeText(UInt64(now.other)),valueTemplate:capacity)
-                            .help(now.jobsKnown ? "Memory used by programs outside Ripsaw and the system"
-                                                : "All memory in use: this pool did not report its jobs' share")
-                        Spacer()
-                        key(nil,"Free",sizeText(UInt64(now.free)),valueTemplate:capacity)
-                            .help("Memory new work can use. Jobs + Other + Free = \(capacity)")
-                    }.frame(height:ui(18)).padding(.top,ui(10))
-                    if now.short > 0 {
-                        Text("\(sizeText(UInt64(now.reserved))) set aside (more than free)")
-                            .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().padding(.top,ui(4))
-                            .help("Running tasks may still grow by more than the host has free. New work with a memory need waits.")
-                    } else if now.reserved > 0 {
-                        Text("\(sizeText(UInt64(now.reserved))) of free set aside for running tasks to grow into")
-                            .font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(4))
-                            .help("Tasks with a memory need may still grow into this. New work with a need waits for the rest.")
-                    }
-                }
-                if let turn = r.system.memory_turn {
-                    Text(turn.text)
-                        .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
-                        .padding(.top,ui(4))
-                        .help("Run \(turn.run)" + (turn.name.map { " (\($0))" } ?? "") + " is first in line for memory; runs with a memory need wait behind it."
-                              + (turn.fits_bytes.map { " \(sizeText($0)) fits now." } ?? ""))
-                }
+                if let now { memoryBar(now) }
+                if let turn = r.system.memory_turn { memoryTurnLine(turn) }
                 Plot(history:m.session.history,mode:.memory,host:m.endpoint.name,timeScale:m.timeScale).frame(height:ui(57))
                     .overlay {
                         if now == nil {
@@ -844,6 +810,56 @@ struct Machine: View {
             }.frame(minHeight:ui(165),alignment:.top).padding(.bottom,ui(10))
             rule
         }
+    }
+
+    /// The memory bar, its legend and the set-aside line.
+    @ViewBuilder func memoryBar(_ now: MemoryNow) -> some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            HStack(spacing:ui(0)) {
+                themed("RSP0").frame(width:w*now.jobs/now.total)
+                Ink.panel.frame(width:now.jobs > 0 ? ui(2) : 0)
+                themed("RSP1").frame(width:max(0,w*now.other/now.total - (now.jobs > 0 ? ui(2) : 0)))
+                themed("RSEdge")
+            }.clipShape(Capsule())
+        }
+        .frame(height:ui(11)).padding(.top,ui(10))
+        .accessibilityElement().accessibilityLabel("Memory: jobs \(sizeText(UInt64(now.jobs))), other programs \(sizeText(UInt64(now.other))), free \(sizeText(UInt64(now.free)))")
+        let capacity = sizeText(UInt64(now.total))
+        HStack(spacing:ui(0)) {
+            key(0,"Jobs",sizeText(UInt64(now.jobs)),valueTemplate:capacity)
+                .help("Memory used by the tasks of jobs Ripsaw runs")
+            Spacer()
+            key(1,"Other",sizeText(UInt64(now.other)),valueTemplate:capacity)
+                .help(now.jobsKnown ? "Memory used by programs outside Ripsaw and the system"
+                                    : "All memory in use: this pool did not report its jobs' share")
+            Spacer()
+            key(nil,"Free",sizeText(UInt64(now.free)),valueTemplate:capacity)
+                .help("Memory new work can use. Jobs + Other + Free = \(capacity)")
+        }.frame(height:ui(18)).padding(.top,ui(10))
+        if now.short > 0 {
+            Text("\(sizeText(UInt64(now.reserved))) set aside (more than free)")
+                .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().padding(.top,ui(4))
+                .help("Running tasks may still grow by more than the host has free. New work with a memory need waits.")
+        } else if now.reserved > 0 {
+            Text("\(sizeText(UInt64(now.reserved))) of free set aside for running tasks to grow into")
+                .font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(4))
+                .help("Tasks with a memory need may still grow into this. New work with a need waits for the rest.")
+        }
+    }
+
+    /// The run at the front of the memory turn, while one waits.
+    @ViewBuilder func memoryTurnLine(_ turn: MemoryTurn) -> some View {
+        Text(turn.text)
+            .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
+            .padding(.top,ui(4))
+            .help(memoryTurnHelp(turn))
+    }
+
+    private func memoryTurnHelp(_ turn: MemoryTurn) -> String {
+        let name: String = turn.name.map { " (\($0))" } ?? ""
+        let fits: String = turn.fits_bytes.map { " \(sizeText($0)) fits now." } ?? ""
+        return "Run \(turn.run)\(name) is first in line for memory; runs with a memory need wait behind it.\(fits)"
     }
 
     @ViewBuilder func io(_ network: Bool) -> some View {
