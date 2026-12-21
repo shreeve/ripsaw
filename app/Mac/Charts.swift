@@ -287,7 +287,8 @@ struct Plot: View {
         switch mode {
         case .cpu:
             // Starts count retries too, so they belong to this moment, not to any job.
-            let ripsaw = r.used.map { "Jobs \(decimal($0))" } ?? "Jobs at least \(decimal(r.usedAtLeast))"
+            let jobs = CPUNow.jobs(r)
+            let ripsaw = "Jobs " + jobsCPUText(jobs.cpus,estimated:jobs.estimated)
             let starts = r.pool.starts_per_sec.map { " · " + decimal($0) + " tasks started/s" } ?? ""
             return "\(ripsaw) · host \(decimal(r.system.host?.busy)) of " + taskCount(r.pool.budget,"CPU") + starts
         case .disk: return "\(bytes(r.system.read_bytes_per_sec)) R · \(bytes(r.system.write_bytes_per_sec)) W"

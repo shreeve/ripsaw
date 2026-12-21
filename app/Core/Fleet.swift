@@ -134,20 +134,42 @@ struct CPUNow: Equatable {
         return CPUNow(cpus:host.cpus,jobs:jobs,other:max(0,cpus - idle - jobs),idle:idle,busy:min(1,max(0,usage)),
                       estimated:!exact)
     }
+
+    /// One reading's Jobs, unsmoothed, by the same rule: every group's
+    /// figure or measured part, at most the host's busy CPUs.
+    static func jobs(_ r: Reading) -> (cpus: Double, estimated: Bool) {
+        let pool = max(0,r.used ?? r.usedAtLeast)
+        guard let host = r.system.host, host.cpus > 0 else { return (pool,r.used == nil) }
+        return (min(pool,max(0,min(Double(host.cpus),host.busy))),r.used == nil)
+    }
+}
+
+/// Jobs' CPUs as every view writes them: "~" before a lower bound.
+func jobsCPUText(_ cpus: Double?, estimated: Bool) -> String {
+    guard let cpus else { return "—" }
+    return (estimated ? "~" : "") + String(format:"%.1f",cpus)
 }
 
 /// The memory split now, smoothed like the CPU split. Jobs + Other + Free
-/// = physical memory. Free is what new work can use; reserved is the part
-/// of it set aside for running tasks to grow into.
+/// = physical memory. Free is what new work can use; reserved is what
+/// running tasks may still grow into, which can exceed free.
 struct MemoryNow: Equatable {
     let total, jobs, other, free, reserved: Double
+    /// False when the pool did not report Ripsaw's share: Other is then all memory in use.
+    var jobsKnown = true
+
+    /// Set aside beyond what is free: new work with a memory need waits.
+    var short: Double { max(0,reserved - free) }
 
     static func make(_ h: History, _ r: Reading) -> MemoryNow? {
         guard let total = r.system.memory_total, total > 0, r.system.memory_available != nil else { return nil }
         let free = min(total,max(0,h.steady { $0.system.memory_available } ?? r.system.memory_available ?? 0))
+        // macOS footprints count compressed pages at full size, and shared
+        // pages once per task: the sum can pass what is in use.
         let jobs = min(total - free,max(0,h.steady { $0.system.memory_jobs } ?? r.system.memory_jobs ?? 0))
-        let reserved = min(free,max(0,r.system.memory_reserved ?? 0))
-        return MemoryNow(total:total,jobs:jobs,other:max(0,total - free - jobs),free:free,reserved:reserved)
+        let reserved = max(0,r.system.memory_reserved ?? 0)
+        return MemoryNow(total:total,jobs:jobs,other:max(0,total - free - jobs),free:free,reserved:reserved,
+                         jobsKnown:r.system.memory_jobs != nil)
     }
 }
 
@@ -361,7 +383,7 @@ struct HostCard {
     private static func detail(_ r: Reading, cpu: CPUNow?, disk: Double?, network: Double?) -> String {
         var lines = [String]()
         if let c = cpu {
-            lines.append("Jobs \(c.estimated ? "~" : "")\(c.jobs.map { String(format:"%.1f",$0) } ?? "—") · Other \(String(format:"%.1f",c.other)) · Idle \(String(format:"%.1f",c.idle)) CPUs")
+            lines.append("Jobs \(jobsCPUText(c.jobs,estimated:c.estimated)) · Other \(String(format:"%.1f",c.other)) · Idle \(String(format:"%.1f",c.idle)) CPUs")
         }
         let s = r.system
         var diskLine = "Disk: " + (s.disk_state ?? "not measured")

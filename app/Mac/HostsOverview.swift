@@ -331,19 +331,19 @@ struct HostCardView: View {
     /// Jobs + Other + Idle = the host's CPUs, under the bar as in the main panel.
     private var split: some View {
         HStack(spacing:ui(0)) {
-            part("RSP0","Jobs",card.cpu?.jobs)
+            part("RSP0","Jobs",jobsCPUText(card.cpu?.jobs,estimated:card.cpu?.estimated == true))
             Spacer(minLength:4)
-            part("RSP1","Other",card.cpu?.other)
+            part("RSP1","Other",decimal(card.cpu?.other))
             Spacer(minLength:4)
-            part("RSEdge","Idle",card.cpu?.idle)
+            part("RSEdge","Idle",decimal(card.cpu?.idle))
         }.font(.system(size:ui(11))).lineLimit(1)
     }
 
-    private func part(_ color: String,_ name: String,_ value: Double?) -> some View {
+    private func part(_ color: String,_ name: String,_ value: String) -> some View {
         HStack(spacing:ui(4)) {
             Circle().fill(themed(color)).frame(width:ui(7),height:ui(7))
             Text(name).foregroundStyle(Ink.muted)
-            Text(decimal(value)).fontWeight(.semibold).monospacedDigit()
+            Text(value).fontWeight(.semibold).monospacedDigit()
         }
     }
 

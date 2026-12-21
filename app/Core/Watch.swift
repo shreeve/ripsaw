@@ -74,9 +74,11 @@ struct WatchFrame: Decodable {
     let host: Host?
     let memory: Status.Memory?
     let memory_pressure: Bool?
-    /// The host's memory (capability host_memory, v0.5.2).
+    /// The host's memory (capability host_memory, v0.5.2). A missing field
+    /// is unavailable, as everywhere in the feed: no total or available,
+    /// no graph; no jobs, all memory in use is Other.
     struct HostMemory: Decodable {
-        let total_bytes, available_bytes, jobs_bytes, reserved_bytes: UInt64
+        let total_bytes, available_bytes, jobs_bytes, reserved_bytes: UInt64?
     }
     let host_memory: HostMemory?
     let label_limits, project_weights: [String:Int]?
@@ -134,11 +136,12 @@ struct WatchFrame: Decodable {
                         write_iops: rates?.disk_write_iops.map { Double($0) },
                         flush_iops: rates?.disk_flush_iops.map { Double($0) })
         var system = m
-        if let h = host_memory, h.total_bytes > 0, h.available_bytes <= h.total_bytes {
-            system.memory_total = Double(h.total_bytes)
-            system.memory_available = Double(h.available_bytes)
-            system.memory_jobs = Double(min(h.jobs_bytes,h.total_bytes))
-            system.memory_reserved = Double(h.reserved_bytes)
+        if let h = host_memory, let total = h.total_bytes, let available = h.available_bytes,
+           total > 0, available <= total {
+            system.memory_total = Double(total)
+            system.memory_available = Double(available)
+            system.memory_jobs = h.jobs_bytes.map { Double(min($0,total)) }
+            system.memory_reserved = h.reserved_bytes.map { Double($0) }
         }
         var sample = Reading(stream: pool_id, seq: seq, stamp: ts_ms, pool: p, groups: rows, system: system)
         sample.cpuTicks = cpu_ticks

@@ -793,12 +793,17 @@ struct Machine: View {
                             .help("Memory used by the tasks of jobs Ripsaw runs")
                         Spacer()
                         key(1,"Other",sizeText(UInt64(now.other)),valueTemplate:capacity)
-                            .help("Memory used by programs outside Ripsaw and the system")
+                            .help(now.jobsKnown ? "Memory used by programs outside Ripsaw and the system"
+                                                : "All memory in use: this pool did not report its jobs' share")
                         Spacer()
                         key(nil,"Free",sizeText(UInt64(now.free)),valueTemplate:capacity)
                             .help("Memory new work can use. Jobs + Other + Free = \(capacity)")
                     }.frame(height:ui(18)).padding(.top,ui(10))
-                    if now.reserved > 0 {
+                    if now.short > 0 {
+                        Text("\(sizeText(UInt64(now.reserved))) set aside (more than free)")
+                            .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().padding(.top,ui(4))
+                            .help("Running tasks may still grow by more than the host has free. New work with a memory need waits.")
+                    } else if now.reserved > 0 {
                         Text("\(sizeText(UInt64(now.reserved))) of free set aside for running tasks to grow into")
                             .font(.system(size:ui(11))).foregroundStyle(Ink.muted).monospacedDigit().padding(.top,ui(4))
                             .help("Tasks with a memory need may still grow into this. New work with a need waits for the rest.")

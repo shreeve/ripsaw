@@ -237,6 +237,14 @@ final class FleetTests: XCTestCase {
         XCTAssertEqual(capped.jobs ?? 0,15.6,accuracy:1e-9)
         XCTAssertEqual(capped.other,0)
 
+        // The tray and chart tooltip read one reading by the same rule.
+        let one = CPUNow.jobs(over)
+        XCTAssertEqual(one.cpus,15.6,accuracy:1e-9)
+        XCTAssertTrue(one.estimated)
+        XCTAssertEqual(jobsCPUText(one.cpus,estimated:one.estimated),"~15.6")
+        XCTAssertEqual(jobsCPUText(2,estimated:false),"2.0")
+        XCTAssertEqual(jobsCPUText(nil,estimated:true),"—")
+
         // Bands: measured parts stack; a group with nothing measured has no band.
         var banded = r
         for (i,band) in [0,1,2,6].enumerated() { banded.groups[i].band = band }
@@ -302,6 +310,28 @@ final class FleetTests: XCTestCase {
         let o = try JSONDecoder().decode(WatchFrame.self,from:Data(old.utf8)).overview()
         XCTAssertNil(o.system.memory_total)
         XCTAssertNil(MemoryNow.make(session([o]).history,o))
+
+        // A partial block: missing jobs and set-aside are unavailable, not a
+        // failed frame; missing available means no split.
+        let partial = old.replacingOccurrences(of:#""groups":[],"#,with:#""groups":[],"host_memory":{"total_bytes":\#(64*gib),"available_bytes":\#(41*gib)},"#)
+        let p = try JSONDecoder().decode(WatchFrame.self,from:Data(partial.utf8)).overview()
+        XCTAssertNil(p.system.memory_jobs)
+        let pm = try XCTUnwrap(MemoryNow.make(session([p]).history,p))
+        XCTAssertFalse(pm.jobsKnown)
+        XCTAssertEqual(pm.jobs,0)
+        XCTAssertEqual(pm.other,Double(23*gib))
+        XCTAssertEqual(pm.reserved,0)
+        let noFree = old.replacingOccurrences(of:#""groups":[],"#,with:#""groups":[],"host_memory":{"total_bytes":\#(64*gib)},"#)
+        let n = try JSONDecoder().decode(WatchFrame.self,from:Data(noFree.utf8)).overview()
+        XCTAssertNil(MemoryNow.make(session([n]).history,n))
+
+        // Set aside past free memory stays whole and shows as a shortfall.
+        var tight = r
+        tight.system.memory_reserved = Double(50*gib)
+        let t = try XCTUnwrap(MemoryNow.make(session([tight]).history,tight))
+        XCTAssertEqual(t.reserved,Double(50*gib))
+        XCTAssertEqual(t.short,Double(9*gib))
+        XCTAssertEqual(m.short,0)
     }
 
     /// Free memory is smoothed like the other panel figures.

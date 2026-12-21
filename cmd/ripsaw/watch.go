@@ -82,6 +82,9 @@ type watcher struct {
 	initial  chan watchEvent
 	queue    chan []watchEvent
 	lost     bool // only the scheduler touches this flag
+	// memory: hello may offer host_memory. The scheduler sets it before
+	// sending the initial snapshot, which the connection reads first.
+	memory bool
 }
 
 type watchGone struct{ w *watcher }
@@ -144,6 +147,7 @@ func (s *server) subscribe(w *watcher) {
 		h.last = s.soloStatus()
 	}
 	h.clients[w] = true
+	w.memory = h.rates.offersMemory()
 	w.initial <- s.watchSnapshot(time.Now())
 }
 

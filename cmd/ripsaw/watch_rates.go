@@ -34,11 +34,14 @@ type rateFeed struct {
 	stop   chan struct{}
 	latest atomic.Pointer[watchRates]
 	memory atomic.Pointer[hostMemory]
+	// hasMemory says this host's memory read worked at start, so hello
+	// may offer host_memory: a host that cannot read it never promises it.
+	hasMemory bool
 }
 
 // The host's memory, read on the rates sampler's tick (capability
-// host_memory, v0.5.2): physical total and what new work can use, as the
-// pool's memory guard reads it. The overview adds Ripsaw's share.
+// host_memory, v0.5.2): physical total and the host's available memory.
+// The overview adds Ripsaw's share and what running tasks may grow into.
 type hostMemory struct {
 	at        time.Time
 	Total     uint64 `json:"total_bytes"`
@@ -56,6 +59,8 @@ func readHostMemory() *hostMemory {
 }
 
 // currentMemory is the latest host memory reading, or nil if it is old.
+func (f *rateFeed) offersMemory() bool { return f != nil && f.hasMemory }
+
 func (f *rateFeed) currentMemory(now time.Time) *hostMemory {
 	if f == nil {
 		return nil
@@ -80,9 +85,11 @@ func (f *rateFeed) current(now time.Time) *watchRates {
 
 func startRates() *rateFeed {
 	f := &rateFeed{stop: make(chan struct{})}
+	first := readHostMemory()
+	f.memory.Store(first)
+	f.hasMemory = first != nil
 	go func() {
 		before := readHostCounters()
-		f.memory.Store(readHostMemory())
 		var load loadAverage
 		t := time.NewTicker(watchSlow)
 		defer t.Stop()

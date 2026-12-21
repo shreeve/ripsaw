@@ -219,12 +219,15 @@ effect on admission.
 
 When `hello.capabilities` includes `host_memory` (v0.5.2, Linux and macOS),
 overviews carry `host_memory`: `total_bytes` (physical memory: MemTotal, or
-the Mac's RAM), `available_bytes` (what new work can use, as the pool's
-memory guard reads it: MemAvailable plus reclaimable ZFS cache, or free,
-purgeable and file-backed pages on macOS), `jobs_bytes` (the live tasks'
-memory as the pool measures it, at most `total_bytes`) and `reserved_bytes`
-(the part of available set aside for running tasks with a memory need to
-grow into). The rates sampler reads it on its one-second tick, so the first
+the Mac's RAM), `available_bytes` (the host's available memory:
+MemAvailable plus reclaimable ZFS cache, or free, purgeable and file-backed
+pages on macOS; under a pool memory limit the memory guard reads the
+smaller of this and the limit's headroom, so admission can be tighter than
+this figure shows), `jobs_bytes` (the live tasks' memory as the pool
+measures it, at most `total_bytes`) and `reserved_bytes` (what running
+tasks with a memory need may still grow into; it can exceed
+`available_bytes`, and then new work with a need waits). A missing field is
+unavailable: without `total_bytes` or `available_bytes` there is no split. The rates sampler reads it on its one-second tick, so the first
 overviews may go without, and a reading over two seconds old is not sent.
 Other programs use `total − available − jobs`. The Mac app draws its Memory
 bar and free-memory sparkline from it.
