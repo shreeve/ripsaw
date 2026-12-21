@@ -216,6 +216,14 @@ that already finished is not waited for. IDs restart with the pool, so use
 - Never put a per-case or per-run id in the job name. Use
   `-j project:job --name CASE`: learned memory, learned CPU, `--max-job` and
   the app's grouping all follow the job, and a job seen once never learns.
+- To test timeouts or traces under load, make the load inside the test's
+  own task, sized to the test: one command that starts the hog and the
+  test together (`stress-ng -c 4 & ./test; kill %1`) under one run, with a
+  time limit (`-t 10m`). Ripsaw measures the whole task, so it starts
+  nothing new into CPUs the hog already uses, and the hog ends with the
+  task. Never start a hog as its own run to fill a shared host, and never
+  time anything over plain ssh. For a whole oversubscribed host, use burst,
+  or `--solo --on CPUS` on Linux with the hog pinned inside those CPUs.
 
 ## Work that outlives the shell
 
