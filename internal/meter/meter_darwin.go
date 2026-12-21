@@ -102,15 +102,17 @@ typedef struct {
 
 // proc_table reads the whole process table in one sysctl into *buf, which
 // the caller keeps between calls; it grows only when the table outgrows
-// it. Returns how many processes there are, or -1.
+// it, at most three times, each followed by a read. Returns how many
+// processes there are, or -1.
 static int proc_table(struct kinfo_proc **buf, size_t *cap) {
  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
- for (int attempt = 0; attempt < 4; attempt++) {
+ for (int attempt = 0;; attempt++) {
   size_t len = *cap;
   if (*buf != NULL) {
    if (sysctl(mib, 4, *buf, &len, NULL, 0) == 0) return (int)(len / sizeof(struct kinfo_proc));
    if (errno != ENOMEM) return -1;
   }
+  if (attempt == 3) return -1;
   len = 0;
   if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) return -1;
   len += len / 8 + 64 * sizeof(struct kinfo_proc); // room for processes that start later
@@ -119,7 +121,6 @@ static int proc_table(struct kinfo_proc **buf, size_t *cap) {
   *buf = grown;
   *cap = len;
  }
- return -1;
 }
 
 // proc_rows copies each process's parent, group and start time.
@@ -304,7 +305,13 @@ var table struct {
 	kinfo *C.struct_kinfo_proc
 	size  C.size_t
 	rows  []C.proc_row
+	small int // reads in a row that used under a quarter of kinfo
 }
+
+// shrinkAfter is how many reads in a row, about a minute of samples, may
+// use under a quarter of the buffer before it is freed: a one-off spike to
+// 10,000 processes would otherwise keep about 7 MB for the pool's life.
+const shrinkAfter = 600
 
 func processTable() ([]proc, error) {
 	table.Lock()
@@ -321,7 +328,21 @@ func processTable() ([]proc, error) {
 	for i, row := range table.rows[:n] {
 		out[i] = proc{pid: int(row.pid), ppid: int(row.ppid), pgid: int(row.pgid), start: uint64(row.start)}
 	}
+	table.small++
+	if 4*C.size_t(n)*C.sizeof_struct_kinfo_proc >= table.size {
+		table.small = 0
+	}
+	if table.small >= shrinkAfter {
+		releaseTable()
+	}
 	return out, nil
+}
+
+// releaseTable frees the process table's buffers, with table locked. The
+// next read sizes a buffer for the table as it is then.
+func releaseTable() {
+	C.free(unsafe.Pointer(table.kinfo))
+	table.kinfo, table.size, table.rows, table.small = nil, 0, nil, 0
 }
 
 func read(roots []int, withIO bool) (Reading, error) {
