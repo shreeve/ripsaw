@@ -238,7 +238,8 @@ When `hello.capabilities` includes `memory_turn` (v0.5.3), an overview
 carries `memory_turn` while any run is held for `memory need` or
 `memory turn`: the run at the front of the memory queue (`run`, `label`,
 `name`), its `need_bytes` and `source` (`pinned`, `learned`, `declared` or
-`cap`), and `fits_bytes`, the largest need that fits now. When it includes
+`cap`), `fits_bytes`, the largest need that fits now, and `held` when
+something else holds that run itself, such as `disk space`. When it includes
 `disk_low` (v0.5.3), an overview carries `disk_low` while a filesystem the
 pool can see has less free space than the host's warning level: one entry
 per filesystem with `mount`, `free_bytes` and `threshold_bytes`. Both are

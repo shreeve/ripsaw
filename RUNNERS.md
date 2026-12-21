@@ -211,7 +211,8 @@ that already finished is not waited for. IDs restart with the pool, so use
   `cargo build -j6`) or run it under a job limit (`--max-job 1`). Ripsaw
   charges a task it has not measured yet one CPU, or once its job has five
   clean tasks what they used; until then twelve builds that each use 14 CPUs
-  can all start at once.
+  can all start at once. Even learned, a second build can start once the
+  first is up to speed; `--max-job 1` holds them to one.
 - Never put a per-case or per-run id in the job name. Use
   `-j project:job --name CASE`: learned memory, learned CPU, `--max-job` and
   the app's grouping all follow the job, and a job seen once never learns.
