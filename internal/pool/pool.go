@@ -99,6 +99,7 @@ type Task struct {
 	wide            bool
 	lastRead        time.Time
 	rebase          bool // restored by a handover: the next reading is a baseline
+	handed          bool // restored by a handover: its CPU time covers part of its life
 	partial         bool // restored without its peak so far: its label does not learn from it
 	// Away means every thread runs outside the reserved CPUs of the
 	// partitioned solo. Next sets it for a start under a reservation, which
@@ -374,10 +375,11 @@ func (j *Job) Complete() bool { return j.Waiting() == 0 && j.Running == 0 }
 func (j *Job) Unstarted() int { return j.Count - j.next }
 
 // Apply the noise cutoff only to measured use. Adding an unmeasured
-// launch must debit one token even if earlier readings fell below the cutoff.
+// launch must debit its whole start charge (one token, or its job's learned
+// CPUs) even if earlier readings fell below the cutoff.
 type window struct {
 	measured int64
-	pending  int
+	pending  int64
 }
 
 // Sum millionths of a CPU. Map order must never change a yes/no decision
@@ -385,9 +387,10 @@ type window struct {
 const unitsPerCPU = 1_000_000
 const quietThreshold = 0.01
 
+// An unmeasured task's rate is its start charge, never below one token.
 func (w *window) add(rate float64, pending bool) {
 	if pending {
-		w.pending++
+		w.pending += int64(math.Round(max(1, rate) * unitsPerCPU))
 	} else {
 		w.measured += int64(math.Round(rate * unitsPerCPU))
 	}
@@ -395,9 +398,9 @@ func (w *window) add(rate float64, pending bool) {
 
 func (w window) charge() float64 {
 	if w.measured < quietThreshold*unitsPerCPU {
-		return float64(w.pending)
+		return float64(w.pending) / unitsPerCPU
 	}
-	return float64(w.pending) + float64(w.measured)/unitsPerCPU
+	return float64(w.pending+w.measured) / unitsPerCPU
 }
 
 // Compare aggregate windows so a transfer between tasks is never billed
@@ -427,7 +430,7 @@ func (p *Pool) SetHostIdle(idle float64, ok bool) {
 
 // HostIdle mirrors the charge: the lower of the last two readings, so one
 // quiet interval cannot open admission. Launches no reading has seen yet
-// cost one CPU each, as they do in the charge. Never below zero.
+// cost their start charge, as they do in the charge. Never below zero.
 func (p *Pool) HostIdle() (float64, bool) {
 	if !p.idleKnown {
 		return 0, false
@@ -435,7 +438,7 @@ func (p *Pool) HostIdle() (float64, bool) {
 	idle := min(p.idle[0], p.idle[1])
 	for t := range p.Live {
 		if t.Pending {
-			idle--
+			idle -= max(1, t.Rate)
 		}
 	}
 	return max(0, idle), true
@@ -695,7 +698,9 @@ func (p *Pool) Next(now time.Time) *Task {
 		a = j.retry[0]
 		j.retry = j.retry[1:]
 	}
-	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: 1, Rate: 1}
+	// Until a reading measures it, the task costs its job's learned CPUs.
+	charge := j.StartCharge(p.Budget)
+	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: charge, Rate: charge}
 	// The server starts every other job's task outside a reservation.
 	x.Away = p.Reserved() != nil && j != p.solo
 	p.Live[x] = struct{}{}
@@ -791,7 +796,8 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		}
 		// A task may change phases repeatedly. Throttle immediately on a
 		// rise, then unthrottle once both readings show serial or idle work.
-		wide := max(x.Rate, x.previous) > 1.1
+		// A start charge is no reading.
+		wide := x.Rate > 1.1 || !x.previousPending && x.previous > 1.1
 		if wide != x.wide {
 			x.wide = wide
 			if wide {
@@ -955,14 +961,23 @@ func (p *Pool) remove(j *Job) {
 }
 
 // Finish is idempotent. Retries go behind fresh work and use a new debit.
-func (p *Pool) Finish(x *Task, code int, cpu time.Duration) {
+// Its job learns no CPU from it; see FinishAt.
+func (p *Pool) Finish(x *Task, code int, cpu time.Duration) { p.FinishAt(x, code, cpu, time.Time{}) }
+
+// FinishAt is Finish for a task that ended at ended: a clean exit also
+// teaches its job the task's average CPUs (learned.go).
+func (p *Pool) FinishAt(x *Task, code int, cpu time.Duration, ended time.Time) {
 	if _, ok := p.Live[x]; !ok {
 		return
 	}
 	delete(p.Live, x)
 	p.releaseIO(x)
 	j := x.Job
-	p.learn(x, code)
+	var wall time.Duration
+	if !ended.IsZero() {
+		wall = ended.Sub(x.Started)
+	}
+	p.learn(x, code, max(x.CPU, cpu), wall)
 	p.reconcile(x, max(cpu, time.Millisecond))
 	j.Running--
 	if x.wide {

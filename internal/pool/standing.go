@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -16,6 +17,14 @@ type Standing struct {
 	SoloGap   *int           `json:"solo_gap_pct,omitempty"` // absent for the default
 	Weights   map[string]int `json:"project_weights,omitempty"`
 	Memory    []LabelPeaks   `json:"memory,omitempty"` // least recently used first
+	CPU       []LabelCPU     `json:"cpu,omitempty"`    // least recently used first
+}
+
+// LabelCPU are the average CPUs of a label's recent clean tasks, oldest
+// first.
+type LabelCPU struct {
+	Label string    `json:"label"`
+	CPUs  []float64 `json:"cpus"`
 }
 
 // LabelPeaks are a label's recent task peaks in bytes, oldest first, and
@@ -42,8 +51,14 @@ func (p *Pool) Standing() Standing {
 			}
 			s.Memory = append(s.Memory, v)
 		}
+		if len(w.cpus.ring) > 0 {
+			s.CPU = append(s.CPU, LabelCPU{Label: label, CPUs: w.cpus.list()})
+		}
 	}
 	slices.SortFunc(s.Memory, func(a, b LabelPeaks) int {
+		return cmp.Compare(p.profiles[a.Label].used, p.profiles[b.Label].used)
+	})
+	slices.SortFunc(s.CPU, func(a, b LabelCPU) int {
 		return cmp.Compare(p.profiles[a.Label].used, p.profiles[b.Label].used)
 	})
 	return s
@@ -118,6 +133,25 @@ func (p *Pool) SetStanding(s Standing) error {
 		}
 		p.seq++
 		w.used = p.seq
+	}
+	for _, v := range s.CPU[max(0, len(s.CPU)-maxProfiles):] {
+		var keep []float64
+		for _, c := range v.CPUs {
+			if math.IsNaN(c) || c < 0 || c > MaxCPURate {
+				bad = append(bad, fmt.Errorf("invalid CPU average %v for %q", c, v.Label))
+				continue
+			}
+			keep = append(keep, c)
+		}
+		if len(keep) == 0 {
+			continue
+		}
+		w := p.profile(v.Label)
+		for _, c := range keep[max(0, len(keep)-peakWindow):] {
+			w.cpus.add(c)
+		}
+		p.seq++
+		w.used = max(w.used, p.seq)
 	}
 	return errors.Join(bad...)
 }

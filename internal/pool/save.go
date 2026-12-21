@@ -205,7 +205,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
 			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
-			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, Away: v.Away,
+			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, handed: true, Away: v.Away,
 			Peak: min(v.Peak, MaxMemoryNeed), partial: v.Peak == 0}
 		p.Live[t] = struct{}{}
 		j.Running++

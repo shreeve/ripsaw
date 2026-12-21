@@ -1,6 +1,10 @@
 package pool
 
-import "slices"
+import (
+	"math"
+	"slices"
+	"time"
+)
 
 // Learned memory needs. Each task's peak, the largest reading over its
 // life, joins a window of recent peaks for its label. Once a label has
@@ -24,6 +28,10 @@ import "slices"
 // Each peak also keeps the --memory-need its run declared, and a run learns
 // only from peaks of runs that declared at least as much: light tasks of a
 // job say nothing about a retry that asks for more (v0.5.0 second review).
+
+// MinSamples is how many clean tasks a label needs before its memory need
+// or its CPU start charge is learned.
+const MinSamples = minSamples
 
 const (
 	peakWindow  = 200      // recent peaks kept per label
@@ -64,12 +72,14 @@ type sample struct{ peak, cap, need uint64 }
 // learnKey is what a run learns by: its hard limit and declared need.
 type learnKey struct{ limit, need uint64 }
 
-// profile is a label's window of recent peaks that a run may learn from.
+// profile is a label's window of recent peaks that a run may learn from,
+// and of its recent tasks' average CPUs.
 type profile struct {
 	ring  []sample // oldest at next once full
 	next  int
 	used  uint64                    // the pool's update sequence at the last add
 	cache map[learnKey]learnedPeaks // by a run's limit and need, cleared on add
+	cpus  cpuWindow
 }
 
 type learnedPeaks struct {
@@ -142,6 +152,71 @@ func roundNeed(p90 uint64) uint64 {
 	return max(needStep, (n+needStep-1)/needStep*needStep)
 }
 
+// Learned CPU. A job's unmeasured task is charged one CPU until its first
+// reading. A multithreaded build submitted as one-task runs is never
+// measured before the next one starts: on an 18-CPU Mac twelve zig builds,
+// each using about 14 CPUs, started at once (v0.5.3). So each label also
+// keeps the average CPUs (CPU time over wall time) of its recent tasks
+// that exited 0, in a window like its memory peaks, and once it has
+// minSamples, an unmeasured task of the label is charged their p90, at
+// least one CPU and at most the budget, until a reading replaces it.
+// Admission still needs only one token to start a task, so an empty pool
+// always starts one, and a task's first reading replaces the charge.
+
+// MaxCPURate bounds a learned average, in CPUs.
+const MaxCPURate = 1 << 16
+
+// cpuWindow is a label's recent tasks' average CPUs, oldest at next once
+// full.
+type cpuWindow struct {
+	ring []float64
+	next int
+}
+
+func (w *cpuWindow) add(v float64) {
+	if len(w.ring) < peakWindow {
+		w.ring = append(w.ring, v)
+	} else {
+		w.ring[w.next] = v
+		w.next = (w.next + 1) % peakWindow
+	}
+}
+
+// list is the window, oldest first.
+func (w *cpuWindow) list() []float64 {
+	return append(slices.Clone(w.ring[w.next:]), w.ring[:w.next]...)
+}
+
+// p90 is the window's p90 (nearest rank) and its size.
+func (w *cpuWindow) p90() (float64, int) {
+	if len(w.ring) == 0 {
+		return 0, 0
+	}
+	sorted := slices.Sorted(slices.Values(w.ring))
+	return sorted[(9*len(sorted)+9)/10-1], len(sorted)
+}
+
+// LearnedCPU is the p90 of the average CPUs of the label's recent clean
+// tasks, and how many there are. It is the label's start charge once
+// there are minSamples.
+func (j *Job) LearnedCPU() (float64, int) {
+	if j.label == nil {
+		return 0, 0
+	}
+	return j.label.cpus.p90()
+}
+
+// StartCharge is what one unmeasured task of this job costs: one CPU, or
+// once its label has minSamples clean tasks their p90 average CPUs, at
+// least one and at most budget.
+func (j *Job) StartCharge(budget int) float64 {
+	c, n := j.LearnedCPU()
+	if n < minSamples || c <= 1 {
+		return 1
+	}
+	return min(c, float64(max(1, budget)))
+}
+
 // Saw raises a task's peak by one reading. A reading past the hard limit
 // is a task being stopped for it, so it counts at the limit.
 func (t *Task) Saw(bytes uint64) {
@@ -185,20 +260,33 @@ func (p *Pool) profile(label string) *profile {
 
 // learn records an exited task's peak: always in its run's own history,
 // and for its label only after a clean exit (code 0, run not cancelled)
-// with a peak measured over the task's whole life.
-func (p *Pool) learn(x *Task, code int) {
-	if x.Peak == 0 {
-		return // never measured
-	}
+// with a peak measured over the task's whole life. A clean exit that ran
+// at least a sample period, all of it in this pool, also teaches the label
+// its average CPUs, cpu over wall: a shorter task's figure is noise, and
+// is never charged past its first reading anyway.
+func (p *Pool) learn(x *Task, code int, cpu, wall time.Duration) {
 	j := x.Job
-	j.peaks.add(x.Peak)
-	if code != 0 || j.Cancelled || x.partial {
+	if x.Peak != 0 {
+		j.peaks.add(x.Peak)
+	}
+	if code != 0 || j.Cancelled {
 		return
 	}
-	p.seq++
-	j.label.used = p.seq
-	j.label.add(sample{x.Peak, j.MemoryCap, j.MemoryNeed})
-	p.changed = true
+	taught := false
+	if x.Peak != 0 && !x.partial {
+		j.label.add(sample{x.Peak, j.MemoryCap, j.MemoryNeed})
+		taught = true
+	}
+	if wall >= p.Period && wall > 0 && !x.handed {
+		rate := min(cpu.Seconds()/wall.Seconds(), MaxCPURate)
+		j.label.cpus.add(math.Round(rate*1000) / 1000)
+		taught = true
+	}
+	if taught {
+		p.seq++
+		j.label.used = p.seq
+		p.changed = true
+	}
 }
 
 // Learned is the p90 of every peak the label kept, and how many there are.
