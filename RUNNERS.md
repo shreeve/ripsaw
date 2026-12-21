@@ -262,7 +262,7 @@ refused (exit 1). `jobs[].max` and `max_label` in status show the current value.
 To hand the rest of a batch to another host, `"$RS" set --run ID --last K`
 starts no task with `RIPSAW_INDEX` above K and prints the flags for the rest,
 for example `--index-base 40 -n 60 --count-total 100`: submit the same command
-elsewhere with those flags (`--json` gives them as `handoff.flags`). Tasks above
+elsewhere with those flags (`--json` gives them as `flags`). Tasks above
 K that already started finish here. The ones left out count as handed off, not
 cancelled, so the run can still succeed. A run waiting with `--after ID`
 starts when the tasks here end, not when the handed-off ones do.
