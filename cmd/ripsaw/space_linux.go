@@ -16,13 +16,13 @@ func mountPoint(dir string, _ *syscall.Statfs_t) string {
 	if syscall.Stat(dir, &st) != nil {
 		return dir
 	}
-	for dir = filepath.Clean(dir); dir != "/"; {
+	// A relative path would never reach "/": filepath.Dir(".") is ".".
+	for dir = filepath.Clean(dir); ; {
 		parent := filepath.Dir(dir)
 		var up syscall.Stat_t
-		if syscall.Stat(parent, &up) != nil || up.Dev != st.Dev {
+		if parent == dir || syscall.Stat(parent, &up) != nil || up.Dev != st.Dev {
 			return dir
 		}
 		dir = parent
 	}
-	return dir
 }

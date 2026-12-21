@@ -68,6 +68,9 @@ func lowSpace(paths []string, threshold uint64) []diskLow {
 	seen := make(map[uint64]bool)
 	var low []diskLow
 	for _, dir := range paths {
+		if !filepath.IsAbs(dir) {
+			continue // relative to what? The pool's directory is not the task's.
+		}
 		var st syscall.Stat_t
 		var fs syscall.Statfs_t
 		if syscall.Stat(dir, &st) != nil || seen[uint64(st.Dev)] || syscall.Statfs(dir, &fs) != nil {
@@ -109,6 +112,10 @@ func (s *server) checkDisk(now time.Time, requests chan<- lowRequest) {
 			paths = append(paths, b.client.Dir)
 			for _, kv := range b.client.Env {
 				if v, ok := strings.CutPrefix(kv, "TMPDIR="); ok && v != "" {
+					// A relative TMPDIR is the task's, from its directory.
+					if !filepath.IsAbs(v) {
+						v = filepath.Join(b.client.Dir, v)
+					}
 					paths = append(paths, v)
 				}
 			}
