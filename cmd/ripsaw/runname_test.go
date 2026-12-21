@@ -33,7 +33,9 @@ func recorded(t *testing.T, id int) jobRecord {
 func TestRunName(t *testing.T) {
 	startPool(t, 2)
 	var stderr bytes.Buffer
-	c := background(t, new(bytes.Buffer), &stderr, "run", "-j", "app:unit", "--name", "probes 27.057", "-n", "2", "--", "sh", "-c", gated)
+	// --max 1 keeps task 2 waiting: the pool admits by measured CPU, so a
+	// budget of 2 does not stop sleeping tasks from all starting.
+	c := background(t, new(bytes.Buffer), &stderr, "run", "-j", "app:unit", "--name", "probes 27.057", "-n", "2", "--max", "1", "--", "sh", "-c", gated)
 	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 })
 	plain := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-j", "app:other", "--", "sh", "-c", "sleep 30")
 	v := until(t, func(v snapshot) bool { return len(v.Jobs) == 2 && len(v.Tasks) == 2 })
