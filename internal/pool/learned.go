@@ -80,6 +80,8 @@ type profile struct {
 	used  uint64                    // the pool's update sequence at the last add
 	cache map[learnKey]learnedPeaks // by a run's limit and need, cleared on add
 	cpus  cpuWindow
+	// ramping counts live tasks of the label still on their learned floor.
+	ramping int
 }
 
 type learnedPeaks struct {
@@ -160,8 +162,31 @@ func roundNeed(p90 uint64) uint64 {
 // that exited 0, in a window like its memory peaks, and once it has
 // minSamples, an unmeasured task of the label is charged their p90, at
 // least one CPU and at most the budget, until a reading replaces it.
-// Admission still needs only one token to start a task, so an empty pool
-// always starts one, and a task's first reading replaces the charge.
+// A build that spends its first second starting up at one CPU would shed
+// that charge at its second reading (v0.5.3 review: eight of twelve
+// builds started in the first second). So the charge stays a floor,
+// max(measured, learned), until a reading reaches rampReached of it or
+// the task has run RampBound, and while a task of the label is on its
+// floor no other task of the label starts ("measuring launch"), whatever
+// its run. Other jobs are not held. Admission still needs only one token
+// to start a task, so an empty pool always starts one.
+
+// RampBound is the longest a task is charged its learned floor.
+const RampBound = 30 * time.Second
+
+// rampReached is the share of the floor a reading must reach to end it.
+const rampReached = 0.8
+
+// charged is what a rate of x costs: at least its floor while it ramps.
+func (x *Task) charged(rate float64) float64 { return max(rate, x.floor) }
+
+// release ends x's floor.
+func (x *Task) release() {
+	if x.floor > 0 {
+		x.floor = 0
+		x.Job.label.ramping--
+	}
+}
 
 // MaxCPURate bounds a learned average, in CPUs.
 const MaxCPURate = 1 << 16
@@ -171,9 +196,12 @@ const MaxCPURate = 1 << 16
 type cpuWindow struct {
 	ring []float64
 	next int
+	p90s float64 // cached p90 of the window, while n90 is its size
+	n90  int     // zero after an add
 }
 
 func (w *cpuWindow) add(v float64) {
+	w.n90 = 0
 	if len(w.ring) < peakWindow {
 		w.ring = append(w.ring, v)
 	} else {
@@ -187,13 +215,17 @@ func (w *cpuWindow) list() []float64 {
 	return append(slices.Clone(w.ring[w.next:]), w.ring[:w.next]...)
 }
 
-// p90 is the window's p90 (nearest rank) and its size.
+// p90 is the window's p90 (nearest rank) and its size, cached until the
+// next add: status asks once per run.
 func (w *cpuWindow) p90() (float64, int) {
 	if len(w.ring) == 0 {
 		return 0, 0
 	}
-	sorted := slices.Sorted(slices.Values(w.ring))
-	return sorted[(9*len(sorted)+9)/10-1], len(sorted)
+	if w.n90 != len(w.ring) {
+		sorted := slices.Sorted(slices.Values(w.ring))
+		w.p90s, w.n90 = sorted[(9*len(sorted)+9)/10-1], len(sorted)
+	}
+	return w.p90s, w.n90
 }
 
 // LearnedCPU is the p90 of the average CPUs of the label's recent clean

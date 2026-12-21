@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/shreeve/ripsaw/internal/cpuset"
 )
 
 // teachCPU starts and cleanly ends n tasks of j, each averaging cpus over
@@ -89,7 +91,8 @@ func TestUnlearnedCPUChargesOne(t *testing.T) {
 }
 
 // An empty pool starts one task even when the learned figure is beyond the
-// budget, and two readings replace the charge with what the task uses.
+// budget. The charge stays a floor until a reading reaches 80% of it or
+// the task has run RampBound; then readings alone count.
 func TestLearnedCPUReplacedByReadings(t *testing.T) {
 	p := New(10, 0, tick)
 	j := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 5})
@@ -102,22 +105,86 @@ func TestLearnedCPUReplacedByReadings(t *testing.T) {
 	if x.Rate != 10 || p.Free() != 0 {
 		t.Fatal(x.Rate, p.Free())
 	}
-	// It uses 3 CPUs. The previous window still holds the charge after one
-	// reading; the second replaces it.
-	p.Sample(start.Add(tick), map[*Task]time.Duration{x: 3 * tick})
-	if p.Free() != 0 {
-		t.Fatal("one reading released the charge:", p.Free())
+	// It uses 3 CPUs, under 80% of its 10-CPU floor: the floor holds.
+	cpu := time.Duration(0)
+	at := start
+	for range 20 {
+		at, cpu = at.Add(tick), cpu+3*tick
+		p.Sample(at, map[*Task]time.Duration{x: cpu})
 	}
-	if x.wide != true {
-		t.Fatal("a measured 3 CPUs is wide")
+	if p.Free() != 0 || p.JobBlocked(k) != "measuring launch" {
+		t.Fatal("the floor ended early:", p.Free(), p.JobBlocked(k))
 	}
-	p.Sample(start.Add(2*tick), map[*Task]time.Duration{x: 6 * tick})
-	if got := p.Free(); math.Abs(got-7) > 1e-9 {
+	// After RampBound readings alone count.
+	at, cpu = start.Add(RampBound), cpu+3*tick
+	p.Sample(at, map[*Task]time.Duration{x: cpu})
+	at, cpu = at.Add(tick), cpu+3*tick
+	p.Sample(at, map[*Task]time.Duration{x: cpu})
+	if got := p.Free(); math.Abs(got-7) > 1e-6 {
 		t.Fatal(got)
 	}
-	// k is wide, so it has one unmeasured launch at a time.
-	if y := p.Next(start.Add(2 * tick)); y == nil || y.Rate != 10 {
+	if y := p.Next(at); y == nil || y.Rate != 10 {
 		t.Fatal("measured: a second task starts with its charge")
+	}
+}
+
+// The v0.5.3 review: a build that spends its first second at one CPU shed
+// its learned charge after two readings, and eight of twelve one-task
+// builds started in that second. With the floor only one starts until the
+// first reaches its learned rate.
+func TestLearnedCPURamp(t *testing.T) {
+	p := New(18, 0, tick)
+	teach := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 5})
+	teachCPU(t, p, teach, 5, 14)
+	for range 12 {
+		p.Add(Spec{Project: "rig", Label: "rig:build", Count: 1})
+	}
+	use := map[*Task]time.Duration{}
+	at := start
+	started := func() int {
+		for x := p.Next(at); x != nil; x = p.Next(at) {
+			use[x] = 0
+		}
+		return len(use)
+	}
+	if n := started(); n != 1 {
+		t.Fatal("started", n)
+	}
+	// Each build uses 1 CPU for its first second, then 14.
+	for range 10 {
+		at = at.Add(tick)
+		for x := range use {
+			use[x] += tick
+		}
+		p.Sample(at, use)
+		if n := started(); n != 1 {
+			t.Fatalf("%d builds started at %v while the first ramps", n, at.Sub(start))
+		}
+	}
+	for range 2 {
+		at = at.Add(tick)
+		for x := range use {
+			use[x] += 14 * tick
+		}
+		p.Sample(at, use)
+	}
+	// The first reached 14: the floor ends, 4 CPUs are left, and the
+	// second build starts on its own floor, which holds the rest.
+	if n := started(); n != 2 || p.Free() >= 1 {
+		t.Fatal("after the ramp", n, p.Free())
+	}
+}
+
+// A partitioned solo's side caps the charge: the owner's start costs at
+// most its reserved CPUs.
+func TestStartChargeWithinSide(t *testing.T) {
+	p := New(10, 0, tick)
+	j := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 5})
+	teachCPU(t, p, j, 5, 14)
+	solo := p.Add(Spec{Project: "rig", Label: "rig:build", Count: 1, Solo: true, Reserve: cpuset.Set{0, 1, 2, 3}})
+	x := p.Next(start)
+	if x == nil || x.Job != solo || x.Rate != 4 {
+		t.Fatal(x)
 	}
 }
 

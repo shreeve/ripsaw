@@ -100,7 +100,10 @@ type Task struct {
 	lastRead        time.Time
 	rebase          bool // restored by a handover: the next reading is a baseline
 	handed          bool // restored by a handover: its CPU time covers part of its life
-	partial         bool // restored without its peak so far: its label does not learn from it
+	// floor is a learned start charge above one CPU, kept as the least it is
+	// charged while it ramps up (learned.go); zero once it is released.
+	floor   float64
+	partial bool // restored without its peak so far: its label does not learn from it
 	// Away means every thread runs outside the reserved CPUs of the
 	// partitioned solo. Next sets it for a start under a reservation, which
 	// the server must launch outside those CPUs. The server sets it for an
@@ -302,8 +305,8 @@ func (p *Pool) sideCharge(solo bool) (charge float64, live int) {
 	var prev, cur window
 	for t := range p.Live {
 		if (t.Job == p.solo) == solo {
-			prev.add(t.previous, t.previousPending)
-			cur.add(t.Rate, t.Pending)
+			prev.add(t.charged(t.previous), t.previousPending)
+			cur.add(t.charged(t.Rate), t.Pending)
 			live++
 		}
 	}
@@ -408,8 +411,8 @@ func (w window) charge() float64 {
 func (p *Pool) Free() float64 {
 	var prev, cur window
 	for t := range p.Live {
-		prev.add(t.previous, t.previousPending)
-		cur.add(t.Rate, t.Pending)
+		prev.add(t.charged(t.previous), t.previousPending)
+		cur.add(t.charged(t.Rate), t.Pending)
 	}
 	return float64(p.Budget) - max(prev.charge(), cur.charge())
 }
@@ -508,6 +511,10 @@ func (j *Job) Blocked() string {
 	case j.Max > 0 && j.Running >= j.Max:
 		return "job limit"
 	case j.pending > 0 && (!j.warm || j.wide > 0):
+		return "measuring launch"
+	case j.label != nil && j.label.ramping > 0:
+		// A task of the job still ramps up to its learned CPUs, whatever
+		// its run: one-task runs would otherwise each start one.
 		return "measuring launch"
 	}
 	return ""
@@ -698,9 +705,21 @@ func (p *Pool) Next(now time.Time) *Task {
 		a = j.retry[0]
 		j.retry = j.retry[1:]
 	}
-	// Until a reading measures it, the task costs its job's learned CPUs.
-	charge := j.StartCharge(p.Budget)
+	// Until it ramps up, the task costs at least its job's learned CPUs,
+	// within its side's share of a partitioned solo.
+	budget := p.Budget
+	if p.Reserved() != nil {
+		budget = p.ReservedBudget()
+		if j != p.solo {
+			budget = p.Budget - budget
+		}
+	}
+	charge := j.StartCharge(budget)
 	x := &Task{attempt: a, Job: j, Started: now, lastRead: now, Pending: true, previousPending: true, previous: charge, Rate: charge}
+	if charge > 1 {
+		x.floor = charge
+		j.label.ramping++
+	}
 	// The server starts every other job's task outside a reservation.
 	x.Away = p.Reserved() != nil && j != p.solo
 	p.Live[x] = struct{}{}
@@ -756,6 +775,9 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 	}
 	p.lastSample = now
 	for x := range p.Live {
+		if x.floor > 0 && now.Sub(x.Started) >= RampBound {
+			x.release()
+		}
 		total, ok := totals[x]
 		if ok && x.rebase {
 			// A new meter's cumulative count can differ from the old one's.
@@ -789,6 +811,9 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		x.previous, x.Rate = x.Rate, (total-x.CPU).Seconds()/elapsed.Seconds()
 		x.lastRead = now
 		p.reconcile(x, total)
+		if x.floor > 0 && x.Rate >= rampReached*x.floor {
+			x.release()
+		}
 		if x.Rate < quietThreshold {
 			x.quietSamples = min(2, x.quietSamples+1)
 		} else {
@@ -972,6 +997,7 @@ func (p *Pool) FinishAt(x *Task, code int, cpu time.Duration, ended time.Time) {
 	}
 	delete(p.Live, x)
 	p.releaseIO(x)
+	x.release()
 	j := x.Job
 	var wall time.Duration
 	if !ended.IsZero() {
