@@ -177,7 +177,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 	}
 	v.Accounting, _ = s.groups.Accounting()
 	v.Rates = s.watch.rates.current(now)
-	v.CPUTicks = readCPUTicks(now)
+	v.CPUTicks = s.watch.ticks.current(now)
 	byLabel := make(map[string]*watchGroup, watchGroupLimit)
 	add := func(label string) *watchGroup {
 		g, seen := byLabel[label]

@@ -11,6 +11,7 @@ package meter
 #include <unistd.h>
 #include <net/if.h>
 #include <net/route.h>
+#include <net/if_types.h>
 
 // cpu_loads reads every logical CPU's cumulative ticks, or NULL. The
 // caller frees them with vm_deallocate.
@@ -57,7 +58,7 @@ static int cpu_ticks(uint64_t *busy, uint64_t *idle, int max) {
  return count;
 }
 
-// net_bytes fills each up, non-loopback adapter's index and 64-bit
+// net_bytes fills each up Ethernet, Wi-Fi or cellular adapter's index and 64-bit
 // received and sent byte counts, at most max, from the routing sysctl
 // (if_data64: getifaddrs's if_data counts wrap at 4 GiB). Returns how
 // many, or -1.
@@ -75,7 +76,11 @@ static int net_bytes(uint64_t *index, uint64_t *rx, uint64_t *tx, int max) {
   if (m->ifm_msglen == 0) break;
   if (m->ifm_type == RTM_IFINFO2 && p + sizeof(struct if_msghdr2) <= buf + len) {
    struct if_msghdr2 *m2 = (struct if_msghdr2 *)p;
-   if ((m2->ifm_flags & IFF_UP) && !(m2->ifm_flags & IFF_LOOPBACK)) {
+   // Tunnels (utun), bridges and loopback carry traffic an adapter
+   // already counted, as Linux leaves out virtual devices.
+   unsigned char type = m2->ifm_data.ifi_type;
+   if ((m2->ifm_flags & IFF_UP) && !(m2->ifm_flags & IFF_LOOPBACK) &&
+       (type == IFT_ETHER || type == IFT_CELLULAR)) {
     if (n >= max) { n = -1; break; }
     index[n] = m2->ifm_index;
     rx[n] = m2->ifm_data.ifi_ibytes;
@@ -170,6 +175,7 @@ static int cpu_ns(int pid, cpu_sample *out) {
 import "C"
 import (
 	"errors"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -311,20 +317,22 @@ func PhysicalMemory() uint64 {
 // CPUTicks reads each logical CPU's cumulative busy and idle ticks, in
 // CPU order: busy is user, nice and system time, as in ReadHost.
 func CPUTicks() (busy, idle []uint64, err error) {
-	const most = 4096
-	b, i := make([]C.uint64_t, most), make([]C.uint64_t, most)
-	n := int(C.cpu_ticks(&b[0], &i[0], most))
-	if n == 0 || n > most {
-		return nil, nil, errors.New("per-CPU ticks unavailable")
+	// The host's count is the logical CPU count; read again if it is not.
+	for size := max(1, runtime.NumCPU()); size <= 4096; {
+		busy, idle = make([]uint64, size), make([]uint64, size)
+		n := int(C.cpu_ticks((*C.uint64_t)(unsafe.Pointer(&busy[0])), (*C.uint64_t)(unsafe.Pointer(&idle[0])), C.int(size)))
+		if n == 0 {
+			break
+		}
+		if n <= size {
+			return busy[:n], idle[:n], nil
+		}
+		size = n
 	}
-	busy, idle = make([]uint64, n), make([]uint64, n)
-	for k := range n {
-		busy[k], idle[k] = uint64(b[k]), uint64(i[k])
-	}
-	return busy, idle, nil
+	return nil, nil, errors.New("per-CPU ticks unavailable")
 }
 
-// NetBytes reads each up, non-loopback network adapter's cumulative
+// NetBytes reads each up Ethernet, Wi-Fi or cellular adapter's cumulative
 // received and sent bytes, by interface index. false if unreadable.
 func NetBytes() (map[string][2]uint64, bool) {
 	const most = 1024

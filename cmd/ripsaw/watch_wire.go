@@ -75,6 +75,13 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 					frame.watchEvent = trimMembers(frame.watchEvent, keep)
 					data, err = json.Marshal(frame)
 				}
+				if err == nil && len(data) >= watchMaxLine && frame.watchOverview != nil && frame.CPUTicks != nil {
+					// Last, the per-CPU ticks: a viewer skips one interval.
+					v := *frame.watchOverview
+					v.CPUTicks = nil
+					frame.watchOverview = &v
+					data, err = json.Marshal(frame)
+				}
 			}
 			if err != nil || len(data) >= watchMaxLine {
 				return

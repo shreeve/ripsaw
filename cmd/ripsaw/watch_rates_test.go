@@ -191,9 +191,10 @@ func TestHostCounters(t *testing.T) {
 	}
 }
 
-// Every overview carries the host's per-CPU ticks, behind the cpu_ticks
+// Overviews carry the host's per-CPU ticks, behind the cpu_ticks
 // capability: the Mac app's heatmap for any host, local or remote, Linux
-// or macOS, comes from the feed alone.
+// or macOS, comes from the feed alone. A sampler off the dispatch loop
+// reads them, so only the first overviews may go without.
 func TestWatchCPUTicks(t *testing.T) {
 	startPool(t, 1)
 	w := command("watch", "--jsonl")
@@ -209,6 +210,7 @@ func TestWatchCPUTicks(t *testing.T) {
 	lines.Buffer(nil, 1<<20)
 	var ticks []*cpuTicks
 	var capabilities []string
+	overviews := 0
 	for len(ticks) < 3 && lines.Scan() {
 		var f struct {
 			Type         string    `json:"type"`
@@ -222,17 +224,20 @@ func TestWatchCPUTicks(t *testing.T) {
 		case "hello":
 			capabilities = f.Capabilities
 		case "overview":
-			if f.Ticks == nil {
-				t.Fatalf("overview without cpu_ticks: %s", lines.Text())
+			overviews++
+			if f.Ticks == nil && (overviews > 4 || len(ticks) > 0) {
+				t.Fatalf("overview %d without cpu_ticks: %s", overviews, lines.Text())
 			}
-			ticks = append(ticks, f.Ticks)
+			if f.Ticks != nil {
+				ticks = append(ticks, f.Ticks)
+			}
 		}
 	}
 	if !slices.Contains(capabilities, "cpu_ticks") || slices.Contains(capabilities, "rates") != hostRates || len(ticks) < 2 {
 		t.Fatalf("capabilities %v, %d overviews", capabilities, len(ticks))
 	}
 	a, b := ticks[0], ticks[len(ticks)-1]
-	if len(a.Busy) == 0 || len(a.Busy) != len(a.Idle) || len(a.Busy) != len(b.Busy) || len(a.Busy) < runtime.NumCPU() || b.Stamp <= a.Stamp {
+	if len(a.Busy) == 0 || len(a.Busy) != len(a.Idle) || len(a.Busy) != len(b.Busy) || len(a.Busy) < runtime.NumCPU() || b.Stamp < a.Stamp {
 		t.Fatalf("ticks %+v then %+v", a, b)
 	}
 	for i := range a.Busy {

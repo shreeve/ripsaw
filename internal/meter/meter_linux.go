@@ -293,21 +293,30 @@ func Read(roots []int) (Reading, error) {
 
 // CPUTicks reads each logical CPU's cumulative busy and idle ticks from
 // /proc/stat, in CPU order. Idle is idle plus iowait, busy the rest of the
-// first eight fields, as in ReadHost. A gap in the numbering, such as an
-// offline CPU, is an error: a reader pairs entries by position.
+// first eight fields, as in ReadHost. Entries are by CPU number, so a reader
+// can pair them by position: an offline CPU, missing from /proc/stat,
+// reads 0 and 0.
 func CPUTicks() (busy, idle []uint64, err error) {
 	data, err := os.ReadFile("/proc/stat")
 	if err != nil {
 		return nil, nil, err
 	}
-	lines := strings.Split(string(data), "\n")
+	return cpuTicks(string(data))
+}
+
+func cpuTicks(data string) (busy, idle []uint64, err error) {
+	lines := strings.Split(data, "\n")
 	for _, line := range lines[min(1, len(lines)):] {
 		if !strings.HasPrefix(line, "cpu") {
 			break
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 9 || fields[0] != "cpu"+strconv.Itoa(len(busy)) {
+		n, err := strconv.Atoi(strings.TrimPrefix(fields[0], "cpu"))
+		if len(fields) < 9 || err != nil || n < len(busy) || n >= 4096 {
 			return nil, nil, errors.New("unexpected /proc/stat CPU line " + strconv.Quote(fields[0]))
+		}
+		for len(busy) < n {
+			busy, idle = append(busy, 0), append(idle, 0)
 		}
 		var b, i uint64
 		for k, f := range fields[1:9] {

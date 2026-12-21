@@ -67,6 +67,7 @@ type watchEvent struct {
 
 type watchHub struct {
 	rates   *rateFeed
+	ticks   *tickFeed
 	id      string
 	clients map[*watcher]bool
 	labels  map[string]int // outstanding submissions by exact label, only while observed
@@ -137,6 +138,7 @@ func (s *server) subscribe(w *watcher) {
 		if hostRates {
 			h.rates = startRates()
 		}
+		h.ticks = startTicks()
 		h.tick = h.ticker.C
 		h.phase = 0
 		h.last = s.soloStatus()
@@ -161,6 +163,10 @@ func (h *watchHub) stop() {
 	if h.rates != nil {
 		close(h.rates.stop)
 		h.rates = nil
+	}
+	if h.ticks != nil {
+		close(h.ticks.stop)
+		h.ticks = nil
 	}
 }
 

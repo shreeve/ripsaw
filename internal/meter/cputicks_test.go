@@ -2,15 +2,15 @@ package meter
 
 import "testing"
 
-// The per-CPU readings behind ripsaw _cpu-ticks: one entry per logical
-// CPU, as many as the host reading counts, and cumulative.
+// The per-CPU readings behind the watch feed's cpu_ticks: an entry for
+// every logical CPU the host reading counts, and cumulative.
 func TestCPUTicks(t *testing.T) {
 	busy, idle, err := CPUTicks()
 	if err != nil {
 		t.Fatal(err)
 	}
 	host := ReadHost()
-	if len(busy) == 0 || len(busy) != len(idle) || len(busy) != host.cpus {
+	if len(busy) == 0 || len(busy) != len(idle) || len(busy) < host.cpus {
 		t.Fatalf("got %d busy and %d idle entries, host has %d CPUs", len(busy), len(idle), host.cpus)
 	}
 	spin := 0
