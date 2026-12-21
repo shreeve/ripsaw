@@ -488,9 +488,14 @@ struct MemoryTurn: Codable, Equatable {
     let need_bytes: UInt64
     let source: String
     var fits_bytes: UInt64?
+    /// What holds the front run itself when not its memory need, such as disk space.
+    var held: String?
 
-    /// "Waiting: emdb:soak needs 3.0 GiB (pinned)"
-    var text: String { "Waiting: \(label) needs \(sizeText(need_bytes))" + (source.isEmpty ? "" : " (\(source))") }
+    /// "Waiting: emdb:soak needs 3.0 GiB (pinned)", and "· itself waits for disk space"
+    var text: String {
+        "Waiting: \(label) needs \(sizeText(need_bytes))" + (source.isEmpty ? "" : " (\(source))")
+            + (held.map { " · itself waits for \($0)" } ?? "")
+    }
 }
 
 struct DiskLow: Codable, Equatable {

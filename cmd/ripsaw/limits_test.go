@@ -66,7 +66,7 @@ func TestMemoryNeed(t *testing.T) {
 	}
 	out := check(t, 0, "status")
 	for _, want := range []string{"set aside for running tasks", "Memory turn  run 1 app:big needs 4096.0 GiB (declared)",
-		"Set aside  app:big 1 × 4096.0 GiB (declared)"} {
+		"of 1 × 4096.0 GiB (declared)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q in\n%s", want, out)
 		}

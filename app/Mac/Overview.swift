@@ -725,7 +725,7 @@ struct Machine: View {
             Text(low.text)
                 .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
                 .padding(.top,ui(4))
-                .help("Less free space than the host keeps in reserve" + (low.threshold_bytes.map { " (\(sizeText($0)))" } ?? "") + ". Free some before commands start failing.")
+                .help("Less free space than the warning level" + (low.threshold_bytes.map { " (\(sizeText($0)): the host's disk reserve, or 5 GiB with the default)" } ?? "") + ". Free some before commands start failing. Ripsaw holds nothing for it.")
         }
     }
 
@@ -861,10 +861,13 @@ struct Machine: View {
                         .help("Disk mode: " + diskMode + (r.system.disk_state.map { " · reading: " + $0 } ?? ""))
                 }
             }.frame(height:ui(24)).padding(.top,ui(17))
+            // Whatever the pool reports of rates: an older remote observer
+            // without them still sends the warning.
+            if !network { diskLow }
             if network && !m.network {
                 Text("Network activity is hidden. It has no effect on scheduling.").foregroundStyle(Ink.muted).padding(.top,ui(19))
             } else if a != nil || b != nil || m.session.supportsRates || !m.endpoint.remote {
-                if !network { diskLow; diskLoad }
+                if !network { diskLoad }
                 // A white card with a hairline edge, like the CPU chart's ground,
                 // so the chart reads as something to hover over.
                 Plot(history:m.session.history,mode:network ? .network : .disk,host:m.endpoint.name,timeScale:m.timeScale).frame(height:ui(57))

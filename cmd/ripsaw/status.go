@@ -224,6 +224,9 @@ type memoryTurnView struct {
 	Need   uint64 `json:"need_bytes"`
 	Source string `json:"source"`
 	Fits   uint64 `json:"fits_bytes"`
+	// What holds the front run itself when it is not its memory need, such
+	// as disk space for a run with both needs: it keeps its memory turn.
+	Held string `json:"held,omitempty"`
 }
 
 // memoryTurn is the front of the memory queue when held names a run held
@@ -237,7 +240,11 @@ func (s *server) memoryTurn(held []string) *memoryTurnView {
 		return nil
 	}
 	need, source := j.NeedSource()
-	return &memoryTurnView{Run: j.ID, Label: j.Label, Name: j.Name, Need: need, Source: source, Fits: s.pool.MemoryFits()}
+	v := &memoryTurnView{Run: j.ID, Label: j.Label, Name: j.Name, Need: need, Source: source, Fits: s.pool.MemoryFits()}
+	if why := s.pool.JobBlocked(j); why != pool.MemoryNeed {
+		v.Held = why
+	}
+	return v
 }
 
 func view(j *pool.Job) jobView {
@@ -466,12 +473,16 @@ func (v *snapshot) write(w io.Writer) {
 		if t.Name != "" {
 			name = fmt.Sprintf(" %q", t.Name)
 		}
-		fmt.Fprintf(w, "Memory turn  run %d %s%s needs %s (%s)   •   %s fits now\n", t.Run, t.Label, name, bytesText(t.Need), t.Source, bytesText(t.Fits))
+		held := ""
+		if t.Held != "" {
+			held = ", itself held by " + heldText(t.Held)
+		}
+		fmt.Fprintf(w, "Memory turn  run %d %s%s needs %s (%s)%s   •   %s fits now\n", t.Run, t.Label, name, bytesText(t.Need), t.Source, held, bytesText(t.Fits))
 		if aside := asideText(v.Jobs); aside != "" {
 			fmt.Fprintln(w, "Set aside  "+aside)
 		}
 	}
-	if cpus := learnedCPUText(v.Jobs); cpus != "" {
+	if cpus := learnedCPUText(v.Jobs, v.Budget); cpus != "" {
 		fmt.Fprintln(w, "Learned CPU  "+cpus)
 	}
 	if v.Memory.State != "" && v.Memory.State != pressure.Normal {
@@ -650,18 +661,20 @@ func capped(items []string) string {
 	return strings.Join(items, "   •   ")
 }
 
-// asideText breaks down the memory set aside by job, largest first: how
-// many tasks run × the need of each, its source, and beside a pinned or
+// asideText breaks down the memory set aside by job, largest first: what
+// its running tasks may still grow into (these sum to the reservation), of
+// how many tasks × the need of each, its source, and beside a pinned or
 // declared need the job's learned p90, so an over-pin shows.
 func asideText(jobs []jobView) string {
 	type part struct {
 		label, source string
 		need, p90     uint64
+		aside         uint64
 		samples, n    int
 	}
 	var parts []*part
 	for _, j := range jobs {
-		if j.Running == 0 || j.MemoryNeed == 0 {
+		if j.Running == 0 || j.MemoryNeed == 0 || j.MemorySetAside == 0 {
 			continue
 		}
 		i := slices.IndexFunc(parts, func(p *part) bool {
@@ -672,12 +685,13 @@ func asideText(jobs []jobView) string {
 			i = len(parts) - 1
 		}
 		parts[i].n += j.Running
+		parts[i].aside += j.MemorySetAside
 		if j.MemorySamples > parts[i].samples {
 			parts[i].p90, parts[i].samples = j.MemoryP90, j.MemorySamples
 		}
 	}
 	slices.SortStableFunc(parts, func(a, b *part) int {
-		return cmp.Compare(b.need*uint64(b.n), a.need*uint64(a.n))
+		return cmp.Compare(b.aside, a.aside)
 	})
 	var out []string
 	for _, p := range parts {
@@ -685,7 +699,7 @@ func asideText(jobs []jobView) string {
 		if (from == "pinned" || from == "declared") && p.samples > 0 {
 			from += fmt.Sprintf(", learned p90 %s of %s", bytesText(p.p90), count(p.samples, "task"))
 		}
-		text := fmt.Sprintf("%s %d × %s", p.label, p.n, bytesText(p.need))
+		text := fmt.Sprintf("%s %s of %d × %s", p.label, bytesText(p.aside), p.n, bytesText(p.need))
 		if from != "" {
 			text += " (" + from + ")"
 		}
@@ -696,10 +710,13 @@ func asideText(jobs []jobView) string {
 
 // learnedCPUText names each job whose unmeasured tasks are charged more
 // than one CPU, by what its recent tasks used.
-func learnedCPUText(jobs []jobView) string {
+func learnedCPUText(jobs []jobView, budget int) string {
 	var out []string
 	for _, j := range jobs {
 		text := fmt.Sprintf("%s %s", j.Label, decimal(j.CPULearned))
+		if j.CPULearned > float64(budget) && budget > 0 {
+			text += fmt.Sprintf(" (charged %d)", budget)
+		}
 		if j.CPULearned > 1 && !slices.Contains(out, text) {
 			out = append(out, text)
 		}

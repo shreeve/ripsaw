@@ -140,6 +140,18 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Fatal("never:", what)
 }
 
+// takeAll reads n tokens from the FIFO, and no more. While a token sits
+// unused the jobserver takes one out and writes it back on each tick, so
+// one read can find a token missing: under -race it read 3 of 4.
+func takeAll(t *testing.T, c *fifoClient, n int) {
+	t.Helper()
+	got := 0
+	waitFor(t, "the tokens issued", func() bool { got += c.take(); return got >= n })
+	if got != n {
+		t.Fatal("took", got)
+	}
+}
+
 // Hold steady for a few ticks and check nothing changes.
 func steady(t *testing.T, js *jobserver, want int) {
 	t.Helper()
@@ -164,13 +176,9 @@ func TestJobserverFollowsPool(t *testing.T) {
 	waitFor(t, "growth", func() bool { return js.Issued() == 4 })
 	// Unused tokens in the FIFO: no more until the build takes them.
 	steady(t, js, 4)
-	if n := build.take(); n != 4 {
-		t.Fatal("took", n)
-	}
+	takeAll(t, build, 4)
 	waitFor(t, "growth to the limit", func() bool { return js.Issued() == 5 })
-	if n := build.take(); n != 1 {
-		t.Fatal("took", n)
-	}
+	takeAll(t, build, 1)
 	steady(t, js, 5)
 
 	// Over budget: returned tokens are absorbed, held ones stay out.
