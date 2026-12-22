@@ -4,8 +4,9 @@ The main changes in each Ripsaw release, newest first.
 
 ## v0.5.4 (unreleased)
 
-- **Memory is reserved for a job's tasks as a group.** Once a job has 50 clean tasks on record, its running tasks set aside their expected growth plus one shared safety allowance, not each task's near-worst case. Replaying real peaks from two hosts ran about 11% faster on average, and up to 25% for one job, without ever using more memory than the host has. Pinned and declared needs are reserved in full as before, and pooling stops while memory is under pressure and for 10 minutes after.
-- **Quick small tasks no longer wait behind a large run that memory holds up.** A job whose tasks usually end within 30 seconds may pass the front of the memory queue while the front run could not start anyway. Once only such tasks stand in its way, no more pass.
+- **Memory is reserved for a run's tasks as a group.** Once a job has 50 clean tasks on record and the run has finished 20 of its own, its running tasks set aside their expected growth plus one shared safety allowance, not each task's near-worst case. Replaying real peaks from two hosts ran about 9% faster on average without ever using more memory than the host has. Pinned and declared needs are reserved in full as before, and pooling stops while memory is under pressure and for 10 minutes after.
+- **Quick small tasks no longer wait behind a large run that memory holds up.** A job whose tasks usually end within 30 seconds may pass the front of the memory queue while the front run could not start anyway, using only memory the front run will not need.
+- **Fixed:** a run needing nearly all of a host's memory could be judged too large to ever fit, and never start while small tasks kept running.
 
 ## v0.5.3 — 2026-12-21
 

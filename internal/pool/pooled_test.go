@@ -17,6 +17,7 @@ func teach(j *Job, wall time.Duration, peaks ...uint64) {
 	for _, v := range peaks {
 		j.label.add(sample{v, j.MemoryCap, j.MemoryNeed})
 		j.label.walls.add(wall.Seconds())
+		j.peaks.add(v)
 	}
 }
 
@@ -70,32 +71,29 @@ func TestPooledReservation(t *testing.T) {
 // A task past the usual size is expected to be a large one, and one past
 // every peak on record reserves its whole gap.
 func TestPooledGrowthFollowsUse(t *testing.T) {
-	w := &profile{}
-	for _, v := range mixed(100) {
-		w.add(sample{peak: v})
-	}
-	if mean, _, ok := w.expect(learnKey{}, 0); !ok || math.Abs(mean/gib-1.4) > .01 {
+	p := New(100, 200, tick)
+	j := p.Add(Spec{Label: "a:b", Count: 9, MemoryNeed: 4 * gib})
+	teach(j, time.Second, mixed(100)...)
+	if mean, _, ok := j.expect(0); !ok || math.Abs(mean/gib-1.4) > .01 {
 		t.Fatal(mean/gib, ok)
 	}
-	if mean, _, ok := w.expect(learnKey{}, gib+1); !ok || math.Abs(mean/gib-3) > .01 {
+	if mean, _, ok := j.expect(gib + 1); !ok || math.Abs(mean/gib-3) > .01 {
 		t.Fatal(mean/gib, ok)
 	}
-	if _, _, ok := w.expect(learnKey{}, 3*gib+1); ok {
+	if _, _, ok := j.expect(3*gib + 1); ok {
 		t.Fatal("expected a peak past every one on record")
 	}
-	// The newest peaks alone count when they are larger.
-	for range poolRecent {
-		w.add(sample{peak: 3 * gib})
+	// Another run of the job is pooled only on its own evidence, and then
+	// a heavier batch is judged by its own peaks.
+	k := p.Add(Spec{Label: "a:b", Count: 9, MemoryNeed: 4 * gib})
+	for range poolOwn {
+		if _, _, ok := k.expect(0); ok {
+			t.Fatal("pooled a run on its job's record alone")
+		}
+		teach(k, time.Second, 3*gib)
 	}
-	if mean, _, _ := w.expect(learnKey{}, 0); math.Abs(mean/gib-3) > .01 {
-		t.Fatal("kept to the past:", mean/gib)
-	}
-	few := &profile{}
-	for range poolSamples - 1 {
-		few.add(sample{peak: gib})
-	}
-	if _, _, ok := few.expect(learnKey{}, 0); ok {
-		t.Fatal("pooled from too few peaks")
+	if mean, _, ok := k.expect(0); !ok || math.Abs(mean/gib-3) > .01 {
+		t.Fatal("kept to the past:", mean/gib, ok)
 	}
 }
 
@@ -146,8 +144,35 @@ func TestPooledStopsUnderPressure(t *testing.T) {
 		t.Fatal("pooling again too soon")
 	}
 	p.Sample(start.Add(poolRest), nil)
-	if !p.pooling() {
-		t.Fatal("never pooling again")
+	if p.pooling() {
+		t.Fatal("the rest is counted from the sample after the pressure")
+	}
+	raw, _ := json.Marshal(p.Save(nil))
+	var saved Saved
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	q := New(100, 200, tick)
+	if _, _, err := q.Restore(saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*Pool{p, q} {
+		p.Sample(start.Add(poolRest+time.Second), nil)
+		if p.pooling() {
+			t.Fatal("an update or a sample ended the rest")
+		}
+		p.Sample(start.Add(2*poolRest), nil)
+		if !p.pooling() {
+			t.Fatal("never pooling again")
+		}
+	}
+	// Pressure on an idle pool, whose last sample is forgotten.
+	i := New(100, 200, tick)
+	i.SetPressure(pressure.Critical)
+	i.SetPressure(pressure.Normal)
+	i.Sample(start, nil)
+	if i.pooling() {
+		t.Fatal("pooling right after pressure on an idle pool")
 	}
 }
 
@@ -199,44 +224,200 @@ func TestPassMemoryQueue(t *testing.T) {
 	}
 }
 
-// Under an endless stream of quick tasks the front run starts about one
-// quick task after memory allows it.
-func TestPassNeverStarves(t *testing.T) {
-	p := New(100, 200, tick)
-	p.Add(Spec{Project: "a", Label: "a:long", Count: 1, MemoryNeed: 10 * gib})
-	hog := startMeasured(t, p, start)
-	build := p.Add(Spec{Project: "b", Label: "b:build", Count: 1, MemoryNeed: 12 * gib})
-	unit := p.Add(Spec{Project: "c", Label: "c:unit", Count: 100000, MemoryNeed: gib})
-	teach(unit, 5*time.Second, gib, gib, gib, gib, gib)
-	const total, hogEnds, quick = 20 * gib, 60, 5
-	passed := 0
-	for s := range 120 {
-		now := start.Add(time.Duration(s) * time.Second)
-		if s == hogEnds {
-			p.Finish(hog, 0, tick)
-		}
-		use, used := map[*Task]uint64{}, uint64(0)
-		for x := range p.Live {
-			if x != hog && now.Sub(x.Started) >= quick*time.Second {
-				p.Finish(x, 0, tick)
-				continue
+// sim drives a pool as the server does: exits are dispatched at once, but
+// memory is read only once a second.
+type sim struct {
+	*Pool
+	total uint64
+	drift float64 // memory really gone, over what the readings add up to
+	life  func(x *Task) (time.Duration, int)
+	use   func(x *Task, age time.Duration) uint64
+	ends  map[*Task]time.Duration
+	codes map[*Task]int
+	began map[*Job]time.Duration
+	worst float64
+}
+
+func (s *sim) run(until time.Duration, done func() bool) {
+	s.ends, s.codes, s.began = map[*Task]time.Duration{}, map[*Task]int{}, map[*Job]time.Duration{}
+	for now := time.Duration(0); now <= until && !done(); now += 100 * time.Millisecond {
+		at := start.Add(now)
+		for x := range s.Live {
+			if now >= s.ends[x] {
+				x.Saw(s.use(x, now-x.Started.Sub(start)))
+				s.FinishAt(x, s.codes[x], 0, at)
 			}
-			use[x] = x.Job.MemoryNeed
-			used += use[x]
 		}
-		p.SetMemory(total-used, true, use)
-		for x := p.Next(now); x != nil; x = p.Next(now) {
-			if x.Job == build {
-				if s < hogEnds || s > hogEnds+quick+1 || passed < 50 {
-					t.Fatalf("build started at %d s after %d passes", s, passed)
-				}
-				return
+		if now%time.Second == 0 {
+			use, cpu, sum := map[*Task]uint64{}, map[*Task]time.Duration{}, uint64(0)
+			for x := range s.Live {
+				use[x] = s.use(x, at.Sub(x.Started))
+				sum += use[x]
 			}
-			passed++
-			unit.warm, unit.pending = true, 0
+			sum = uint64(float64(sum) * s.drift)
+			s.worst = max(s.worst, float64(sum)/float64(s.total))
+			s.Sample(at, cpu)
+			s.SetMemory(s.total-min(s.total, sum), true, use)
+		}
+		for x := s.Next(at); x != nil; x = s.Next(at) {
+			if _, ok := s.began[x.Job]; !ok {
+				s.began[x.Job] = now
+			}
+			d, code := s.life(x)
+			s.ends[x], s.codes[x] = now+d, code
+			// Starts and CPU are not what this measures.
+			x.Job.warm, x.Job.pending = true, 0
+			x.Pending, x.Rate, x.previous, x.previousPending, x.Misses = false, 0, 0, false, 0
+		}
+		for x := range s.Live {
+			x.Misses, x.Rate, x.previous = 0, 0, 0
+			if x.wide {
+				x.wide = false
+				x.Job.wide--
+			}
 		}
 	}
-	t.Fatal("the build starved")
+}
+
+// frontDelay is how long after a hog exits the front run starts, with an
+// endless stream of quick tasks queued behind it.
+func frontDelay(slack, unit uint64, drift float64, slowPct, slowCode int) (delay time.Duration, passed int) {
+	const total, hogEnds = 20 * gib, 600 * time.Second
+	r := rand.New(rand.NewPCG(1, 7))
+	p := New(400, 1000, time.Second)
+	hog := p.Add(Spec{Project: "a", Label: "a:hog", Count: 1, MemoryNeed: 10 * gib})
+	front := p.Add(Spec{Project: "b", Label: "b:build", Count: 1, MemoryNeed: total - gib - slack})
+	quick := p.Add(Spec{Project: "c", Label: "c:unit", Count: 1000000, MemoryNeed: gib})
+	quick.service, front.project.service, quick.project.service = 0, 1, 2
+	for range 60 {
+		quick.label.add(sample{unit, 0, gib})
+		quick.label.walls.add(5)
+	}
+	s := &sim{Pool: p, total: total, drift: drift}
+	s.use = func(x *Task, _ time.Duration) uint64 {
+		if x.Job == quick {
+			return unit
+		}
+		return x.Job.MemoryNeed
+	}
+	s.life = func(x *Task) (time.Duration, int) {
+		switch {
+		case x.Job == hog:
+			return hogEnds, 0
+		case x.Job == quick && r.IntN(100) < slowPct:
+			return 20 * time.Minute, slowCode
+		}
+		return time.Duration(2000+r.IntN(6000)) * time.Millisecond, 0
+	}
+	p.SetMemory(total, true, nil)
+	s.run(time.Hour, func() bool { _, ok := s.began[front]; return ok })
+	at, ok := s.began[front]
+	if !ok {
+		return time.Hour, quick.Done
+	}
+	return at - hogEnds, quick.Done
+}
+
+// v0.5.4 review: an exit between readings read as no memory freed, so each
+// one admitted another quick task and the front run never started. Its wait
+// must stay bounded even when more memory goes than the readings show. With
+// little to spare beside the front run, few or none pass.
+func TestPassNeverStarves(t *testing.T) {
+	for _, unit := range []uint64{64 * mib, 256 * mib, gib} {
+		for _, slack := range []uint64{512 * mib, 2 * gib, 6 * gib} {
+			for _, drift := range []float64{1, 1.1} {
+				delay, passed := frontDelay(slack, unit, drift, 0, 0)
+				t.Logf("unit %4d MiB, slack %4d MiB, drift %.1f: front %5.1f s after the hog, %d passed", unit/mib, slack/mib, drift, delay.Seconds(), passed)
+				if delay > 2*time.Second {
+					t.Errorf("the front run waited %v", delay)
+				}
+				if passed < 200 && slack >= 6*gib {
+					t.Errorf("only %d quick tasks ran in the hog's 10 minutes", passed)
+				}
+			}
+		}
+	}
+}
+
+// Rig's unit tests take a second, but 1-2% take minutes. Those must not
+// pile up behind the hog and then hold the front run.
+func TestPassSlowTasksDoNotPileUp(t *testing.T) {
+	for _, code := range []int{0, 124} {
+		for _, pct := range []int{1, 2, 8} {
+			delay, passed := frontDelay(2*gib, gib, 1, pct, code)
+			t.Logf("%d%% take 20 minutes, exit %d: front %.1f s after the hog, %d passed", pct, code, delay.Seconds(), passed)
+			if delay > 2*time.Second {
+				t.Errorf("the front run waited %v", delay)
+			}
+		}
+	}
+}
+
+// Batches unlike their job's record: 12% of the record is heavy, and the
+// batch is mostly heavy, or its light tasks end first and hide the rest.
+func TestPooledHeavyBatch(t *testing.T) {
+	for _, size := range [][3]uint64{{900 * mib, 2200 * mib, 26}, {512 * mib, 4 * gib, 180}} {
+		for _, record := range []int{12, 20, 40} {
+			for _, batch := range []string{"all heavy", "60% heavy", "light first", "light ends first"} {
+				worst := func(pooled bool) (float64, time.Duration) {
+					p := New(400, 100, time.Second)
+					spec := Spec{Project: "a", Label: "a:b", Count: 1, MemoryNeed: 1200 * mib}
+					j := p.Add(spec)
+					for i := range 200 {
+						v := size[0]
+						if i*37%100 < record {
+							v = size[1]
+						}
+						j.label.add(sample{v, 0, spec.MemoryNeed})
+					}
+					p.Cancel(j)
+					spec.Count = 300
+					j = p.Add(spec)
+					if !pooled {
+						p.poolAfter = start.Add(1000 * time.Hour)
+					}
+					heavy := func(x *Task) bool {
+						switch batch {
+						case "60% heavy":
+							return x.Index*37%100 < 60
+						case "light first":
+							return x.Index > 100
+						case "light ends first":
+							return x.Index*37%100 < 50
+						}
+						return true
+					}
+					life := func(x *Task) (time.Duration, int) {
+						if batch == "light ends first" && !heavy(x) {
+							return time.Minute, 0
+						}
+						return time.Duration(240+x.Index%60) * time.Second, 0
+					}
+					s := &sim{Pool: p, total: size[2] * gib, drift: 1, life: life}
+					s.use = func(x *Task, age time.Duration) uint64 {
+						v := size[0]
+						if heavy(x) {
+							v = size[1]
+						}
+						d, _ := life(x)
+						return uint64(float64(v) * min(1, age.Seconds()/(.9*d.Seconds())))
+					}
+					var ended time.Duration
+					s.run(12*time.Hour, func() bool { return j.Complete() })
+					for _, e := range s.ends {
+						ended = max(ended, e)
+					}
+					return s.worst, ended
+				}
+				was, slow := worst(false)
+				got, fast := worst(true)
+				t.Logf("%d/%d MiB, record %d%% heavy, %-16s: %3.0f%% of memory, was %3.0f%%; x%.2f", size[0]/mib, size[1]/mib, record, batch, 100*got, 100*was, slow.Seconds()/fast.Seconds())
+				if got > max(1, was) {
+					t.Errorf("used %.0f%% of memory", 100*got)
+				}
+			}
+		}
+	}
 }
 
 func TestRunTimesPersist(t *testing.T) {
@@ -290,6 +471,7 @@ func TestPooledReplay(t *testing.T) {
 	const headStart = 20 // peaks on record before the replay
 	var gain float64
 	runs := 0
+	by := make([]float64, len(classes))
 	for seed := range uint64(10) {
 		for i, c := range classes {
 			replay := func(pooled, steep bool) (seconds int, worst float64) {
@@ -297,7 +479,7 @@ func TestPooledReplay(t *testing.T) {
 				p := New(c.CPUs, 0, time.Second)
 				j := p.Add(Spec{Label: c.Job, Count: 300, MemoryNeed: c.Need * mib})
 				for _, v := range c.Peaks[:headStart] {
-					teach(j, time.Minute, v*mib)
+					j.label.add(sample{v * mib, 0, j.MemoryNeed})
 				}
 				if !pooled {
 					p.poolAfter = start.Add(1000 * time.Hour)
@@ -347,9 +529,13 @@ func TestPooledReplay(t *testing.T) {
 					t.Errorf("%s %s (seed %d, steep %v) used %.0f%% of memory", c.Host, c.Job, seed, steep, 100*worst)
 				}
 				runs++
+				by[i] += math.Log(float64(before)/float64(after)) / 20
 				gain += math.Log(float64(before) / float64(after))
 			}
 		}
+	}
+	for i, c := range classes {
+		t.Logf("%-5s %-10s x%.2f", c.Host, c.Job, math.Exp(by[i]))
 	}
 	if gain = math.Exp(gain / float64(runs)); gain < 1.05 {
 		t.Errorf("speed x%.2f", gain)
@@ -358,15 +544,35 @@ func TestPooledReplay(t *testing.T) {
 	}
 }
 
-func BenchmarkPooledBlocked(b *testing.B) {
-	p := New(400, 1000, tick)
-	j := p.Add(Spec{Label: "a:b", Count: 1000, MemoryNeed: 4 * gib})
-	teach(j, time.Minute, mixed(peakWindow)...)
-	for i := range 96 {
-		p.Live[&Task{attempt: attempt{i + 1, 1}, Job: j, Memory: gib / 2}] = struct{}{}
+// 500 quick runs queued behind the front one, with 480 tasks live.
+func BenchmarkPassNext(b *testing.B) {
+	p := New(1000, 2000, time.Second)
+	use := map[*Task]uint64{}
+	for i := range 1000 {
+		j := p.Add(Spec{Project: "p" + string(rune('a'+i%10)), Label: "a:" + string(rune('a'+i%50)), MemoryNeed: 2 * gib, Count: 1})
+		if i < 50 {
+			for k := range uint64(peakWindow) {
+				j.label.add(sample{(k + 1) * 10 * mib, 0, j.MemoryNeed})
+				j.label.walls.add(1)
+			}
+		}
+		if i%25 < 12 {
+			j.next, j.Running, j.warm = 1, 1, true
+			x := &Task{attempt: attempt{1, 1}, Job: j, Started: start}
+			p.Live[x] = struct{}{}
+			use[x] = 200 * mib
+		}
 	}
-	p.SetMemory(10*gib, true, nil)
-	for b.Loop() {
-		p.memoryBlock(j)
-	}
+	p.SetMemory(3*gib, true, use)
+	b.Run("Next", func(b *testing.B) {
+		for b.Loop() {
+			p.sums = nil // as after a start or an exit
+			p.Next(start)
+		}
+	})
+	b.Run("SetMemory", func(b *testing.B) {
+		for b.Loop() {
+			p.SetMemory(3*gib, true, use)
+		}
+	})
 }

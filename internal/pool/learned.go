@@ -46,6 +46,7 @@ type peaks struct {
 	next int
 	p90  uint64
 	top  uint64 // the largest peak ever added
+	own  spread // the newest poolOwn, made when asked for (pooled.go)
 }
 
 func (w *peaks) add(v uint64) {
@@ -55,7 +56,7 @@ func (w *peaks) add(v uint64) {
 		w.ring[w.next] = v
 		w.next = (w.next + 1) % peakWindow
 	}
-	w.top = max(w.top, v)
+	w.top, w.own = max(w.top, v), spread{}
 	sorted := slices.Sorted(slices.Values(w.ring))
 	w.p90 = sorted[(9*len(sorted)+9)/10-1] // nearest rank
 }
@@ -86,9 +87,9 @@ type profile struct {
 }
 
 type learnedPeaks struct {
-	p90         uint64
-	n           int
-	all, recent spread // set from poolSamples peaks on
+	p90 uint64
+	n   int
+	all spread // set from poolSamples peaks on
 }
 
 func (w *profile) add(v sample) {
@@ -124,14 +125,14 @@ func (w *profile) under(k learnKey) (uint64, int) {
 		return v.p90, v.n
 	}
 	var use []uint64
-	for _, s := range w.list() {
+	for _, s := range w.ring {
 		if s.teaches(k) {
 			use = append(use, s.peak)
 		}
 	}
 	var v learnedPeaks
 	if v.n = len(use); v.n >= poolSamples {
-		v.all, v.recent = newSpread(use), newSpread(use[v.n-poolRecent:])
+		v.all = newSpread(use)
 	}
 	if v.n > 0 {
 		slices.Sort(use)

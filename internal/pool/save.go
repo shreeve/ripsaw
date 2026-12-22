@@ -23,6 +23,8 @@ type Saved struct {
 	Idle       [2]float64      `json:"idle"`
 	IdleKnown  bool            `json:"idle_known,omitempty"`
 	LastSample time.Time       `json:"last_sample"`
+	PoolAfter  time.Time       `json:"pool_after"` // end of the rest after memory pressure
+	Pressed    bool            `json:"pressed,omitempty"`
 	Standing   *Standing       `json:"standing,omitempty"` // absent from pools before v0.5.0
 	Interlude  *SavedInterlude `json:"interlude,omitempty"`
 }
@@ -98,7 +100,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	changed := p.changed
 	standing := p.Standing()
 	p.changed = changed
-	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, Limits: p.StandingLimits(), Standing: &standing}
+	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, PoolAfter: p.poolAfter, Pressed: p.pressed, Limits: p.StandingLimits(), Standing: &standing}
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
@@ -141,6 +143,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 	}
 	p.idle, p.idleKnown, p.lastSample = s.Idle, s.IdleKnown, s.LastSample
+	p.clock, p.poolAfter, p.pressed = s.LastSample, s.PoolAfter, s.Pressed
 	for _, v := range s.Projects {
 		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight), asked: asked(v.Asked, v.Weight)}
 	}

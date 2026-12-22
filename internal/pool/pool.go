@@ -144,7 +144,12 @@ type Pool struct {
 	idleKnown       bool
 	free            uint64 // memory new work can use, from the latest reading
 	freeKnown       bool
-	poolAfter       time.Time           // no pooled reservations before this sample (pooled.go)
+	sums            *sums               // reservations of live tasks, until something changes (pooled.go)
+	clock           time.Time           // the latest sample, kept when the pool empties
+	pressed         bool                // memory pressure since the latest sample
+	poolAfter       time.Time           // no pooled reservations before then
+	passSince       time.Time           // when tasks began to pass the memory queue, or zero
+	passFreed       uint64              // memory of passers that ended since the latest reading
 	firstHeld       *Job                // the first job held for memory, from the latest reading
 	space           map[uint64]uint64   // free disk space by device, from the latest reading
 	spaceFirst      map[uint64]*Job     // the first job held for disk space, by device
@@ -487,7 +492,7 @@ func (p *Pool) SetPressure(level pressure.Level) {
 		p.guarded = false
 	case pressure.Critical, pressure.High:
 		p.guarded = true
-		p.poolAfter = p.lastSample.Add(poolRest)
+		p.rest()
 	default:
 		level = pressure.Unknown
 	}
@@ -643,6 +648,11 @@ func (p *Pool) pick() *Job {
 		}
 		return nil
 	}
+	// An empty pool starts anything. The front of the memory queue goes first,
+	// or quick tasks that keep emptying the pool could take each such start.
+	if first := p.firstHeld; first != nil && len(p.Live) == 0 && first.Waiting() > 0 && p.JobBlocked(first) == "" {
+		return first
+	}
 	var best *Job
 	for _, j := range p.Jobs {
 		if j.Waiting() == 0 || p.JobBlocked(j) != "" {
@@ -727,9 +737,8 @@ func (p *Pool) Next(now time.Time) *Task {
 		j.began = now
 	}
 	delete(p.turn, j)
-	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && j.Need() > 0 {
-		x.passed = true
-	}
+	p.notePass(x)
+	p.sums = nil
 	if j == p.firstHeld {
 		p.firstHeld = nil // its task now reserves its need
 	}
@@ -777,6 +786,7 @@ func (p *Pool) Sample(now time.Time, totals map[*Task]time.Duration) {
 		}
 	}
 	p.lastSample = now
+	p.tick(now)
 	for x := range p.Live {
 		if x.floor > 0 && now.Sub(x.Started) >= RampBound {
 			x.release()
@@ -999,6 +1009,10 @@ func (p *Pool) FinishAt(x *Task, code int, cpu time.Duration, ended time.Time) {
 		return
 	}
 	delete(p.Live, x)
+	if x.passed {
+		p.passFreed += x.Memory
+	}
+	p.sums = nil
 	p.releaseIO(x)
 	x.release()
 	j := x.Job

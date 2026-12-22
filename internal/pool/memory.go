@@ -41,6 +41,7 @@ const MemoryMargin = 1 << 30
 // running task's use. A task missing from use keeps its previous value.
 func (p *Pool) SetMemory(free uint64, ok bool, use map[*Task]uint64) {
 	p.free, p.freeKnown = free, ok
+	p.endPasses()
 	for t, bytes := range use {
 		t.Memory = bytes
 		t.Saw(bytes)
@@ -65,13 +66,23 @@ func (p *Pool) SetMemoryNeed(j *Job, need uint64, pinned bool) {
 // keeps its turn on both while either holds it: otherwise streams of
 // memory-only and disk-only jobs could take turns and starve it.
 func (p *Pool) chooseFirstHeld() {
+	// The first keeps its turn until the tasks that passed it are gone:
+	// memory they use beyond their readings must not count against it.
+	kept := p.firstHeld
+	if p.passSince.IsZero() {
+		kept = nil
+	}
 	// Judge each job on its own fit, not behind the previous first.
-	p.firstHeld, p.spaceFirst = nil, nil
+	p.firstHeld, p.spaceFirst, p.sums = nil, nil, nil
 	var first *Job
 	space := make(map[uint64]*Job)
-	room := p.free + p.needUse()
+	// Memory goes that readings of the tasks miss. An eighth more than they
+	// show keeps a run that nearly fits from losing its turn for good; once
+	// the tasks are gone the reading alone decides.
+	use := p.needUse()
+	room := p.free + use + use/8
 	for _, j := range p.Jobs {
-		if j.Running != 0 || j.Waiting() == 0 || !p.fitsLater(j, room) {
+		if j.Running != 0 || j.Waiting() == 0 || j != kept && !p.fitsLater(j, room) {
 			continue
 		}
 		if why := p.JobBlocked(j); why != MemoryNeed && why != DiskSpace {
@@ -84,7 +95,7 @@ func (p *Pool) chooseFirstHeld() {
 			space[j.DiskDevice] = j
 		}
 	}
-	p.firstHeld, p.spaceFirst = first, space
+	p.firstHeld, p.spaceFirst, p.sums = first, space, nil
 }
 
 // fitsLater means a job with a need would fit each need it declares once
@@ -121,7 +132,7 @@ func (p *Pool) FreeMemory() (uint64, bool) { return p.free, p.freeKnown }
 // ReservedMemory is what running tasks may still grow into, together
 // (pooled.go).
 func (p *Pool) ReservedMemory() uint64 {
-	return p.reserved(true).total()
+	return p.reserved().all.total()
 }
 
 // memoryBlock holds a start whose need does not fit, and starts with a need
@@ -133,10 +144,10 @@ func (p *Pool) memoryBlock(j *Job) string {
 	if need == 0 || j.Waiting() == 0 || !p.freeKnown || len(p.Live) == 0 {
 		return ""
 	}
-	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && !p.mayPass(j, first) {
+	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && !p.mayPass(j) {
 		return MemoryTurn
 	}
-	if !p.fitsBeside(p.reserved(true), j, p.free) {
+	if !p.fitsBeside(p.reserved().all, j, p.free) {
 		return MemoryNeed
 	}
 	return ""
@@ -160,7 +171,8 @@ func (p *Pool) MemoryFront() *Job {
 }
 
 // MemoryFits is the largest need that fits now, beside what running tasks
-// may still grow into and the margin; zero without a reading.
+// may still grow into and the margin; zero without a reading. A pooled task
+// adds less than its need, so it can start with a little less.
 func (p *Pool) MemoryFits() uint64 {
 	used := p.ReservedMemory() + MemoryMargin
 	if !p.freeKnown || p.free <= used {
@@ -174,7 +186,7 @@ func (p *Pool) MemoryFits() uint64 {
 // total is shared out by each run's own gaps.
 func (p *Pool) SetAsideMemory() map[*Job]uint64 {
 	aside := make(map[*Job]uint64)
-	r := p.reserved(true)
+	r := p.reserved().all
 	total := r.total()
 	for t := range p.Live {
 		if need := t.Job.Need(); need > t.Memory {
