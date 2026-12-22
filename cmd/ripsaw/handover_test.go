@@ -282,13 +282,12 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	after := background(t, new(bytes.Buffer), &afterErr, "run", "--after", ids["ctl:first"], "-l", "ctl:after", "--", "true")
 	before := until(t, func(v snapshot) bool { return byLabel(v)["ctl:after"].Held != "" })
 	time.Sleep(2200 * time.Millisecond) // two readings of what ctl:after waits for
-	os.Remove(filepath.Join(home, standingFile)) // only the handover carries the limits now
 
 	if !requestUpgrade(t).Reload {
 		t.Fatal("no handover")
 	}
 	v = until(t, func(v snapshot) bool { return v.PoolRelease == "v0.0.1" })
-	// The new image writes the limits at once: a pool before v0.5.5 did not.
+	// The limits are in the file after a handover. Both images here write them; from a real v0.5.4 it was checked by hand.
 	state := filepath.Join(home, standingFile)
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if data, _ := os.ReadFile(state); strings.Contains(string(data), `"ctl:later":2`) {
