@@ -320,7 +320,7 @@ func TestStatusFromOlderPool(t *testing.T) {
 	if v.Tasks[0].Run != 3 || v.Tasks[1].Run != 5 {
 		t.Error("tasks[].run", v.Tasks)
 	}
-	if got := needsText(v.Jobs); got != "h:a 50 MiB" {
+	if got := needsText(v.Jobs); got != "h:a 50 MB" {
 		t.Errorf("%q", got)
 	}
 	// A v0.5 pool's gap of 0 (interludes off) still shows.

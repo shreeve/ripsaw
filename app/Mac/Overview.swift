@@ -670,10 +670,10 @@ struct Machine: View {
             }.foregroundStyle(Ink.muted)
             if let valueTemplate {
                 Text(valueTemplate).hidden()
-                    .overlay(alignment:.trailing) { Text(value).minimumScaleFactor(0.75) }
+                    .overlay(alignment:.trailing) { Text(value).fixedSize() }
                     .fontWeight(.semibold).monospacedDigit()
             } else {
-                Text(value).fontWeight(.semibold)
+                Text(value).fontWeight(.semibold).monospacedDigit().fixedSize()
             }
         }.lineLimit(1).font(.system(size:ui(12)))
     }
@@ -725,7 +725,7 @@ struct Machine: View {
             Text(low.text)
                 .font(.system(size:ui(11))).foregroundStyle(Ink.warn).monospacedDigit().lineLimit(1).truncationMode(.middle)
                 .padding(.top,ui(4))
-                .help("Less free space than the warning level" + (low.threshold_bytes.map { " (\(sizeText($0)): the host's disk reserve, or 5 GiB with the default)" } ?? "") + ". Free some before commands start failing. Ripsaw holds nothing for it.")
+                .help("Less free space than the warning level" + (low.threshold_bytes.map { " (\(sizeText($0)): the host's disk reserve, or 5 GB with the default)" } ?? "") + ". Free some before commands start failing. Ripsaw holds nothing for it.")
         }
     }
 
@@ -814,6 +814,7 @@ struct Machine: View {
 
     /// The memory bar, its legend and the set-aside line.
     @ViewBuilder func memoryBar(_ now: MemoryNow) -> some View {
+        let others = (now.jobsKnown ? "Other programs and the system use " : "In use, jobs included: ") + sizeText(UInt64(now.other))
         GeometryReader { geo in
             let w = geo.size.width
             HStack(spacing:ui(0)) {
@@ -824,18 +825,14 @@ struct Machine: View {
             }.clipShape(Capsule())
         }
         .frame(height:ui(11)).padding(.top,ui(10))
+        .help(others)
         .accessibilityElement().accessibilityLabel("Memory: jobs \(sizeText(UInt64(now.jobs))), other programs \(sizeText(UInt64(now.other))), free \(sizeText(UInt64(now.free)))")
-        let capacity = sizeText(UInt64(now.total))
         HStack(spacing:ui(0)) {
-            key(0,"Jobs",sizeText(UInt64(now.jobs)),valueTemplate:capacity)
+            key(0,"Jobs",sizeText(UInt64(now.jobs)))
                 .help("Memory used by the tasks of jobs Ripsaw runs")
             Spacer()
-            key(1,"Other",sizeText(UInt64(now.other)),valueTemplate:capacity)
-                .help(now.jobsKnown ? "Memory used by programs outside Ripsaw and the system"
-                                    : "All memory in use: this pool did not report its jobs' share")
-            Spacer()
-            key(nil,"Free",sizeText(UInt64(now.free)),valueTemplate:capacity)
-                .help("Memory new work can use. Jobs + Other + Free = \(capacity)")
+            key(nil,"Free",sizeText(UInt64(now.free)))
+                .help("Memory new work can use. \(others). Total \(sizeText(UInt64(now.total)))")
         }.frame(height:ui(18)).padding(.top,ui(10))
         if now.short > 0 {
             Text("\(sizeText(UInt64(now.reserved))) set aside (more than free)")

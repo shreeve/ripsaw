@@ -20,5 +20,5 @@ func awaitExit(pid int) {
 	}
 }
 
-// maxRSS is a reaped child's largest resident set, which Linux gives in KiB.
+// maxRSS is a reaped child's largest resident set, which Linux gives in KB.
 func maxRSS(ru *syscall.Rusage) uint64 { return uint64(max(0, ru.Maxrss)) << 10 }

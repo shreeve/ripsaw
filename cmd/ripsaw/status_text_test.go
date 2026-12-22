@@ -36,11 +36,11 @@ func TestStatusTextHolds(t *testing.T) {
 	v.write(&out)
 	text := out.String()
 	for _, want := range []string{
-		"emdb:casee 256 MiB (declared)   •   +5 more\n",
-		`Memory turn  run 8 emdb:soak "soak big" needs 3.0 GiB (pinned), itself held by disk space   •   1.0 GiB fits now`,
-		"Set aside  emdb:soak 6.0 GiB of 3 × 3.0 GiB (pinned, learned p90 900 MiB of 40 tasks)   •   rig:unit 100 MiB of 2 × 256 MiB (learned)\n",
+		"emdb:casee 256 MB (declared)   •   +5 more\n",
+		`Memory turn  run 8 emdb:soak "soak big" needs 3.0 GB (pinned), itself held by disk space   •   1.0 GB fits now`,
+		"Set aside  emdb:soak 6.0 GB of 3 × 3.0 GB (pinned, learned p90 900 MB of 40 tasks)   •   rig:unit 100 MB of 2 × 256 MB (learned)\n",
 		"Learned CPU  rig:build 13.8   •   zig:all 40 (charged 18)\n",
-		"Low disk  /System/Volumes/Data has 3.0 GiB free, below 15.0 GiB\n",
+		"Low disk  /System/Volumes/Data has 3.0 GB free, below 15.0 GB\n",
 		"starting (13.8)",
 	} {
 		if !strings.Contains(text, want) {

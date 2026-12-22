@@ -134,9 +134,9 @@ func (s *server) freshMemory(now time.Time) {
 func bytesText(n uint64) string {
 	const gib, mib = 1 << 30, 1 << 20
 	if n >= gib {
-		return fmt.Sprintf("%.1f GiB", float64(n)/gib)
+		return fmt.Sprintf("%.1f GB", float64(n)/gib)
 	}
-	return fmt.Sprintf("%.0f MiB", float64(n)/mib)
+	return fmt.Sprintf("%.0f MB", float64(n)/mib)
 }
 
 // sourceText says where a need comes from, in a submitter's terms.

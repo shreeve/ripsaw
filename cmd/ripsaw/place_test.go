@@ -90,7 +90,7 @@ func TestRankHosts(t *testing.T) {
 	// most is free rather than failing.
 	short := []hostView{{Name: "a", State: "ok", Score: 9, Headroom: room(1 << 30)}, {Name: "b", State: "ok", Score: 1, Headroom: room(3 << 30)}}
 	ranked, note, err = rankHosts(short, 8<<30, nil)
-	if err != nil || len(ranked) != 1 || ranked[0].Name != "b" || !strings.Contains(note, "8.0 GiB") {
+	if err != nil || len(ranked) != 1 || ranked[0].Name != "b" || !strings.Contains(note, "8.0 GB") {
 		t.Fatal(names(ranked), note, err)
 	}
 }

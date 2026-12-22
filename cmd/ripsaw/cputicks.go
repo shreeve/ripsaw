@@ -19,7 +19,7 @@ type cpuTicks struct {
 	Idle  []uint64 `json:"idle"`
 }
 
-// cpuTicksMost bounds the field so a feed line stays well under 64 KiB.
+// cpuTicksMost bounds the field so a feed line stays well under 64 KB.
 const cpuTicksMost = 512
 
 // tickFeed reads the per-CPU ticks off the dispatch loop, like the rates

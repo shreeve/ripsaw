@@ -188,7 +188,7 @@ struct Framer {
     }
 
     private mutating func buffer(_ piece: Data) throws {
-        guard bytes.count + piece.count <= 65_535 else { throw MonitorError.failure("Observer record exceeds 64 KiB") }
+        guard bytes.count + piece.count <= 65_535 else { throw MonitorError.failure("Observer record exceeds 64 KB") }
         bytes.append(piece)
     }
 

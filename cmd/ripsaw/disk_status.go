@@ -64,9 +64,9 @@ func (s *server) matchView(t *pool.Task, now time.Time) diskMatch {
 }
 
 func (m diskMatch) description() string {
-	msg := fmt.Sprintf("run %d %s task %d · %s %s MiB in %dms", m.Job, m.Label, m.Index, m.Direction, decimal(float64(m.Bytes)/(1<<20)), m.SpanMS)
+	msg := fmt.Sprintf("run %d %s task %d · %s %s MB in %dms", m.Job, m.Label, m.Index, m.Direction, decimal(float64(m.Bytes)/(1<<20)), m.SpanMS)
 	if m.LabelBytes > m.Bytes {
-		msg += fmt.Sprintf(" · matching job %s MiB", decimal(float64(m.LabelBytes)/(1<<20)))
+		msg += fmt.Sprintf(" · matching job %s MB", decimal(float64(m.LabelBytes)/(1<<20)))
 	}
 	if m.AverageMS != nil && m.Overlap != nil {
 		msg += fmt.Sprintf(" · %s ms/op, %s overlapping", decimal(*m.AverageMS), decimal(*m.Overlap))
@@ -132,7 +132,7 @@ func (s *server) diskSummary(now time.Time, held map[string]int) *diskView {
 	v.State, v.Source, v.SampleMS = "normal", w.Source, w.Interval.Milliseconds()
 	if w.Source == "linux-psi" {
 		v.Full = diskNumber(w.FullPct)
-		v.Rule = fmt.Sprintf("two samples with host full and task some stalls >= %d%% plus >= 256 KiB of matching I/O", storage.MinimumPSI)
+		v.Rule = fmt.Sprintf("two samples with host full and task some stalls >= %d%% plus >= 256 KB of matching I/O", storage.MinimumPSI)
 	} else {
 		if w.WriteOps > 0 {
 			v.WriteMS = diskNumber(w.AvgWriteMS)
@@ -140,7 +140,7 @@ func (s *server) diskSummary(now time.Time, held map[string]int) *diskView {
 		if w.ReadOps > 0 {
 			v.ReadMS = diskNumber(w.AvgReadMS)
 		}
-		v.Rule = fmt.Sprintf("two samples >= %d ms/op with >= %d overlapping, fresh same-job traffic >= 512 KiB/s and >= 20%% share over recent samples", storage.MinimumMS, storage.MinimumOverlap)
+		v.Rule = fmt.Sprintf("two samples >= %d ms/op with >= %d overlapping, fresh same-job traffic >= 512 KB/s and >= 20%% share over recent samples", storage.MinimumMS, storage.MinimumOverlap)
 	}
 	if !w.Slow() {
 		return v

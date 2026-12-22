@@ -96,7 +96,7 @@ func (s *server) jobDetail(j *pool.Job, bytes int) jobDetail {
 
 const commandBytes, watchCommandBytes = 4 << 10, 1 << 10
 
-// The leading arguments that fit in a few KiB, and how many were left out.
+// The leading arguments that fit in a few KB, and how many were left out.
 func shownCommand(args []string, bytes int) ([]string, int) {
 	n := 0
 	for i, a := range args {

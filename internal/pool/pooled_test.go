@@ -21,7 +21,7 @@ func teach(j *Job, wall time.Duration, peaks ...uint64) {
 	}
 }
 
-// mixed is n peaks of 1 GiB with every fifth at 3 GiB.
+// mixed is n peaks of 1 GB with every fifth at 3 GB.
 func mixed(n int) []uint64 {
 	v := make([]uint64, n)
 	for i := range v {
@@ -57,7 +57,7 @@ func TestPooledReservation(t *testing.T) {
 	}
 	plain := Spec{Label: "a:b", MemoryNeed: 4 * gib}
 	whole, pooled := admitted(false, plain), admitted(true, plain)
-	// The need is 3.75 GiB; the peaks average 1.4.
+	// The need is 3.75 GB; the peaks average 1.4.
 	if whole != 26 || pooled < 40 || pooled > 71 {
 		t.Fatal(whole, pooled)
 	}
@@ -331,7 +331,7 @@ func TestPassNeverStarves(t *testing.T) {
 					continue // may look too large while others run (DESIGN.md)
 				}
 				delay, passed := frontDelay(slack, unit, drift, 0, 0)
-				t.Logf("unit %4d MiB, slack %4d MiB, drift %.1f: front %5.1f s after the hog, %d passed", unit/mib, slack/mib, drift, delay.Seconds(), passed)
+				t.Logf("unit %4d MB, slack %4d MB, drift %.1f: front %5.1f s after the hog, %d passed", unit/mib, slack/mib, drift, delay.Seconds(), passed)
 				if delay > 2*time.Second {
 					t.Errorf("the front run waited %v", delay)
 				}
@@ -386,9 +386,9 @@ func TestPassTooLargeRunHoldsNoOne(t *testing.T) {
 	alone := work(0)
 	for _, need := range []uint64{179*gib + gib/2, 180 * gib, 185 * gib} {
 		done := work(need)
-		t.Logf("need %.1f GiB: %d tasks done, %d without it", float64(need)/gib, done, alone)
+		t.Logf("need %.1f GB: %d tasks done, %d without it", float64(need)/gib, done, alone)
 		if done < alone*93/100 {
-			t.Errorf("a %d GiB run cost the others %d of %d tasks", need/gib, alone-done, alone)
+			t.Errorf("a %d GB run cost the others %d of %d tasks", need/gib, alone-done, alone)
 		}
 	}
 }
@@ -406,7 +406,7 @@ func TestPassHungTaskReleasesTurn(t *testing.T) {
 	if hog.Job != hogJob || hung == nil || hung.Job != unit || !hung.passed || p.firstHeld != front {
 		t.Fatal("no pass", hung)
 	}
-	// Work outside the pool takes 12 GiB, so the front cannot fit again.
+	// Work outside the pool takes 12 GB, so the front cannot fit again.
 	small := p.Add(Spec{Project: "d", Label: "d:small", Count: 1, MemoryNeed: 2 * gib})
 	at := func(d time.Duration) string {
 		p.Sample(start.Add(d), map[*Task]time.Duration{hog: 0, hung: 0})
@@ -511,7 +511,7 @@ func TestPooledHeavyBatch(t *testing.T) {
 				}
 				was, slow := worst(false)
 				got, fast := worst(true)
-				t.Logf("%d/%d MiB, record %d%% heavy, %-16s: %3.0f%% of memory, was %3.0f%%; x%.2f", size[0]/mib, size[1]/mib, record, batch, 100*got, 100*was, slow.Seconds()/fast.Seconds())
+				t.Logf("%d/%d MB, record %d%% heavy, %-16s: %3.0f%% of memory, was %3.0f%%; x%.2f", size[0]/mib, size[1]/mib, record, batch, 100*got, 100*was, slow.Seconds()/fast.Seconds())
 				if got > max(1, was) {
 					t.Errorf("used %.0f%% of memory", 100*got)
 				}

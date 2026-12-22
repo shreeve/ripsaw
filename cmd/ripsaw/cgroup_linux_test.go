@@ -177,7 +177,7 @@ func TestDelegatedPool(t *testing.T) {
 
 	// A task the pool's limit takes is told apart from its own limit, and
 	// holds new work. This needs a pool unit with a MemoryMax of at most
-	// 1 GiB and OOMPolicy=continue, as the CI unit has, and a pool without
+	// 1 GB and OOMPolicy=continue, as the CI unit has, and a pool without
 	// --memory-high, which would throttle the task instead.
 	raw, _ := os.ReadFile(filepath.Join(filepath.Dir(work), "memory.max"))
 	if limit, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && limit <= 1<<30 {

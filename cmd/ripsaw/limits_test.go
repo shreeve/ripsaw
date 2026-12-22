@@ -65,8 +65,8 @@ func TestMemoryNeed(t *testing.T) {
 		t.Fatalf("%+v %+v", turn, v.Jobs[0])
 	}
 	out := check(t, 0, "status")
-	for _, want := range []string{"set aside for running tasks", "Memory turn  run 1 app:big needs 4096.0 GiB (declared)",
-		"of 1 × 4096.0 GiB (declared)"} {
+	for _, want := range []string{"set aside for running tasks", "Memory turn  run 1 app:big needs 4096.0 GB (declared)",
+		"of 1 × 4096.0 GB (declared)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q in\n%s", want, out)
 		}
@@ -78,7 +78,7 @@ func TestMemoryNeed(t *testing.T) {
 	if err := job.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notices.String(), "ripsaw: note: run 1 waits for memory: a task may need 4096.0 GiB") ||
+	if !strings.Contains(notices.String(), "ripsaw: note: run 1 waits for memory: a task may need 4096.0 GB") ||
 		strings.Count(notices.String(), "waits for memory") != 1 {
 		t.Fatal(notices.String())
 	}
@@ -121,14 +121,14 @@ func TestDiskNeed(t *testing.T) {
 	free := *v.Jobs[0].DiskFree
 	check(t, 0, "cancel", strconv.Itoa(v.Jobs[0].ID))
 	huge.Wait()
-	if !strings.Contains(notices.String(), "waits for disk space: a task may write 1024000.0 GiB") ||
+	if !strings.Contains(notices.String(), "waits for disk space: a task may write 1024000.0 GB") ||
 		strings.Count(notices.String(), "waits for disk space") != 1 {
 		t.Fatal(notices.String())
 	}
 	if free < 4<<30 {
-		t.Skip("less than 4 GiB free here")
+		t.Skip("less than 4 GB free here")
 	}
-	// Leave 1 GiB of slack for other writers on this disk.
+	// Leave 1 GB of slack for other writers on this disk.
 	need := strconv.FormatUint(free-1<<30, 10)
 	big := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:big", "-n", "2", "--disk-need", need, "--", "sh", "-c", gated)
 	until(t, func(v snapshot) bool {
@@ -163,7 +163,7 @@ func TestDiskReserveSet(t *testing.T) {
 	startPool(t, 4)
 	check(t, 2, "set", "--disk-reserve", "1025T")
 	check(t, 2, "set", "--disk-reserve", "lots")
-	if out := check(t, 0, "set", "--disk-reserve", "1000T"); !strings.Contains(out, "Disk reserve  1024000.0 GiB kept free") {
+	if out := check(t, 0, "set", "--disk-reserve", "1000T"); !strings.Contains(out, "Disk reserve  1024000.0 GB kept free") {
 		t.Fatal(out)
 	}
 	if out := check(t, 0, "status", "--json"); !strings.Contains(out, `"disk_reserve_bytes":1099511627776000`) {
@@ -179,7 +179,7 @@ func TestDiskReserveSet(t *testing.T) {
 	if err := small.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notices.String(), "1024000.0 GiB kept free (set --disk-reserve)") {
+	if !strings.Contains(notices.String(), "1024000.0 GB kept free (set --disk-reserve)") {
 		t.Fatal(notices.String())
 	}
 	if out := check(t, 0, "status"); strings.Contains(out, "Disk reserve") {
@@ -242,12 +242,12 @@ func TestRefuseUnsupportedLimit(t *testing.T) {
 }
 
 func TestMemorySize(t *testing.T) {
-	for value, want := range map[string]int64{"4096": 4096, "8k": 8192, "256M": 256 << 20, "8G": 8 << 30, "4T": 4 << 40} {
+	for value, want := range map[string]int64{"4096": 4096, "8k": 8192, "256M": 256 << 20, "8G": 8 << 30, "4T": 4 << 40, "6GB": 6 << 30, "6gib": 6 << 30, "512mb": 512 << 20} {
 		if n, err := memorySize(value); err != nil || n != want {
 			t.Errorf("%q = %d, %v", value, n, err)
 		}
 	}
-	for _, value := range []string{"", "-1", "0", "0G", "1 GB", "0.5G", "X", "8388608T", "9223372036854775808"} {
+	for _, value := range []string{"", "-1", "0", "0G", "1 GB", "0.5G", "X", "8388608T", "9223372036854775808", "B", "GB", "6B", "6GI", "6BB"} {
 		if _, err := memorySize(value); err == nil {
 			t.Errorf("accepted %q", value)
 		}

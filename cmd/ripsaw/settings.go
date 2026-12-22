@@ -14,9 +14,16 @@ import (
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
-// A plain number is bytes. Optional suffixes are binary multiples.
+// A plain number is bytes. Suffixes count by 1024: 6G, 6GB and 6GiB agree.
 func memorySize(raw string) (int64, error) {
 	s := strings.ToUpper(raw)
+	if t, ok := strings.CutSuffix(s, "B"); ok { // 6GB, as status prints it
+		t = strings.TrimSuffix(t, "I")
+		if t == "" || !strings.Contains("KMGT", t[len(t)-1:]) {
+			t = "" // refused below
+		}
+		s = t
+	}
 	shift := 0
 	if len(s) > 0 {
 		if i := strings.IndexByte("KMGT", s[len(s)-1]); i >= 0 {

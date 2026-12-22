@@ -170,6 +170,6 @@ func installApp(src, dest, tag, rev string) error {
 		return err
 	}
 	fmt.Println("Installed", tag, "at", dest)
-	fmt.Println("If Ripsaw.app is open, quit and reopen it to use the new version.")
+	fmt.Println("If Ripsaw.app is open, relaunch it to use the new version.")
 	return nil
 }

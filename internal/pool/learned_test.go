@@ -30,7 +30,7 @@ func run(t *testing.T, p *Pool, j *Job, n int, peak uint64) {
 func needOf(j *Job) (uint64, string) { return j.NeedSource() }
 
 // Before five tasks of a label have exited, the declared need applies.
-// Then the label's p90 peak × 1.25, rounded up to 64 MiB, replaces it, for
+// Then the label's p90 peak × 1.25, rounded up to 64 MB, replaces it, for
 // this job and for later jobs with the label.
 func TestLearnedNeedReplacesDeclared(t *testing.T) {
 	p := New(16, 0, tick)
@@ -41,7 +41,7 @@ func TestLearnedNeedReplacesDeclared(t *testing.T) {
 	}
 	run(t, p, j, 1, 184*mib)
 	if need, from := needOf(j); need != 256*mib || from != "learned" {
-		t.Fatal(need, from) // 184 × 1.25 = 230, rounded up to 256 MiB
+		t.Fatal(need, from) // 184 × 1.25 = 230, rounded up to 256 MB
 	}
 	later := p.Add(Spec{Project: "emdb", Label: "emdb:check", Count: 1, MemoryNeed: gib})
 	if need, _ := needOf(later); need != 256*mib {
@@ -49,7 +49,7 @@ func TestLearnedNeedReplacesDeclared(t *testing.T) {
 	}
 	bigger := p.Add(Spec{Project: "emdb", Label: "emdb:check", Count: 1, MemoryNeed: 4 * gib})
 	if need, from := needOf(bigger); need != 4*gib || from != "declared" {
-		t.Fatal("runs that declared 1 GiB undercut one declaring 4 GiB:", need, from)
+		t.Fatal("runs that declared 1 GB undercut one declaring 4 GB:", need, from)
 	}
 	if p90, n := p.Learned("emdb:check"); p90 != 184*mib || n != 5 {
 		t.Fatal(p90, n)
@@ -72,7 +72,7 @@ func TestLearnedNeedIgnoresOutlier(t *testing.T) {
 }
 
 // A task that uses more than declared raises the learned need above it.
-// A tiny task still needs at least 64 MiB.
+// A tiny task still needs at least 64 MB.
 func TestLearnedNeedFollowsUse(t *testing.T) {
 	p := New(16, 0, tick)
 	big := p.Add(Spec{Project: "a", Label: "a:big", Count: 5, MemoryNeed: gib})
@@ -169,10 +169,10 @@ func TestLearnedWindowIsBounded(t *testing.T) {
 	}
 }
 
-// Burst at 08:58 on 12-19: emdb:check declared 1 GiB per task and used
-// 0.18 GiB, so its reservations held memory that other work waited for.
+// Burst at 08:58 on 12-19: emdb:check declared 1 GB per task and used
+// 0.18 GB, so its reservations held memory that other work waited for.
 // The learned need admits about four times as many tasks into the same
-// memory (the 64 MiB rounding and the 1 GiB margin keep it below 5×).
+// memory (the 64 MB rounding and the 1 GB margin keep it below 5×).
 func TestLearnedNeedAdmitsBurstMix(t *testing.T) {
 	starts := func(learn bool) int {
 		p := New(400, 1000, tick)
@@ -207,8 +207,8 @@ func TestLearnedNeedAdmitsBurstMix(t *testing.T) {
 	}
 }
 
-// v0.5.0 review: five fast failures of e:big at 20 MiB turned the next
-// run's declared 8 GiB into 64 MiB. Only a task that exited 0 teaches its
+// v0.5.0 review: five fast failures of e:big at 20 MB turned the next
+// run's declared 8 GB into 64 MB. Only a task that exited 0 teaches its
 // label: not a failure, a -t kill, a memory kill or a cancelled run.
 func TestLearnedNeedOnlyFromCleanExits(t *testing.T) {
 	p := New(8, 0, tick)
@@ -234,7 +234,7 @@ func TestLearnedNeedOnlyFromCleanExits(t *testing.T) {
 	}
 	k := p.Add(Spec{Project: "e", Label: "e:big", Count: 100, MemoryNeed: 8 * gib})
 	if need, from := needOf(k); need != 8*gib || from != "declared" {
-		t.Fatal("learned from tasks that did not finish:", need>>20, "MiB", from)
+		t.Fatal("learned from tasks that did not finish:", need>>20, "MB", from)
 	}
 	if peak, _ := j.MemoryPeaks(); peak != 20*mib {
 		t.Fatal("the run's own history lost its peaks:", peak)
@@ -242,19 +242,19 @@ func TestLearnedNeedOnlyFromCleanExits(t *testing.T) {
 }
 
 // v0.5.0 review: a run killed at --memory-max 1G was resubmitted with
-// --memory-need 12G --memory-max 16G, and peaks held to 1 GiB made its need
-// 1.25 GiB, so a 64 GiB host started all 16 tasks offered. A run learns only
+// --memory-need 12G --memory-max 16G, and peaks held to 1 GB made its need
+// 1.25 GB, so a 64 GB host started all 16 tasks offered. A run learns only
 // from peaks taken under a hard limit at least as large as its own.
 func TestLearnedNeedIgnoresSmallerCaps(t *testing.T) {
 	p := New(32, 0, tick)
 	small := p.Add(Spec{Project: "e", Label: "e:big", Count: 5, MemoryCap: gib})
-	run(t, p, small, 5, 3*gib) // clamped to 1 GiB, yet exited 0
+	run(t, p, small, 5, 3*gib) // clamped to 1 GB, yet exited 0
 	if need, from := needOf(small); need != gib || from != "cap" {
 		t.Fatal(need, from)
 	}
 	big := p.Add(Spec{Project: "e", Label: "e:big", Count: 100, MemoryNeed: 12 * gib, MemoryCap: 16 * gib})
 	if need, from := needOf(big); need != 12*gib || from != "declared" {
-		t.Fatal("peaks under a 1 GiB limit undercut a 16 GiB run:", need>>20, "MiB", from)
+		t.Fatal("peaks under a 1 GB limit undercut a 16 GB run:", need>>20, "MB", from)
 	}
 	capOnly := p.Add(Spec{Project: "e", Label: "e:big", Count: 1, MemoryCap: 16 * gib})
 	if need, from := needOf(capOnly); need != 16*gib || from != "cap" {
@@ -262,7 +262,7 @@ func TestLearnedNeedIgnoresSmallerCaps(t *testing.T) {
 	}
 	unlimited := p.Add(Spec{Project: "e", Label: "e:big", Count: 1, MemoryNeed: 12 * gib})
 	if need, from := needOf(unlimited); need != 12*gib || from != "declared" {
-		t.Fatal("peaks under a limit undercut a run with none:", need>>20, "MiB", from)
+		t.Fatal("peaks under a limit undercut a run with none:", need>>20, "MB", from)
 	}
 	started, at := 0, start.Add(time.Second)
 	for range 16 {
@@ -278,7 +278,7 @@ func TestLearnedNeedIgnoresSmallerCaps(t *testing.T) {
 		}
 	}
 	if started > 5 {
-		t.Fatalf("started %d tasks that may each use 12-16 GiB on a 64 GiB host", started)
+		t.Fatalf("started %d tasks that may each use 12-16 GB on a 64 GB host", started)
 	}
 }
 
@@ -358,13 +358,13 @@ func TestLearnedNeedIgnoresSmallerDeclaredNeeds(t *testing.T) {
 	run(t, p, light, 5, 40*mib)
 	retry := p.Add(Spec{Project: "r", Label: "r:mix", Count: 4, MemoryNeed: 12 * gib, MemoryCap: 16 * gib})
 	if need, from := needOf(retry); need != 12*gib || from != "declared" {
-		t.Fatal("light tasks undercut a declared 12 GiB retry:", need>>20, "MiB", from)
+		t.Fatal("light tasks undercut a declared 12 GB retry:", need>>20, "MB", from)
 	}
 	p = New(32, 0, tick)
 	same := p.Add(Spec{Project: "r", Label: "r:unit", Count: 5, MemoryNeed: 2 * gib, MemoryCap: 4 * gib})
 	run(t, p, same, 5, 200*mib)
 	next := p.Add(Spec{Project: "r", Label: "r:unit", Count: 5, MemoryNeed: 2 * gib, MemoryCap: 4 * gib})
 	if need, from := needOf(next); from != "learned" || need >= gib {
-		t.Fatal("same-need runs stopped learning:", need>>20, "MiB", from)
+		t.Fatal("same-need runs stopped learning:", need>>20, "MB", from)
 	}
 }

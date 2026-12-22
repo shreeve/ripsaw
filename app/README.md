@@ -4,7 +4,8 @@ The native viewer targets macOS 14 and later. It needs the Ripsaw CLI, normally 
 `~/.local/bin/ripsaw`. Use the [Mac quick start](../README.md#mac-quick-start)
 to install the CLI, launch the pool and dashboard, and run a demo in one paste.
 Future `ripsaw update` commands update both components. The app can also update
-itself in place with Sparkle. Reopen the app to load a new build.
+itself in place with Sparkle. If `ripsaw update` replaces the app while it is
+open, the window says so and offers Relaunch.
 
 ## Build from source
 

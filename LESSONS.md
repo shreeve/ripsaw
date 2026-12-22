@@ -14,7 +14,7 @@ work they were meant to describe. [DESIGN.md](DESIGN.md) describes the current r
 | --- | --- |
 | A request waits for a block of CPUs. Later the run holds the block through serial work and I/O. | Launch against one token. Follow the entire process family as demand changes. A smaller reservation can still strand CPUs. |
 | A worker can consume many tokens but always costs at least one. | Test both directions. A task can use several CPUs, return every token, then become busy again without exiting. |
-| A peak is treated as the future growth of every running sibling. | One outlier gets multiplied across a batch. For example, assuming 5 GiB of future growth for 22 siblings removes 110 GiB from the calculation. Measure actual use, growth and pressure separately. |
+| A peak is treated as the future growth of every running sibling. | One outlier gets multiplied across a batch. For example, assuming 5 GB of future growth for 22 siblings removes 110 GB from the calculation. Measure actual use, growth and pressure separately. |
 | Summing process footprints counts shared pages repeatedly. An impossible estimate at the front of a queue blocks unrelated work. | An estimate needs a path to correction. Choose among eligible runs. Use explicit, visible `--solo` access when other work really must wait. |
 | Ripsaw yielded after eight starts, then waited for another event despite capacity. Polling status could hide this. | Check events between starts and keep dispatching while eligible work remains. [Test without polling](cmd/ripsaw/refill_test.go). |
 | A monitor grouped different memory waits under one job, or treated repeated run reports as distinct incidents. | Identify the check that prevented a start. Separate snapshots, runs, attempts and elapsed time. A gap between snapshots can hide both a stall and its recovery. |
@@ -141,7 +141,7 @@ A solo now says at submission what it waits for and the worst case from each tas
 
 ## Builds that each checked df filled the disk
 
-On the Mac on 2026-12-18 several agents built Rig worktrees at once, and free disk fell to 118 MiB. One build failed for lack of space. Each agent had checked `df` before starting, and all saw room for one build. A check outside the pool races: five builds see 16G free and all start.
+On the Mac on 2026-12-18 several agents built Rig worktrees at once, and free disk fell to 118 MB. One build failed for lack of space. Each agent had checked `df` before starting, and all saw room for one build. A check outside the pool races: five builds see 16G free and all start.
 
 `run --disk-need` moves the check into the pool, where starts are decided one at a time. Unlike CPU or memory, the pool cannot measure what a task has written, and writes outlast the task, so a running task holds its whole declared need until it exits. That is the reservation warned about above, so it stays opt-in per run and holds no run without a need. Unlike memory, no pressure guard backs it up, so even an empty pool waits until the need fits; only the margin is dropped. A review found that a run with both a memory and a disk need could be starved by two streams taking turns, each holding it for one resource; it now keeps its turn on both. The tests are `TestDiskNeed`, `TestDiskNeedNewFilesystem`, `TestMemoryAndDiskTurnDoNotStarve` and the `TestDiskNeed*` pool tests.
 
@@ -169,11 +169,11 @@ detached run and a stream of new submissions across the switch
 
 ## Declared needs held memory nobody used
 
-On burst on 2026-12-19, reservations, not CPU, limited the host: free minus reserved memory stayed at 1–5 GiB while 16–62 CPUs idled and thousands of tasks waited for `memory turn`. Tasks used 35–60% of what they reserved; emdb:check declared 1 GiB and used at most 0.18 GiB. The need only ever rose, to the largest use any task of the run reached, so one outlier inflated every later task, and rig's one-task runs each started again from the declared worst case. That is the recurring mistake above in a new form: a past peak charged as every task's future use.
+On burst on 2026-12-19, reservations, not CPU, limited the host: free minus reserved memory stayed at 1–5 GB while 16–62 CPUs idled and thousands of tasks waited for `memory turn`. Tasks used 35–60% of what they reserved; emdb:check declared 1 GB and used at most 0.18 GB. The need only ever rose, to the largest use any task of the run reached, so one outlier inflated every later task, and rig's one-task runs each started again from the declared worst case. That is the recurring mistake above in a new form: a past peak charged as every task's future use.
 
 A job's need is now learned from its recent tasks' p90 peak, with a 25% margin, and replaces the declared need once five tasks have run; `N!` pins a need for a known-spiky workload. `--memory-max` and the pressure guard still stop a task that grows past its reservation. See [learned memory needs](DESIGN.md#learned-memory-needs).
 
-The v0.5.0 review showed the learned need repeating the mistake downward: it learned from fast failures and from peaks held down by a smaller `--memory-max`, so an agent's usual OOM retry with a larger limit got a need of 1.25 GiB and sixteen 16 GiB tasks started on a 64 GiB host. A sample now has to be a clean exit under a limit at least as large as the run's own. Thanks to the 12-19 review for the snapshots.
+The v0.5.0 review showed the learned need repeating the mistake downward: it learned from fast failures and from peaks held down by a smaller `--memory-max`, so an agent's usual OOM retry with a larger limit got a need of 1.25 GB and sixteen 16 GB tasks started on a 64 GB host. A sample now has to be a clean exit under a limit at least as large as the run's own. Thanks to the 12-19 review for the snapshots.
 
 ## Back-to-back solos idled a host
 

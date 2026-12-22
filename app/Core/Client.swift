@@ -60,7 +60,7 @@ struct Endpoint: Equatable {
             let child = Child(p)
             let result = try child.drain { block in
                 guard data.count + block.count <= 32 * 1024 * 1024 else {
-                    throw MonitorError.failure("Status exceeds the 32 MiB local limit")
+                    throw MonitorError.failure("Status exceeds the 32 MB local limit")
                 }
                 data.append(block)
             }

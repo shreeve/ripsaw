@@ -1,10 +1,10 @@
 # Ripsaw handoff — 2026-12-19
 
-Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 CPUs, 64 GiB). This page tells the next agent where things stand.
+Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 CPUs, 64 GB). This page tells the next agent where things stand.
 
 ## State
 
-- **v0.5.3 is released** (2026-12-21) and running on pop, pup, dude and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
+- **v0.5.4 is released** (2026-12-22). It goes to pup first, then pop, dude and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
 - **What v0.5.0 adds:**
   - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
@@ -16,7 +16,8 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
-- **v0.5.3 is released** (2026-12-21): an unmeasured one-task run is charged its job's learned CPU while it ramps (to 80% of the learned median or 30 s), and the next start of that job waits only when the learned figure does not fit; status names the run holding the memory turn with a set-aside breakdown; a low-disk warning (below the reserve, 5 GiB by default) in status, the feed and the app; RUNNERS.md lessons on thread caps, job names and load tests. Notes and review: `~/Documents/Ripsaw-tests/v053/`.
+- **v0.5.4** (2026-12-22): a run's tasks have memory reserved as a group once it has 20 clean tasks of its own and its job 50; quick small tasks may pass the memory queue; the app offers Relaunch when `ripsaw update` replaced it; sizes read MB and GB. Reviews and evidence: `~/Documents/Ripsaw-tests/v054/`.
+- **v0.5.3 is released** (2026-12-21): an unmeasured one-task run is charged its job's learned CPU while it ramps (to 80% of the learned median or 30 s), and the next start of that job waits only when the learned figure does not fit; status names the run holding the memory turn with a set-aside breakdown; a low-disk warning (below the reserve, 5 GB by default) in status, the feed and the app; RUNNERS.md lessons on thread caps, job names and load tests. Notes and review: `~/Documents/Ripsaw-tests/v053/`.
 - **v0.5.2 is released** (2026-12-21): macOS task CPU counts descendants that leave the task's session; the app's Jobs figure counts every job (overflow included, "~" when estimated); a `host_memory` feed block and a Memory panel (first, above Disk I/O and Network); focus rings only after keyboard navigation. Notes and review: `~/Documents/Ripsaw-tests/v052/`.
 - **v0.5.1 is released** (2026-12-21): `run --name`, `run --ok-exit`, `set --run ID --last K`, idle kept across restarts with `status` exiting 0 without a pool, and the watch feed as the one host-stats source on Linux and macOS (`cpu_ticks`, `rates`). Build notes: `~/Documents/Ripsaw-tests/v051/BUILD.md`.
 - **Reviews:** a cold review found 4 high and 6 medium bugs, all fixed with regression tests. A second review found one more, learned memory taken from runs that declared less, fixed in 19061c9. The notes are in `~/Documents/Ripsaw-tests/v050/` (`review.md`, `rereview.md`, `fixpool-notes.md`, `fixcmd-notes.md`).

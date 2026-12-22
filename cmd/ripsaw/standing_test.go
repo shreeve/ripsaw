@@ -102,7 +102,7 @@ func TestLearnedMemoryNeed(t *testing.T) {
 	}
 	start()
 	until(t, learned)
-	if out := check(t, 0, "status"); !strings.Contains(out, "mem:small 64 MiB (learned p90 ") || !strings.Contains(out, "from 5 tasks") {
+	if out := check(t, 0, "status"); !strings.Contains(out, "mem:small 64 MB (learned p90 ") || !strings.Contains(out, "from 5 tasks") {
 		t.Fatal(out)
 	}
 	srv = restartPool(t, srv, 2)

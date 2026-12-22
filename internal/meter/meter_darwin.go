@@ -61,7 +61,7 @@ static int cpu_ticks(uint64_t *busy, uint64_t *idle, int max) {
 
 // net_bytes fills each up Ethernet, Wi-Fi or cellular adapter's index and 64-bit
 // received and sent byte counts, at most max, from the routing sysctl
-// (if_data64: getifaddrs's if_data counts wrap at 4 GiB). Returns how
+// (if_data64: getifaddrs's if_data counts wrap at 4 GB). Returns how
 // many, or -1.
 static int net_bytes(uint64_t *index, uint64_t *rx, uint64_t *tx, int max) {
  int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};

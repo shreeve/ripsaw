@@ -23,7 +23,7 @@ import (
 const diskLowEvery = 5 * time.Second
 
 // diskLowDefault is the warning level while the reserve is the default:
-// the 2 GiB reserve is room for the system, so warn before it is reached.
+// the 2 GB reserve is room for the system, so warn before it is reached.
 const diskLowDefault = 5 << 30
 
 // diskLow is a filesystem with less free space than the warning level.

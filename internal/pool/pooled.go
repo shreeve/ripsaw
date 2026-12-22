@@ -44,7 +44,7 @@ const (
 // variance of the peaks at or above any size take one binary search.
 type spread struct {
 	sorted []uint64
-	sum    []float64 // sum[i] is the sum of sorted[i:], in GiB
+	sum    []float64 // sum[i] is the sum of sorted[i:], in GB
 	square []float64
 }
 
@@ -199,7 +199,7 @@ func (p *Pool) fitsBeside(r reservation, j *Job, free uint64) bool {
 
 // Passing the memory queue. Runs with a need wait behind the first one held
 // for memory, so that a stream of small tasks cannot starve a large one.
-// That also held 25 MiB unit tests, which take seconds, behind a build that
+// That also held 25 MB unit tests, which take seconds, behind a build that
 // had to wait minutes for memory whatever they did.
 //
 // So a run may pass if its need fits now, its tasks are quick (their p90

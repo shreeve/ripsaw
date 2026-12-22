@@ -143,7 +143,7 @@ func TestSetJobMemoryNeed(t *testing.T) {
 	if err := c.Wait(); err != nil {
 		t.Fatal(err, stderr.String())
 	}
-	for _, notice := range []string{"run 1 --memory-need is now 64 MiB", "run 1 --max is now 2", "run 1 --memory-need is now none"} {
+	for _, notice := range []string{"run 1 --memory-need is now 64 MB", "run 1 --max is now 2", "run 1 --memory-need is now none"} {
 		if !strings.Contains(stderr.String(), notice) {
 			t.Fatal(stderr.String())
 		}
@@ -175,7 +175,7 @@ func TestSetJobMemoryNeedAboveCap(t *testing.T) {
 		s.setJob(c)
 		return <-c.out
 	}
-	if r := set(2 << 30); r.Code != 2 || r.Error != "--memory-need cannot exceed run 1's --memory-max of 1.0 GiB" || j.Need() != 1<<30 {
+	if r := set(2 << 30); r.Code != 2 || r.Error != "--memory-need cannot exceed run 1's --memory-max of 1.0 GB" || j.Need() != 1<<30 {
 		t.Fatal(r.Error, j.Need())
 	}
 }

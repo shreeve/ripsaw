@@ -296,7 +296,8 @@ final class FleetTests: XCTestCase {
         XCTAssertEqual(m.other,Double(14*gib))
         XCTAssertEqual(m.reserved,Double(4*gib))
         XCTAssertEqual(m.jobs + m.other + m.free,m.total)
-        XCTAssertEqual(sizeText(UInt64(m.free)),"41.0 GiB")
+        XCTAssertEqual(sizeText(UInt64(m.free)),"41.0 GB")
+        XCTAssertEqual([438,999,1023,1536].map { sizeText($0<<20) },["438 MB","999 MB","1.0 GB","1.5 GB"])
 
         // Tasks' shared pages can sum past what is in use: Jobs takes at most that.
         var big = r
@@ -341,12 +342,12 @@ final class FleetTests: XCTestCase {
         let base = #"{"v":1,"seq":2,"type":"overview","pool_id":"p","ts_ms":\#(end),"pid":3,"budget":4,"balance":4,"max_live":20,"sample_ms":100,"starts":1,"solo":null,"memory":{"state":"normal"},"counts":{"jobs":0,"running":0,"waiting":0},"groups":[],"omitted":{"groups":0,"jobs":0,"running":0,"waiting":0}"#
         let frame = base + #","memory_turn":{"run":812,"label":"emdb:soak","name":"soak","need_bytes":\#(3*gib),"source":"pinned","fits_bytes":\#(gib)},"disk_low":[{"mount":"/System/Volumes/Data","free_bytes":\#(3*gib),"threshold_bytes":\#(15*gib)}]}"#
         let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
-        XCTAssertEqual(r.system.memory_turn?.text,"Waiting: emdb:soak needs 3.0 GiB (pinned)")
+        XCTAssertEqual(r.system.memory_turn?.text,"Waiting: emdb:soak needs 3.0 GB (pinned)")
         XCTAssertEqual(r.system.memory_turn?.fits_bytes,UInt64(gib))
-        XCTAssertEqual(r.system.disk_low?.map(\.text),["Low disk: /System/Volumes/Data has 3.0 GiB free"])
+        XCTAssertEqual(r.system.disk_low?.map(\.text),["Low disk: /System/Volumes/Data has 3.0 GB free"])
         let held = base + #","memory_turn":{"run":9,"label":"a:b","need_bytes":\#(gib),"source":"declared","held":"disk space"}}"#
         let h = try JSONDecoder().decode(WatchFrame.self,from:Data(held.utf8)).overview()
-        XCTAssertEqual(h.system.memory_turn?.text,"Waiting: a:b needs 1.0 GiB (declared) · itself waits for disk space")
+        XCTAssertEqual(h.system.memory_turn?.text,"Waiting: a:b needs 1.0 GB (declared) · itself waits for disk space")
         let old = try JSONDecoder().decode(WatchFrame.self,from:Data((base + "}").utf8)).overview()
         XCTAssertNil(old.system.memory_turn)
         XCTAssertNil(old.system.disk_low)

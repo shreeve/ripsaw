@@ -257,7 +257,7 @@ side as a gap. A sampler reads them every 250 ms, so the first overview, two
 overviews with the same `stamp`, or a frame trimmed to fit may go without. A
 host with more than 512 logical CPUs, or one whose counters cannot be read,
 sends none: fall back to another source. At 96 CPUs the field adds about
-2 KiB per frame. See [Host stats](DESIGN.md#host-stats).
+2 KB per frame. See [Host stats](DESIGN.md#host-stats).
 
 The first observer starts a shared sampler. Allow two readings about a
 second apart. Faster streams can repeat the latest rates. Missing fields

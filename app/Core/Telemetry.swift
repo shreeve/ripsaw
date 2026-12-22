@@ -127,7 +127,7 @@ struct Job: Decodable, Identifiable, Story {
     var max, first_start_ms, finished_n, finished_wall_ms, finished_cpu_ms: Int?
     var fast_exits, retried, asleep, timeout_ms, eta_lo_ms, eta_hi_ms, oldest_start_ms: Int?
     var eta_reason: String?
-    // Local status only: the argv as submitted (arguments past a few KiB
+    // Local status only: the argv as submitted (arguments past a few KB
     // counted in command_more), retries per task, and the latest failures.
     var command: [String]?
     var command_more, retries, failed_more: Int?
@@ -491,7 +491,7 @@ struct MemoryTurn: Codable, Equatable {
     /// What holds the front run itself when not its memory need, such as disk space.
     var held: String?
 
-    /// "Waiting: emdb:soak needs 3.0 GiB (pinned)", and "· itself waits for disk space"
+    /// "Waiting: emdb:soak needs 3.0 GB (pinned)", and "· itself waits for disk space"
     var text: String {
         "Waiting: \(label) needs \(sizeText(need_bytes))" + (source.isEmpty ? "" : " (\(source))")
             + (held.map { " · itself waits for \($0)" } ?? "")
@@ -503,7 +503,7 @@ struct DiskLow: Codable, Equatable {
     let free_bytes: UInt64
     var threshold_bytes: UInt64?
 
-    /// "Low disk: /System/Volumes/Data has 3.0 GiB free"
+    /// "Low disk: /System/Volumes/Data has 3.0 GB free"
     var text: String { "Low disk: \(mount) has \(sizeText(free_bytes)) free" }
 }
 
@@ -1068,11 +1068,11 @@ struct RunList {
     }
 }
 
-/// A memory size: "640 MiB", "1.2 GiB".
+/// A memory size, counted by 1024: "640 MB", "1.2 GB".
 func sizeText(_ n: UInt64) -> String {
-    let mib = Double(n) / 1_048_576
-    if mib < 1024 { return "\(Int(mib.rounded()).formatted()) MiB" }
-    return String(format:"%.1f GiB", mib / 1024)
+    let mb = Double(n) / 1_048_576
+    if mb < 999.5 { return "\(Int(mb.rounded())) MB" }
+    return String(format:"%.1f GB", mb / 1024)
 }
 
 /// A job's weight, memory need and memory in use, as a v0.5 watch feed

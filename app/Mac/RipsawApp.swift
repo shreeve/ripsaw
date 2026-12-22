@@ -11,7 +11,7 @@ struct RipsawApp: App {
         Window("Ripsaw", id:"main") {
             // Focus rings after Tab or arrow keys only, never after a click,
             // for every control in the window (Keyboard navigation on).
-            Dashboard(m:model)
+            Dashboard(m:model,updates:updates)
                 .modifier(KeyboardFocusRings())
                 .onAppear {
                     model.applyAppearance()
@@ -37,7 +37,11 @@ struct RipsawApp: App {
         .commands {
             @Bindable var model = self.model
             CommandGroup(after:.appInfo) {
-                Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
+                if updates.replacement == nil {
+                    Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
+                } else {
+                    Button("Relaunch to Finish Updating") { updates.relaunch() }
+                }
             }
             CommandGroup(replacing:.newItem) {
                 Button("New Run…") { model.sheet = .submit }.keyboardShortcut("n").disabled(!model.canSubmit)
@@ -218,6 +222,7 @@ struct Tool: View {
 
 struct Dashboard: View {
     @Bindable var m: Monitor
+    let updates: Updates
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
@@ -225,6 +230,7 @@ struct Dashboard: View {
             let narrow = geo.size.width < ui(1070)
             VStack(spacing:ui(0)) {
                 header(narrow)
+                RelaunchBar(updates:updates)
                 if let r = m.current {
                     HStack(spacing:ui(0)) {
                         Overview(m:m,r:r)

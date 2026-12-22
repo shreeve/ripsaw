@@ -194,7 +194,7 @@ var reclaimed struct {
 
 // Reclaim is measured over windows of at least reclaimWindow. A few pages of
 // background scanning or swap-in are routine; only a sustained rate at or
-// above reclaimPagesPerSecond (about 4 MB/s of 4 KiB pages) counts.
+// above reclaimPagesPerSecond (about 4 MB/s of 4 KB pages) counts.
 const (
 	reclaimWindow         = time.Second
 	reclaimPagesPerSecond = 1000

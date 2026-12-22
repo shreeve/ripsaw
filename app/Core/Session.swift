@@ -197,7 +197,7 @@ extension Child {
                     var decoder = Framer()
                     let result = try self.drain { data in
                         try decoder.append(data) { event in
-                            // Bound the text in each batch to 32 KiB.
+                            // Bound the text in each batch to 32 KB.
                             if backlog, case .finished(let job) = event,
                                job.label.utf8.count + job.result.utf8.count <= 1024 {
                                 batch.append(job)

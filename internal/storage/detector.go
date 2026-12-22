@@ -131,7 +131,7 @@ next:
 	}
 	for id, n := range perTask {
 		combined := total[key(id)]
-		// At least 512 KiB/s and 20% of same-direction device traffic.
+		// At least 512 KB/s and 20% of same-direction device traffic.
 		if combined < 1+(device-1)/5 || combined < uint64(elapsed)*(512<<10)/uint64(time.Second) {
 			continue
 		}

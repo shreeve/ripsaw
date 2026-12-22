@@ -315,7 +315,7 @@ func TestOverviewHostMemoryShare(t *testing.T) {
 	if len(s.pool.Live) != 3 {
 		t.Fatal(len(s.pool.Live))
 	}
-	// 21 GiB of tasks on a 16 GiB host (shared pages counted twice) is capped.
+	// 21 GB of tasks on a 16 GB host (shared pages counted twice) is capped.
 	m := s.overview(now).HostMemory
 	if m == nil || m.Total != 16<<30 || m.Available != 6<<30 || m.Jobs != 16<<30 {
 		t.Fatal(m)

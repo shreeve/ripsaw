@@ -9,7 +9,7 @@ import (
 // Learned memory needs. Each task's peak, the largest reading over its
 // life, joins a window of recent peaks for its label. Once a label has
 // minSamples peaks a run can learn from, a task of a run that asks for
-// memory admission needs their p90 × 1.25, rounded up to 64 MiB. That
+// memory admission needs their p90 × 1.25, rounded up to 64 MB. That
 // replaces a declared --memory-need, which is only a starting point unless
 // pinned, and stays within --memory-max. A task that grows past its
 // reservation is fine: its hard limit and the memory pressure guard still
@@ -21,10 +21,10 @@ import (
 // Only a task that exited 0, in a run not cancelled, teaches the label: a
 // fast failure, or a task stopped by -t, a cancel or its memory limit,
 // stopped short of what the work uses (v0.5.0 review: five fast failures
-// turned a declared 8 GiB into 64 MiB). Each peak keeps the --memory-max
+// turned a declared 8 GB into 64 MB). Each peak keeps the --memory-max
 // it ran under, which clamps it, and a run learns only from peaks taken
 // under a limit at least as large as its own (no limit counts as the
-// largest): a task held to 1 GiB says nothing about one allowed 16 GiB.
+// largest): a task held to 1 GB says nothing about one allowed 16 GB.
 // Each peak also keeps the --memory-need its run declared, and a run learns
 // only from peaks of runs that declared at least as much: light tasks of a
 // job say nothing about a retry that asks for more (v0.5.0 second review).
