@@ -248,6 +248,8 @@ type chunkResult struct {
 	code    int
 	took    time.Duration
 	refused bool // nothing of it started; it went back to the queue
+	lost    bool // the connection broke after it may have started
+	rerun   bool // lost, and another host took it
 }
 
 // How a chunk ended, for the hosts still to run chunks.
@@ -255,7 +257,7 @@ type chunkEnd int
 
 const (
 	ran     chunkEnd = iota
-	lost             // the connection broke after admission: the host takes no more
+	lost             // the connection broke once the chunk may have started: the host takes no more
 	refused          // the host failed before its pool admitted the chunk: it takes no more, and the chunk goes back
 )
 
@@ -267,9 +269,11 @@ func chunkSize(total, hosts int) int { return max(1, total/(hosts*4)) }
 // inFlight chunks and asks for the next as one finishes, so faster hosts
 // take more. A host whose connection was lost takes no more. A host that
 // refused a chunk takes no more either, and the chunk goes to the next host
-// that asks, so a host that fails fast cannot swallow the batch. Nothing new
-// starts once ctx ends. Results come in index order.
-func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx context.Context, host int, c chunk) (code int, how chunkEnd)) []chunkResult {
+// that asks, so a host that fails fast cannot swallow the batch. A lost chunk
+// may have run, so it goes to another host only if the caller allowed
+// retries, and at most that many times. Nothing new starts once ctx ends.
+// Results come in index order.
+func pullChunks(ctx context.Context, hosts, total, size, retries int, run func(ctx context.Context, host int, c chunk) (code int, how chunkEnd)) []chunkResult {
 	var mu sync.Mutex
 	wake := sync.NewCond(&mu)
 	stop := context.AfterFunc(ctx, func() {
@@ -279,7 +283,8 @@ func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx contex
 	})
 	defer stop()
 	var results []chunkResult
-	var again []chunk // refused chunks, handed out first
+	var again []chunk // refused chunks and lost ones to rerun, handed out first
+	losses := map[chunk]int{}
 	next, busy, out := 0, 0, make([]bool, hosts)
 	// claim takes the next chunk for host h, waiting while a chunk in
 	// flight elsewhere may yet come back.
@@ -321,11 +326,16 @@ func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx contex
 					code, how := run(ctx, h, c)
 					mu.Lock()
 					busy--
-					results = append(results, chunkResult{h, c, code, time.Since(start), how == refused})
+					res := chunkResult{host: h, chunk: c, code: code, took: time.Since(start), refused: how == refused, lost: how == lost}
+					if res.lost {
+						losses[c]++
+						res.rerun = losses[c] <= retries
+					}
+					results = append(results, res)
 					if how != ran {
 						out[h] = true
 					}
-					if how == refused {
+					if res.refused || res.rerun {
 						again = append(again, c)
 					}
 					wake.Broadcast()
@@ -334,6 +344,15 @@ func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx contex
 		}
 	}
 	wg.Wait()
+	// No host was left to rerun these, so their last loss stands.
+	for _, c := range again {
+		for i := len(results) - 1; i >= 0; i-- {
+			if results[i].chunk == c && results[i].lost {
+				results[i].rerun = false
+				break
+			}
+		}
+	}
 	slices.SortStableFunc(results, func(a, b chunkResult) int { return a.chunk.base - b.chunk.base })
 	return results
 }
@@ -343,6 +362,43 @@ func pullChunks(ctx context.Context, hosts, total, size int, run func(ctx contex
 // without it never started a task: the host is down, has an older ripsaw,
 // lacks the directory or its env file, or its pool refused the run.
 const admittedMarker = "ripsaw: chunk admitted\n"
+
+// A remote chunk starts in two steps, so that a dropped connection cannot
+// hide a start. Its script writes readyMarker to stderr and launches ripsaw
+// only once it reads the go line on stdin, which this side sends on seeing
+// the marker. Without a go line sent, nothing started there. The script
+// carries both steps, so the host may have an older ripsaw.
+const (
+	readyMarker = "ripsaw: chunk ready\n"
+	awaitGo     = "echo 'ripsaw: chunk ready' >&2\nIFS= read -r go && [ \"$go\" = go ] || exit 125\n"
+)
+
+// runChunk runs one chunk's script on h and says how it ended. A connection
+// that drops after the go line but before the admitted marker leaves it
+// unknown whether the chunk started, so it counts as lost, never refused.
+// A local chunk has no connection to lose and starts at once.
+func runChunk(ctx context.Context, shell func(context.Context, host, string) *exec.Cmd, h host, script string, stdout, stderr *lineWriter) (int, chunkEnd) {
+	var s session
+	admitted := false
+	if !h.Local {
+		stderr.marks = append(stderr.marks, mark{readyMarker, s.sendGo})
+	}
+	stderr.marks = append(stderr.marks, mark{admittedMarker, func() { admitted = true }})
+	code, err := s.run(ctx, shell, h, script, stdout, stderr)
+	stdout.flush()
+	stderr.flush()
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+	}
+	dropped := errors.Is(err, errDropped)
+	switch {
+	case dropped && (s.sentGo || admitted):
+		return code, lost
+	case !admitted:
+		return code, refused
+	}
+	return code, ran
+}
 
 // fanOut runs a batch as chunks over several hosts, each a ripsaw run with
 // --index-base and --count-total, so every task sees its place in the whole.
@@ -365,39 +421,24 @@ func (p *placement) fanOut(hosts []hostView, r *request, args []string) int {
 	var mu sync.Mutex // whole lines from every chunk
 	announced := make([]bool, len(hosts))
 	ctx, done := leaveOnSignal()
-	results := pullChunks(ctx, len(hosts), total, size, func(ctx context.Context, i int, c chunk) (int, chunkEnd) {
+	results := pullChunks(ctx, len(hosts), total, size, r.Spec.Retries, func(ctx context.Context, i int, c chunk) (int, chunkEnd) {
 		h := hosts[i].host
 		stdout := &lineWriter{mu: &mu, w: os.Stdout}
-		stderr := &lineWriter{mu: &mu, w: os.Stderr, prefix: h.Name + ": ", marker: []byte(admittedMarker)}
-		defer stdout.flush()
-		defer stderr.flush()
+		stderr := &lineWriter{mu: &mu, w: os.Stderr, prefix: h.Name + ": "}
 		a := append(slices.Clip(args), "--chunk", "-n", strconv.Itoa(c.n), "--index-base", strconv.Itoa(c.base), "--count-total", strconv.Itoa(total), "--")
 		a = append(a, r.Args...)
-		var code int
-		var err error
 		if h.Local {
 			// The same watch as a remote chunk's: if this client dies, even
 			// by SIGKILL, the chunk's stdin closes and its client leaves.
 			script := fmt.Sprintf("cd %s || exit 125\n%s", shellQuote(dir), followStdin(shellQuote(self), a))
-			code, err = runOn(ctx, localShell, h, script, stdout, stderr)
-		} else {
-			mu.Lock()
-			first := !announced[i]
-			announced[i] = true
-			mu.Unlock()
-			code, err = runOn(ctx, hostShell, h, runScript(h, r.Dir, home(), p.dir, a, first), stdout, stderr)
+			return runChunk(ctx, localShell, h, script, stdout, stderr)
 		}
-		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
-		}
-		stderr.flush()
-		switch {
-		case !stderr.seen:
-			return code, refused
-		case !h.Local && code == 255:
-			return code, lost
-		}
-		return code, ran
+		mu.Lock()
+		first := !announced[i]
+		announced[i] = true
+		mu.Unlock()
+		script := enterScript(h, r.Dir, home(), p.dir, first) + awaitGo + followStdin(remoteRipsaw(h), a)
+		return runChunk(ctx, hostShell, h, script, stdout, stderr)
 	})
 	done()
 	return summarize(os.Stderr, hosts, results, total)
@@ -424,12 +465,17 @@ func localDir(dir string) string {
 // summarize prints a line per host and returns the batch's exit code: 0 if
 // every chunk ran and succeeded, else the first failed chunk's code. Chunks
 // a host refused count as never started; when nothing ran at all, the first
-// refusal's code is the batch's.
+// refusal's code is the batch's. A lost chunk counts as failed unless another
+// host took it; the flags that rerun it are printed, since only the caller
+// knows whether its tasks may run twice.
 func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) int {
 	code, ran, refusal := 0, 0, 0
 	for _, r := range results {
 		if r.refused {
 			refusal = cmp.Or(refusal, r.code, 1)
+			continue
+		}
+		if r.rerun {
 			continue
 		}
 		ran += r.chunk.n
@@ -441,12 +487,18 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 		var chunks, tasks, failed int
 		var took time.Duration
 		var codes, refusals []string
+		var moved, lost []chunk
 		for _, r := range results {
 			switch {
 			case r.host != i:
 			case r.refused:
 				refusals = append(refusals, strconv.Itoa(r.code))
+			case r.rerun:
+				moved = joined(moved, r.chunk)
 			default:
+				if r.lost {
+					lost = joined(lost, r.chunk)
+				}
 				chunks, tasks, took = chunks+1, tasks+r.chunk.n, max(took, r.took)
 				if r.code != 0 {
 					failed++
@@ -458,12 +510,19 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 		if failed > 0 {
 			outcome = fmt.Sprintf("%d failed (exit %s)", failed, strings.Join(codes, ", "))
 		}
-		if chunks > 0 || len(refusals) == 0 {
+		if chunks > 0 || len(refusals)+len(moved) == 0 {
 			fmt.Fprintf(w, "ripsaw: %s: %d chunks, %d tasks, %s, longest %s\n", h.Name, chunks, tasks, outcome, took.Round(time.Millisecond))
 		}
 		if len(refusals) > 0 {
 			fmt.Fprintf(w, "ripsaw: %s: left out after %d chunks ended before its pool admitted them (exit %s); other hosts took them\n",
 				h.Name, len(refusals), strings.Join(refusals, ", "))
+		}
+		for _, c := range moved {
+			fmt.Fprintf(w, "ripsaw: %s: lost the connection during RIPSAW_INDEX %d to %d; they ran again on another host, as -r allows\n", h.Name, c.base+1, c.base+c.n)
+		}
+		for _, c := range lost {
+			fmt.Fprintf(w, "ripsaw: %s: lost the connection during RIPSAW_INDEX %d to %d, which may have run. To rerun just these, replace -n and --host auto with: --host NAME --index-base %d -n %d --count-total %d\n",
+				h.Name, c.base+1, c.base+c.n, c.base, c.n, total)
 		}
 	}
 	if ran < total {
@@ -473,11 +532,30 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 	return code
 }
 
-// runScript is the remote side of a placed run. It sources the host's env
-// file, enters a directory (--dir, else the caller's path if the host has
-// it, else the same path under the host's home, else the host's root) and
-// runs ripsaw. A relative --dir starts from the host's home.
+// joined adds a chunk to ranges in index order, merging it with the last
+// one if they touch.
+func joined(ranges []chunk, c chunk) []chunk {
+	if n := len(ranges); n > 0 && ranges[n-1].base+ranges[n-1].n == c.base {
+		ranges[n-1].n += c.n
+		return ranges
+	}
+	return append(ranges, c)
+}
+
+// runScript is the remote side of a placed run: it enters the host's
+// environment and runs ripsaw there.
 func runScript(h host, cwd, home, dir string, args []string, announce bool) string {
+	return enterScript(h, cwd, home, dir, announce) + followStdin(remoteRipsaw(h), args)
+}
+
+// remoteRipsaw is the host's ripsaw, quoted for its shell.
+func remoteRipsaw(h host) string { return shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)) }
+
+// enterScript sources the host's env file and enters a directory: --dir,
+// else the caller's path if the host has it, else the same path under the
+// host's home, else the host's root. A relative --dir starts from the
+// host's home.
+func enterScript(h host, cwd, home, dir string, announce bool) string {
 	var b strings.Builder
 	b.WriteString(sourceEnv(h, ""))
 	if dir != "" {
@@ -499,7 +577,6 @@ func runScript(h host, cwd, home, dir string, args []string, announce bool) stri
 	if announce {
 		fmt.Fprintf(&b, "printf 'ripsaw: on %%s in %%s\\n' %s \"$PWD\" >&2\n", shellQuote(h.Name))
 	}
-	b.WriteString(followStdin(shellPath(cmp.Or(h.Ripsaw, defaultRemoteRipsaw)), args))
 	return b.String()
 }
 
@@ -524,15 +601,36 @@ exit $c
 `, exe, strings.Join(quoted, " "))
 }
 
+// errDropped marks a remote script whose ssh ended without its exit code.
+var errDropped = errors.New("lost the connection")
+
 // runOn runs a script on a host through shell and returns its exit code.
 // The script's stdin stays open until ctx ends, which closes it.
 func runOn(ctx context.Context, shell func(context.Context, host, string) *exec.Cmd, h host, script string, stdout, stderr io.Writer) (int, error) {
+	return new(session).run(ctx, shell, h, script, stdout, stderr)
+}
+
+// session is one script's run on a host. Read sentGo only after run returns.
+type session struct {
+	stdin  *os.File
+	sentGo bool
+}
+
+// sendGo lets a script at awaitGo launch. A write that fails, as after ctx
+// ended, sent nothing.
+func (s *session) sendGo() {
+	n, _ := s.stdin.WriteString("go\n")
+	s.sentGo = n > 0
+}
+
+func (s *session) run(ctx context.Context, shell func(context.Context, host, string) *exec.Cmd, h host, script string, stdout, stderr io.Writer) (int, error) {
 	cmd := shell(ctx, h, script)
 	rd, wr, err := os.Pipe()
 	if err != nil {
 		return 1, err
 	}
 	defer wr.Close()
+	s.stdin = wr
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = rd, stdout, stderr
 	cmd.Cancel = func() error { return wr.Close() }
 	cmd.WaitDelay = 5 * time.Second
@@ -542,8 +640,12 @@ func runOn(ctx context.Context, shell func(context.Context, host, string) *exec.
 		return 1, err
 	}
 	code, err := exitCode(cmd.Wait())
-	if code == 255 && err == nil && !h.Local {
-		err = fmt.Errorf("lost the connection to %s, or its command exited 255", h.Name)
+	if err == nil && !h.Local {
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			err = fmt.Errorf("%w to %s: its ssh got signal %d", errDropped, h.Name, ws.Signal())
+		} else if code == 255 {
+			err = fmt.Errorf("%w to %s, or its command exited 255", errDropped, h.Name)
+		}
 	}
 	return code, err
 }
@@ -587,6 +689,7 @@ func leaveOnSignal() (context.Context, func()) {
 		if got != nil {
 			signal.Reset(got)
 			syscall.Kill(os.Getpid(), got.(syscall.Signal))
+			time.Sleep(time.Second) // kill returns before the signal lands
 		}
 	}
 }
@@ -597,26 +700,33 @@ func home() string {
 }
 
 // lineWriter passes on whole lines, so the output of chunks running at once
-// never splits a line. It drops each marker line and notes that it saw one.
-// A marker ends in a newline, so a whole one is always in the buffer, even
-// in the middle of a task's partial line.
+// never splits a line. It takes out each of its marks once, in order, and
+// calls its hit; text like a mark after that is a task's own and passes. A
+// mark ends in a newline, so a whole one is always in the buffer, even in
+// the middle of a task's partial line.
 type lineWriter struct {
 	mu     *sync.Mutex
 	w      io.Writer
 	prefix string
 	buf    []byte
-	marker []byte
-	seen   bool
+	marks  []mark
+}
+
+type mark struct {
+	text string
+	hit  func()
 }
 
 func (l *lineWriter) Write(p []byte) (int, error) {
 	l.buf = append(l.buf, p...)
-	for len(l.marker) > 0 {
-		i := bytes.Index(l.buf, l.marker)
+	for len(l.marks) > 0 {
+		m := l.marks[0]
+		i := bytes.Index(l.buf, []byte(m.text))
 		if i < 0 {
 			break
 		}
-		l.buf, l.seen = append(l.buf[:i], l.buf[i+len(l.marker):]...), true
+		l.buf, l.marks = append(l.buf[:i], l.buf[i+len(m.text):]...), l.marks[1:]
+		m.hit()
 	}
 	if i := bytes.LastIndexByte(l.buf, '\n'); i >= 0 {
 		l.emit(l.buf[:i+1])

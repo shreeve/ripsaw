@@ -80,7 +80,8 @@ func TestLoadHostsWithoutConfig(t *testing.T) {
 
 // The test binary stands in for ssh when RIPSAW_TEST_HOSTS names a
 // directory: host alias X runs the script with sh and RIPSAW_HOME=DIR/X, and
-// an alias without a directory fails as an unreachable host does.
+// an alias without a directory fails as an unreachable host does. A file
+// DIR/X.fault puts a connection that breaks in between (see faultySSH).
 func init() {
 	base := os.Getenv("RIPSAW_TEST_HOSTS")
 	if base == "" {
@@ -93,6 +94,11 @@ func init() {
 		}
 		c := exec.CommandContext(ctx, "sh", "-c", script)
 		c.Env = append(os.Environ(), "RIPSAW_HOME="+dir, "RIPSAW_ACTIVE=")
+		if fault, err := os.ReadFile(dir + ".fault"); err == nil {
+			c = exec.CommandContext(ctx, os.Args[0])
+			c.Env = append(os.Environ(), "RIPSAW_HOME="+dir, "RIPSAW_ACTIVE=",
+				"RIPSAW_TEST_SSH="+string(fault), "RIPSAW_TEST_SSH_DIR="+dir, "RIPSAW_TEST_SSH_SCRIPT="+script)
+		}
 		return c
 	}
 }

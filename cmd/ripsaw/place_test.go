@@ -134,7 +134,7 @@ func TestChunkSize(t *testing.T) {
 func TestPullChunks(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[int]int{}
-	results := pullChunks(context.Background(), 2, 100, 5, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+	results := pullChunks(context.Background(), 2, 100, 5, 0, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		mu.Lock()
 		for i := c.base + 1; i <= c.base+c.n; i++ {
 			seen[i]++
@@ -161,7 +161,7 @@ func TestPullChunks(t *testing.T) {
 		}
 	}
 
-	results = pullChunks(context.Background(), 2, 40, 4, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+	results = pullChunks(context.Background(), 2, 40, 4, 0, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		time.Sleep(2 * time.Millisecond)
 		if host == 1 {
 			return 255, lost
@@ -181,7 +181,7 @@ func TestPullChunks(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	results = pullChunks(ctx, 1, 40, 4, func(context.Context, int, chunk) (int, chunkEnd) {
+	results = pullChunks(ctx, 1, 40, 4, 0, func(context.Context, int, chunk) (int, chunkEnd) {
 		cancel()
 		return 130, ran
 	})
@@ -198,7 +198,7 @@ func TestPullChunks(t *testing.T) {
 func TestPullChunksRefused(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[int]int{}
-	results := pullChunks(context.Background(), 3, 40, 3, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+	results := pullChunks(context.Background(), 3, 40, 3, 0, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		if host == 0 {
 			return 125, refused
 		}
@@ -236,7 +236,7 @@ func TestPullChunksRefused(t *testing.T) {
 
 	// A chunk refused at the end, after the others finished their share,
 	// still goes to a host that is left.
-	results = pullChunks(context.Background(), 2, 4, 1, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
+	results = pullChunks(context.Background(), 2, 4, 1, 0, func(_ context.Context, host int, c chunk) (int, chunkEnd) {
 		if host == 0 {
 			time.Sleep(30 * time.Millisecond)
 			return 2, refused
@@ -254,7 +254,7 @@ func TestPullChunksRefused(t *testing.T) {
 	}
 
 	// Every host refused: nothing ran, and the refusal's code is the batch's.
-	results = pullChunks(context.Background(), 2, 10, 2, func(context.Context, int, chunk) (int, chunkEnd) { return 2, refused })
+	results = pullChunks(context.Background(), 2, 10, 2, 0, func(context.Context, int, chunk) (int, chunkEnd) { return 2, refused })
 	out.Reset()
 	if code := summarize(&out, hosts[:2], results, 10); code != 2 || !strings.Contains(out.String(), "10 of 10 tasks never started") {
 		t.Fatal(code, out.String())
@@ -262,18 +262,20 @@ func TestPullChunksRefused(t *testing.T) {
 }
 
 // The marker is taken out of a chunk's stderr wherever it lands, even in
-// the middle of a task's partial line, and split across writes.
+// the middle of a task's partial line, and split across writes. It is taken
+// once: the same text later is a task's own.
 func TestLineWriterMarker(t *testing.T) {
 	var mu sync.Mutex
 	var out bytes.Buffer
-	w := &lineWriter{mu: &mu, w: &out, prefix: "a: ", marker: []byte(admittedMarker)}
+	seen := 0
+	w := &lineWriter{mu: &mu, w: &out, prefix: "a: ", marks: []mark{{admittedMarker, func() { seen++ }}}}
 	half := len(admittedMarker) / 2
 	w.Write([]byte("one\npar"))
 	w.Write([]byte(admittedMarker[:half]))
-	w.Write([]byte(admittedMarker[half:] + "tial\n"))
+	w.Write([]byte(admittedMarker[half:] + "tial\n" + admittedMarker))
 	w.flush()
-	if !w.seen || out.String() != "a: one\na: partial\n" {
-		t.Fatalf("%v %q", w.seen, out.String())
+	if seen != 1 || out.String() != "a: one\na: partial\na: "+admittedMarker {
+		t.Fatalf("%v %q", seen, out.String())
 	}
 }
 
