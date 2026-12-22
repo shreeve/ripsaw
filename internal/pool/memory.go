@@ -66,23 +66,37 @@ func (p *Pool) SetMemoryNeed(j *Job, need uint64, pinned bool) {
 // keeps its turn on both while either holds it: otherwise streams of
 // memory-only and disk-only jobs could take turns and starve it.
 func (p *Pool) chooseFirstHeld() {
-	// The first keeps its turn until the tasks that passed it are gone:
-	// memory they use beyond their readings must not count against it.
-	kept := p.firstHeld
-	if p.passSince.IsZero() {
-		kept = nil
-	}
+	was := p.firstHeld
+	// The first keeps its turn while tasks that passed it run, as memory
+	// they use beyond their readings must not count against it: but only
+	// for a while, in case one hangs.
+	kept := !p.passSince.IsZero() && p.clock.Sub(p.passSince) < 2*passWall
 	// Judge each job on its own fit, not behind the previous first.
 	p.firstHeld, p.spaceFirst, p.sums = nil, nil, nil
 	var first *Job
 	space := make(map[uint64]*Job)
-	// Memory goes that readings of the tasks miss. An eighth more than they
-	// show keeps a run that nearly fits from losing its turn for good; once
-	// the tasks are gone the reading alone decides.
+	// Tasks take memory that their readings miss, so a run that nearly fits
+	// could look too large for as long as others run. Allow a little for
+	// that, once: a run that loses its turn even so is judged by the
+	// readings from then on. Otherwise one too large for the host would
+	// take the turn, drain the pool and lose it, again and again.
 	use := p.needUse()
-	room := p.free + use + use/8
+	room := p.free + use
+	slack := room + min(use/8, MemoryMargin)
+	fits := func(j *Job) bool {
+		if j == was && kept {
+			return true
+		}
+		if j.strict {
+			return p.fitsLater(j, room)
+		}
+		return p.fitsLater(j, slack)
+	}
+	if was != nil && !fits(was) {
+		was.strict = true
+	}
 	for _, j := range p.Jobs {
-		if j.Running != 0 || j.Waiting() == 0 || j != kept && !p.fitsLater(j, room) {
+		if j.Running != 0 || j.Waiting() == 0 || !fits(j) {
 			continue
 		}
 		if why := p.JobBlocked(j); why != MemoryNeed && why != DiskSpace {

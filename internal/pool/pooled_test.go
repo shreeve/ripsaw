@@ -17,7 +17,7 @@ func teach(j *Job, wall time.Duration, peaks ...uint64) {
 	for _, v := range peaks {
 		j.label.add(sample{v, j.MemoryCap, j.MemoryNeed})
 		j.label.walls.add(wall.Seconds())
-		j.peaks.add(v)
+		j.own.add(v)
 	}
 }
 
@@ -350,6 +350,99 @@ func TestPassSlowTasksDoNotPileUp(t *testing.T) {
 				t.Errorf("the front run waited %v", delay)
 			}
 		}
+	}
+}
+
+// A run too large for the host must not hold the others: at most once, and
+// a hung task that passed a front run must not keep its turn for good.
+func TestPassTooLargeRunHoldsNoOne(t *testing.T) {
+	work := func(need uint64) int {
+		p := New(400, 1000, time.Second)
+		long := p.Add(Spec{Project: "z", Label: "z:long", Count: 1, MemoryNeed: gib})
+		j := p.Add(Spec{Project: "a", Label: "a:work", Count: 100000, MemoryNeed: 4 * gib})
+		if need > 0 {
+			big := p.Add(Spec{Project: "b", Label: "b:big", Count: 1, MemoryNeed: need, MemoryPinned: true})
+			_ = big
+		}
+		s := &sim{Pool: p, total: 180 * gib, drift: 1}
+		s.use = func(x *Task, _ time.Duration) uint64 { return x.Job.MemoryNeed }
+		s.life = func(x *Task) (time.Duration, int) {
+			if x.Job == long {
+				return 24 * time.Hour, 0
+			}
+			return time.Duration(240+x.Index*37%120) * time.Second, 0
+		}
+		p.SetMemory(180*gib, true, nil)
+		p.firstHeld = nil
+		s.run(2*time.Hour, func() bool { return false })
+		return j.Done
+	}
+	alone := work(0)
+	for _, need := range []uint64{179*gib + gib/2, 180 * gib, 181 * gib, 185 * gib, 190 * gib, 200 * gib} {
+		done := work(need)
+		t.Logf("need %.1f GiB: %d tasks done, %d without it", float64(need)/gib, done, alone)
+		if done < alone*93/100 {
+			t.Errorf("a %d GiB run cost the others %d of %d tasks", need/gib, alone-done, alone)
+		}
+	}
+}
+
+func TestPassHungTaskReleasesTurn(t *testing.T) {
+	p := New(100, 200, tick)
+	hogJob := p.Add(Spec{Project: "a", Label: "a:hog", Count: 1, MemoryNeed: 20 * gib})
+	hog := startMeasured(t, p, start)
+	front := p.Add(Spec{Project: "b", Label: "b:front", Count: 1, MemoryNeed: 30 * gib})
+	unit := p.Add(Spec{Project: "c", Label: "c:unit", Count: 1, MemoryNeed: gib})
+	teach(unit, time.Second, gib, gib, gib, gib, gib)
+	p.Sample(start, nil)
+	p.SetMemory(20*gib, true, map[*Task]uint64{hog: 20 * gib})
+	hung := p.Next(start)
+	if hog.Job != hogJob || hung == nil || hung.Job != unit || !hung.passed || p.firstHeld != front {
+		t.Fatal("no pass", hung)
+	}
+	// Work outside the pool takes 12 GiB, so the front cannot fit again.
+	small := p.Add(Spec{Project: "d", Label: "d:small", Count: 1, MemoryNeed: 2 * gib})
+	at := func(d time.Duration) string {
+		p.Sample(start.Add(d), map[*Task]time.Duration{hog: 0, hung: 0})
+		p.SetMemory(7*gib, true, map[*Task]uint64{hog: 20 * gib, hung: gib})
+		return p.JobBlocked(small)
+	}
+	if why := at(passWall); why != MemoryTurn {
+		t.Fatal("the front lost its turn at once:", why)
+	}
+	if why := at(2 * passWall); why == MemoryTurn {
+		t.Fatal("a hung task keeps the turn")
+	}
+}
+
+// Twenty quick failures say nothing about what a batch uses.
+func TestPooledIgnoresFailures(t *testing.T) {
+	p := New(100, 200, tick)
+	j := p.Add(Spec{Label: "a:b", Count: 100, MemoryNeed: 4 * gib})
+	for _, v := range mixed(100) {
+		j.label.add(sample{v, 0, j.MemoryNeed})
+	}
+	p.SetMemory(100*gib, true, nil)
+	for i := range 2 * poolOwn {
+		x := p.Next(start)
+		p.SetMemory(100*gib, true, map[*Task]uint64{x: 50 * mib})
+		p.Finish(x, 1-i/poolOwn, tick)
+		if _, _, ok := j.expect(0); ok != (i == 2*poolOwn-1) {
+			t.Fatal("pooled after", i+1, "exits:", ok)
+		}
+	}
+	raw, _ := json.Marshal(p.Save(nil))
+	var s Saved
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	q := New(100, 200, tick)
+	jobs, _, err := q.Restore(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := jobs[j.ID].expect(0); !ok {
+		t.Fatal("an update lost the run's own peaks")
 	}
 }
 

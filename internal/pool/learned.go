@@ -46,7 +46,6 @@ type peaks struct {
 	next int
 	p90  uint64
 	top  uint64 // the largest peak ever added
-	own  spread // the newest poolOwn, made when asked for (pooled.go)
 }
 
 func (w *peaks) add(v uint64) {
@@ -56,7 +55,7 @@ func (w *peaks) add(v uint64) {
 		w.ring[w.next] = v
 		w.next = (w.next + 1) % peakWindow
 	}
-	w.top, w.own = max(w.top, v), spread{}
+	w.top = max(w.top, v)
 	sorted := slices.Sorted(slices.Values(w.ring))
 	w.p90 = sorted[(9*len(sorted)+9)/10-1] // nearest rank
 }
@@ -351,6 +350,7 @@ func (p *Pool) learn(x *Task, code int, cpu, wall time.Duration) {
 	taught := false
 	if x.Peak != 0 && !x.partial {
 		j.label.add(sample{x.Peak, j.MemoryCap, j.MemoryNeed})
+		j.own.add(x.Peak)
 		taught = true
 	}
 	if wall >= p.Period && wall > 0 && !x.handed {

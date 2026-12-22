@@ -70,11 +70,24 @@ func (s spread) above(peak uint64) (mean, sd float64, ok bool) {
 	return mean * (1 << 30), max(sd, poolMinSpread*mean) * (1 << 30), true
 }
 
+// ownPeaks are a run's newest poolOwn peaks from clean tasks measured over
+// their whole life: a task that failed stopped short of what the work uses.
+type ownPeaks struct {
+	list []uint64 // oldest first
+	spread
+}
+
+func (w *ownPeaks) add(v uint64) {
+	w.list = append(w.list, v)
+	w.list = w.list[max(0, len(w.list)-poolOwn):]
+	w.spread = newSpread(w.list)
+}
+
 // expect is the peak a task of j is expected to reach, given its peak so
 // far, and the standard deviation of that. It is false before the run has
 // enough peaks, or past every peak on record.
 func (j *Job) expect(peak uint64) (mean, sd float64, ok bool) {
-	if j.label == nil || len(j.peaks.ring) < poolOwn {
+	if j.label == nil || len(j.own.list) < poolOwn {
 		return 0, 0, false
 	}
 	k := j.learnKey()
@@ -83,12 +96,8 @@ func (j *Job) expect(peak uint64) (mean, sd float64, ok bool) {
 	if v.n < poolSamples {
 		return 0, 0, false
 	}
-	if j.peaks.own.sorted == nil {
-		own := j.peaks.list()
-		j.peaks.own = newSpread(own[len(own)-poolOwn:])
-	}
 	mean, sd, ok = v.all.above(peak)
-	if m, s, own := j.peaks.own.above(peak); own && m > mean {
+	if m, s, own := j.own.above(peak); own && m > mean {
 		mean, sd, ok = m, s, true
 	}
 	return mean, sd, ok

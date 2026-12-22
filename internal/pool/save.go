@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/cpuset"
@@ -25,6 +26,7 @@ type Saved struct {
 	LastSample time.Time       `json:"last_sample"`
 	PoolAfter  time.Time       `json:"pool_after"` // end of the rest after memory pressure
 	Pressed    bool            `json:"pressed,omitempty"`
+	PassSince  time.Time       `json:"pass_since"`         // when tasks began to pass the memory queue
 	Standing   *Standing       `json:"standing,omitempty"` // absent from pools before v0.5.0
 	Interlude  *SavedInterlude `json:"interlude,omitempty"`
 }
@@ -54,6 +56,8 @@ type SavedJob struct {
 	HandedOff int            `json:"handed_off,omitempty"`   // left out by set --run --last
 	Peak      uint64         `json:"memory_peak,omitempty"`  // largest memory peak of any task
 	Peaks     []uint64       `json:"memory_peaks,omitempty"` // recent tasks' peaks, oldest first
+	Own       []uint64       `json:"own_peaks,omitempty"`    // recent clean tasks' peaks, oldest first
+	Strict    bool           `json:"strict,omitempty"`       // lost the memory turn as too large
 	Trimmed   bool           `json:"trimmed,omitempty"`
 	Asked     int            `json:"asked_weight,omitempty"`
 	Began     time.Time      `json:"began"`           // its first start
@@ -100,11 +104,11 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	changed := p.changed
 	standing := p.Standing()
 	p.changed = changed
-	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, PoolAfter: p.poolAfter, Pressed: p.pressed, Limits: p.StandingLimits(), Standing: &standing}
+	s := Saved{NextID: p.nextID, Idle: p.idle, IdleKnown: p.idleKnown, LastSample: p.lastSample, PoolAfter: p.poolAfter, Pressed: p.pressed, PassSince: p.passSince, Limits: p.StandingLimits(), Standing: &standing}
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
-			Dropped: j.Dropped, HandedOff: j.HandedOff, Peak: j.peaks.top, Peaks: j.peaks.list(), Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
+			Dropped: j.Dropped, HandedOff: j.HandedOff, Peak: j.peaks.top, Peaks: j.peaks.list(), Own: slices.Clone(j.own.list), Strict: j.strict, Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -143,7 +147,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		}
 	}
 	p.idle, p.idleKnown, p.lastSample = s.Idle, s.IdleKnown, s.LastSample
-	p.clock, p.poolAfter, p.pressed = s.LastSample, s.PoolAfter, s.Pressed
+	p.clock, p.poolAfter, p.pressed, p.passSince = s.LastSample, s.PoolAfter, s.Pressed, s.PassSince
 	for _, v := range s.Projects {
 		p.projects[v.Name] = &project{service: v.Service, weight: max(1, v.Weight), asked: asked(v.Asked, v.Weight)}
 	}
@@ -170,6 +174,10 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 			j.peaks.add(peak)
 		}
 		j.peaks.top = max(j.peaks.top, v.Peak)
+		j.strict = v.Strict
+		for _, peak := range v.Own {
+			j.own.add(min(peak, MaxMemoryNeed))
+		}
 		j.Reserve, j.Pinned = v.Reserved, v.Pinned
 		// Prerequisites come earlier in the queue. One that has finished
 		// is no longer saved and needs no wait.
