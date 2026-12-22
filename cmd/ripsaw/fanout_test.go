@@ -396,3 +396,22 @@ func TestPullChunksRetriesLost(t *testing.T) {
 		t.Fatal(code, out.String())
 	}
 }
+
+// A host's env file that sends stderr elsewhere must not hide the markers.
+func TestChunkScriptKeepsStderr(t *testing.T) {
+	dir := t.TempDir()
+	env := filepath.Join(dir, "env")
+	if err := os.WriteFile(env, []byte("exec 2>/dev/null\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := host{Name: "far", Env: env, Ripsaw: "/bin/echo"}
+	var mu sync.Mutex
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stdout, stderr := &lineWriter{mu: &mu, w: &out}, &lineWriter{mu: &mu, w: io.Discard}
+	runChunk(ctx, localShell, h, chunkScript(h, dir, dir, "", []string{"launched"}, false), stdout, stderr)
+	if ctx.Err() != nil || out.String() != "launched\n" {
+		t.Fatalf("never told to go: %v %q", ctx.Err(), out.String())
+	}
+}

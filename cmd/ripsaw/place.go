@@ -437,7 +437,7 @@ func (p *placement) fanOut(hosts []hostView, r *request, args []string) int {
 		first := !announced[i]
 		announced[i] = true
 		mu.Unlock()
-		script := enterScript(h, r.Dir, home(), p.dir, first) + awaitGo + followStdin(remoteRipsaw(h), a)
+		script := chunkScript(h, r.Dir, home(), p.dir, a, first)
 		return runChunk(ctx, hostShell, h, script, stdout, stderr)
 	})
 	done()
@@ -546,6 +546,14 @@ func joined(ranges []chunk, c chunk) []chunk {
 // environment and runs ripsaw there.
 func runScript(h host, cwd, home, dir string, args []string, announce bool) string {
 	return enterScript(h, cwd, home, dir, announce) + followStdin(remoteRipsaw(h), args)
+}
+
+// chunkScript is the remote side of a fan-out chunk: as runScript, but it
+// waits for the go line before it runs ripsaw. An env file that redirects
+// stderr must not swallow the markers: this side would wait for ready
+// forever, or take a chunk that ran for one that never started.
+func chunkScript(h host, cwd, home, dir string, args []string, announce bool) string {
+	return "exec 4>&2\n" + enterScript(h, cwd, home, dir, announce) + "exec 2>&4 4>&-\n" + awaitGo + followStdin(remoteRipsaw(h), args)
 }
 
 // remoteRipsaw is the host's ripsaw, quoted for its shell.
