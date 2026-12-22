@@ -7,18 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/shreeve/ripsaw/internal/pool"
 )
-
-// held is why the run cannot start another task now, as status names it,
-// empty with none waiting or nothing in its way.
-func (s *server) held(j *pool.Job) string {
-	if j.Waiting() == 0 {
-		return ""
-	}
-	return cmp.Or(s.pool.JobBlocked(j), s.pool.Blocked())
-}
 
 // trackWaits adds the time since the last call to what each waiting run is
 // held for, so history can say afterwards what a run waited for. Status
@@ -31,13 +20,17 @@ func (s *server) trackWaits(now time.Time) {
 	if since.IsZero() {
 		return
 	}
-	var turns *turnBook
-	for i, j := range s.pool.Jobs {
-		if i == 0 {
-			turns = s.turns()
+	if len(s.pool.Jobs) == 0 {
+		return
+	}
+	turns, all := s.turns(), s.pool.Blocked() // once: each walks every live task
+	for _, j := range s.pool.Jobs {
+		b := s.jobs[j]
+		if b == nil || j.Waiting() == 0 {
+			continue
 		}
-		b, why := s.jobs[j], s.held(j)
-		if b == nil || why == "" {
+		why := cmp.Or(s.pool.JobBlocked(j), all)
+		if why == "" {
 			continue
 		}
 		why, _ = turns.hold(j, why)

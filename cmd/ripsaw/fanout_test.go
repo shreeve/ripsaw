@@ -315,6 +315,7 @@ func TestRunChunkEnds(t *testing.T) {
 		{"drop after go", ready + readGo + "exit 255", 255, lost},
 		{"ssh killed after go", ready + readGo + "kill -9 $$", 137, lost},
 		{"refused after go", ready + readGo + "exit 2", 2, refused},
+		{"client killed after go", ready + readGo + "exit 137", 137, lost},
 		{"drop after admission", ready + readGo + admitted + "exit 255", 255, lost},
 		{"ran", ready + readGo + admitted + "exit 0", 0, ran},
 		{"failed", ready + readGo + admitted + "exit 1", 1, ran},
@@ -397,21 +398,37 @@ func TestPullChunksRetriesLost(t *testing.T) {
 	}
 }
 
-// A host's env file that sends stderr elsewhere must not hide the markers.
-func TestChunkScriptKeepsStderr(t *testing.T) {
-	dir := t.TempDir()
-	env := filepath.Join(dir, "env")
-	if err := os.WriteFile(env, []byte("exec 2>/dev/null\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	h := host{Name: "far", Env: env, Ripsaw: "/bin/echo"}
-	var mu sync.Mutex
-	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	stdout, stderr := &lineWriter{mu: &mu, w: &out}, &lineWriter{mu: &mu, w: io.Discard}
-	runChunk(ctx, localShell, h, chunkScript(h, dir, dir, "", []string{"launched"}, false), stdout, stderr)
-	if ctx.Err() != nil || out.String() != "launched\n" {
-		t.Fatalf("never told to go: %v %q", ctx.Err(), out.String())
+// A host's env file may send stderr elsewhere, hang, or leave a daemon
+// behind. The first two never say ready: the wait ends, nothing starts and
+// the chunk may go to another host. The third must not hold the chunk open.
+func TestChunkEnvFiles(t *testing.T) {
+	was := readyWait
+	readyWait = 300 * time.Millisecond
+	defer func() { readyWait = was }()
+	for _, c := range []struct {
+		name, env, out string
+		how            chunkEnd
+	}{
+		{"redirects stderr", "exec 2>/dev/null", "", refused},
+		{"hangs", "read -r x; read -r y", "", refused},
+		{"leaves a daemon", "sleep 20 </dev/null >/dev/null 2>&1 &", "launched\n", refused}, // echo admits nothing
+	} {
+		dir := t.TempDir()
+		env := filepath.Join(dir, "env")
+		if err := os.WriteFile(env, []byte(c.env+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		h := host{Name: "far", Env: env, Ripsaw: "/bin/echo"}
+		var mu sync.Mutex
+		var out, errs bytes.Buffer
+		start := time.Now()
+		_, how := runChunk(context.Background(), localShell, h, chunkScript(h, dir, dir, "", []string{"launched"}, false),
+			&lineWriter{mu: &mu, w: &out}, &lineWriter{mu: &mu, w: &errs})
+		if out.String() != c.out || how != c.how || time.Since(start) > 10*time.Second {
+			t.Errorf("%s: %q, end %d after %s", c.name, out.String(), how, time.Since(start))
+		}
+		if late := strings.Contains(errs.String(), "far was not ready to start within"); late != (c.out == "") {
+			t.Errorf("%s: %q", c.name, errs.String())
+		}
 	}
 }

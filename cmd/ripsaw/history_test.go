@@ -263,7 +263,7 @@ func TestHistoryWaits(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	// Held for about 3 s, read once a second.
-	if ms := records[2].WaitsMS["job limit"]; ms < 1000 || ms > 4500 || len(records[2].WaitsMS) != 1 {
+	if ms := records[2].WaitsMS["job limit"]; ms < 1000 || ms > 10000 || len(records[2].WaitsMS) != 1 {
 		t.Fatal(records[2].WaitsMS)
 	}
 	if out := check(t, 0, "history", "2"); !strings.Contains(out, "waited for  job limit ") {

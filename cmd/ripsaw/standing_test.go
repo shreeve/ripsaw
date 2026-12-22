@@ -190,7 +190,7 @@ func TestSoloInterlude(t *testing.T) {
 func TestStandingFileKeepsValidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, standingFile)
-	bad := `{"max_weight":6,"solo_gap_pct":40,"project_weights":{"emdb":2,"rig":0},"label_limits":{"a:b":3,"a:c":-1},` +
+	bad := `{"max_weight":6,"solo_gap_pct":40,"project_weights":{"emdb":2,"rig":0},"label_limits":{"a:b":3,"a:c":-1,"nocolon":5},` +
 		`"memory":[{"label":"a:b","peaks":[104857600,104857600,104857600,104857600,104857600],"caps":[0,0,0,0,0]},` +
 		`{"label":"a:c","peaks":[1],"caps":[0,0]}]}`
 	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
@@ -205,7 +205,7 @@ func TestStandingFileKeepsValidValues(t *testing.T) {
 	if p.MaxWeight() != 6 || p.SoloGap() != 40 || p.ProjectWeights()["emdb"] != 2 || len(p.ProjectWeights()) != 1 {
 		t.Fatal("lost valid settings:", p.MaxWeight(), p.SoloGap(), p.ProjectWeights())
 	}
-	if l := p.StandingLimits(); len(l) != 1 || l["a:b"] != 3 || !strings.Contains(text, `invalid limit -1 for job "a:c"`) {
+	if l := p.StandingLimits(); len(l) != 1 || l["a:b"] != 3 || !strings.Contains(text, `invalid limit -1 for job "a:c"`) || !strings.Contains(text, `invalid job name "nocolon"`) {
 		t.Fatal("lost a valid limit or kept a bad one:", l, text)
 	}
 	if _, n := p.Learned("a:b"); n != 5 {

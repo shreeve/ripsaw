@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,6 +158,13 @@ func savedIdle(path string) *time.Duration {
 // moved to state.json.bad, and the one line returned says so.
 func loadStanding(p *pool.Pool, path string) string {
 	st, err := readStanding(path)
+	// set --job would refuse these names, so nobody could remove the limit.
+	for _, name := range slices.Sorted(maps.Keys(st.Limits)) {
+		if !validJob(name) {
+			delete(st.Limits, name)
+			err = errors.Join(err, fmt.Errorf("invalid job name %q", name))
+		}
+	}
 	if err = errors.Join(err, p.SetStanding(st.Standing)); err == nil {
 		return ""
 	}

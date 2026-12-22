@@ -287,6 +287,15 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 		t.Fatal("no handover")
 	}
 	v = until(t, func(v snapshot) bool { return v.PoolRelease == "v0.0.1" })
+	// The new image writes the limits at once: a pool before v0.5.5 did not.
+	state := filepath.Join(home, standingFile)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if data, _ := os.ReadFile(state); strings.Contains(string(data), `"ctl:later":2`) {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("limits not saved after the handover: %s", data)
+		}
+	}
 	m, was := byLabel(v), byLabel(before)
 	for l, j := range was {
 		k := m[l]

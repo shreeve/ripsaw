@@ -2,6 +2,12 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.5 — 2026-12-22
+
+- **`set --job` limits survive a reboot or crash.** They are kept in `state.json` until set to `none`; before, only `ripsaw update` kept them, and a restarted pool ran without them. Going back to v0.5.4 is safe, but it drops the limits from the file at its next save.
+- **History says what a run waited for.** `history RUN` shows `waited for  memory turn 2m10s, cpu 4s`, read once a second, and whether the run was solo and its weight; JSON adds `waits_ms`, `solo` and `weight`.
+- **A dropped connection no longer runs a fan-out chunk twice.** With `run -n N --host auto`, a remote chunk now launches only after a go line from the client, so a drop as it starts is no longer taken for a chunk that never started. A chunk lost after that is rerun on another host only with `-r N`; otherwise the summary names its `RIPSAW_INDEX` range and the flags that rerun just that part. A host that is not ready within 2 minutes, say because its env file hangs, is left out.
+
 ## v0.5.4 — 2026-12-22
 
 - **Memory is reserved for a run's tasks as a group.** Once a job has 50 clean tasks on record and the run has finished 20 of its own, its running tasks set aside their expected growth plus one shared safety allowance, not each task's near-worst case. Replaying real peaks from two hosts ran about 9% faster on average without ever using more memory than the host has. Pinned and declared needs are reserved in full as before, and pooling stops while memory is under pressure and for 10 minutes after.

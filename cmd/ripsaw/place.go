@@ -373,15 +373,31 @@ const (
 	awaitGo     = "echo 'ripsaw: chunk ready' >&2\nIFS= read -r go && [ \"$go\" = go ] || exit 125\n"
 )
 
-// runChunk runs one chunk's script on h and says how it ended. A connection
-// that drops after the go line but before the admitted marker leaves it
-// unknown whether the chunk started, so it counts as lost, never refused.
-// A local chunk has no connection to lose and starts at once.
+// readyWait bounds the wait for the ready marker: an env file may hang or
+// send stderr elsewhere, and nothing has started yet.
+var readyWait = 2 * time.Minute
+
+// runChunk runs one chunk's script on h and says how it ended. If after the
+// go line the connection drops or the client there is killed before the
+// admitted marker, the chunk may have started, so it counts as lost, never
+// refused. A local chunk has no connection to lose and starts at once.
 func runChunk(ctx context.Context, shell func(context.Context, host, string) *exec.Cmd, h host, script string, stdout, stderr *lineWriter) (int, chunkEnd) {
 	var s session
 	admitted := false
 	if !h.Local {
-		stderr.marks = append(stderr.marks, mark{readyMarker, s.sendGo})
+		var leave context.CancelFunc
+		ctx, leave = context.WithCancel(ctx)
+		defer leave()
+		late := time.AfterFunc(readyWait, func() {
+			stderr.note(fmt.Sprintf("ripsaw: %s was not ready to start within %s\n", h.Name, durationText(readyWait)))
+			leave()
+		})
+		defer late.Stop()
+		stderr.marks = append(stderr.marks, mark{readyMarker, func() {
+			if late.Stop() {
+				s.sendGo()
+			}
+		}})
 	}
 	stderr.marks = append(stderr.marks, mark{admittedMarker, func() { admitted = true }})
 	code, err := s.run(ctx, shell, h, script, stdout, stderr)
@@ -392,7 +408,7 @@ func runChunk(ctx context.Context, shell func(context.Context, host, string) *ex
 	}
 	dropped := errors.Is(err, errDropped)
 	switch {
-	case dropped && (s.sentGo || admitted):
+	case dropped && (s.sentGo || admitted), s.sentGo && !admitted && code > 128:
 		return code, lost
 	case !admitted:
 		return code, refused
@@ -521,7 +537,7 @@ func summarize(w io.Writer, hosts []hostView, results []chunkResult, total int) 
 			fmt.Fprintf(w, "ripsaw: %s: lost the connection during RIPSAW_INDEX %d to %d; they ran again on another host, as -r allows\n", h.Name, c.base+1, c.base+c.n)
 		}
 		for _, c := range lost {
-			fmt.Fprintf(w, "ripsaw: %s: lost the connection during RIPSAW_INDEX %d to %d, which may have run. To rerun just these, replace -n and --host auto with: --host NAME --index-base %d -n %d --count-total %d\n",
+			fmt.Fprintf(w, "ripsaw: %s: lost the connection during RIPSAW_INDEX %d to %d, which may have run. To rerun just these, replace -n, --host auto and any --tag with: --host NAME --index-base %d -n %d --count-total %d\n",
 				h.Name, c.base+1, c.base+c.n, c.base, c.n, total)
 		}
 	}
@@ -549,11 +565,9 @@ func runScript(h host, cwd, home, dir string, args []string, announce bool) stri
 }
 
 // chunkScript is the remote side of a fan-out chunk: as runScript, but it
-// waits for the go line before it runs ripsaw. An env file that redirects
-// stderr must not swallow the markers: this side would wait for ready
-// forever, or take a chunk that ran for one that never started.
+// waits for the go line before it runs ripsaw.
 func chunkScript(h host, cwd, home, dir string, args []string, announce bool) string {
-	return "exec 4>&2\n" + enterScript(h, cwd, home, dir, announce) + "exec 2>&4 4>&-\n" + awaitGo + followStdin(remoteRipsaw(h), args)
+	return enterScript(h, cwd, home, dir, announce) + awaitGo + followStdin(remoteRipsaw(h), args)
 }
 
 // remoteRipsaw is the host's ripsaw, quoted for its shell.
@@ -750,6 +764,14 @@ func (l *lineWriter) emit(b []byte) {
 	}
 	l.mu.Lock()
 	l.w.Write(b)
+	l.mu.Unlock()
+}
+
+// note writes a line of this client's own. Unlike Write, it may be called
+// while the command is still writing.
+func (l *lineWriter) note(line string) {
+	l.mu.Lock()
+	io.WriteString(l.w, line)
 	l.mu.Unlock()
 }
 

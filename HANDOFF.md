@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.5** (2026-12-22, on branch `v0.5.5-fixes` until the owner approves a release): `set --job` limits kept in `state.json`, wait reasons in history, two-step start for fan-out chunks. Review and the memory-queue study: `~/Documents/Ripsaw-tests/v055/`. The study's bounded turn (branch `worktree-agent-a039ea0a3d7ffada2`) is not taken: no live case yet, and more large runs waited over 2 h.
 - **v0.5.4** (2026-12-22): a run's tasks have memory reserved as a group once it has 20 clean tasks of its own and its job 50; quick small tasks may pass the memory queue; the app offers Relaunch when `ripsaw update` replaced it; sizes read MB and GB. Reviews and evidence: `~/Documents/Ripsaw-tests/v054/`.
 - **v0.5.3 is released** (2026-12-21): an unmeasured one-task run is charged its job's learned CPU while it ramps (to 80% of the learned median or 30 s), and the next start of that job waits only when the learned figure does not fit; status names the run holding the memory turn with a set-aside breakdown; a low-disk warning (below the reserve, 5 GB by default) in status, the feed and the app; RUNNERS.md lessons on thread caps, job names and load tests. Notes and review: `~/Documents/Ripsaw-tests/v053/`.
 - **v0.5.2 is released** (2026-12-21): macOS task CPU counts descendants that leave the task's session; the app's Jobs figure counts every job (overflow included, "~" when estimated); a `host_memory` feed block and a Memory panel (first, above Disk I/O and Network); focus rings only after keyboard navigation. Notes and review: `~/Documents/Ripsaw-tests/v052/`.
@@ -24,7 +25,6 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 - **Checked on screen:** the Overview's collapsed jobs and run rows. The ⓘ popover, which shows on hover, has not been checked.
 - **Second-review nits, not fixed:**
   - with make 4.2/4.3, ninja runs without the jobserver;
-  - a fanned-out chunk can run twice if ssh drops right after it starts;
   - during an interlude the pool sends a solo update about every 0.2 s.
 
 ## Open decisions for the owner
@@ -35,9 +35,6 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## Known gaps
 
-- Standing `--max-job` limits are lost when a pool restarts.
-- History lacks the solo flag, weight and hold reason.
-- A fanned-out chunk that loses its connection is not retried elsewhere.
 - There is no wake hook for burst.
 - GNU make 4.2/4.3 support for `--jobserver` was tested only against a fake make.
 - **Remove in v0.6:** the Mac app's fallbacks for pools before v0.5.1, which send no `cpu_ticks` or (on macOS) `rates`: `Monitor.startProcessors`/`localTicks` and `sampleIO` with `HostIO.c`'s readers for the local Mac, and `Client.processorStream`'s python script over ssh for remote Linux. Each is marked in the code.

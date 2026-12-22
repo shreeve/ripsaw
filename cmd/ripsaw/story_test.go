@@ -292,6 +292,14 @@ func TestFairShareHold(t *testing.T) {
 			t.Fatal("watch rig", g.Holds)
 		}
 	}
+	// History counts it under the same name, from the submission on.
+	s.jobs[emdb].submittedMS, s.jobs[rig].submittedMS = now.Add(-time.Minute).UnixMilli(), now.Add(500*time.Millisecond).UnixMilli()
+	s.trackWaits(now)
+	s.trackWaits(now.Add(time.Second))
+	if e, r := s.jobs[emdb].waits, s.jobs[rig].waits; len(e) != 1 || e["fair share"] != time.Second ||
+		len(r) != 1 || r["cpu"].Round(10*time.Millisecond) != 500*time.Millisecond {
+		t.Fatal("waits", e, r)
+	}
 	// With CPU free, nobody waits a turn.
 	s.pool.SetHostIdle(8, true) // idle is the lower of the last two readings
 	s.pool.SetHostIdle(8, true)

@@ -104,7 +104,7 @@ func (p *Pool) SetStanding(s Standing) error {
 	}
 	p.standing = nil
 	for _, name := range slices.Sorted(maps.Keys(s.Limits)) {
-		if n := s.Limits[name]; n < 1 || name == "" {
+		if n := s.Limits[name]; n < 1 {
 			bad = append(bad, fmt.Errorf("invalid limit %d for job %q", n, name))
 		} else {
 			if p.standing == nil {
