@@ -75,28 +75,9 @@ func (p *Pool) chooseFirstHeld() {
 	p.firstHeld, p.spaceFirst, p.sums = nil, nil, nil
 	var first *Job
 	space := make(map[uint64]*Job)
-	// Tasks take memory that their readings miss, so a run that nearly fits
-	// could look too large for as long as others run. Allow a little for
-	// that, once: a run that loses its turn even so is judged by the
-	// readings from then on. Otherwise one too large for the host would
-	// take the turn, drain the pool and lose it, again and again.
-	use := p.needUse()
-	room := p.free + use
-	slack := room + min(use/8, MemoryMargin)
-	fits := func(j *Job) bool {
-		if j == was && kept {
-			return true
-		}
-		if j.strict {
-			return p.fitsLater(j, room)
-		}
-		return p.fitsLater(j, slack)
-	}
-	if was != nil && !fits(was) {
-		was.strict = true
-	}
+	room := p.free + p.needUse()
 	for _, j := range p.Jobs {
-		if j.Running != 0 || j.Waiting() == 0 || !fits(j) {
+		if j.Running != 0 || j.Waiting() == 0 || !(j == was && kept) && !p.fitsLater(j, room) {
 			continue
 		}
 		if why := p.JobBlocked(j); why != MemoryNeed && why != DiskSpace {

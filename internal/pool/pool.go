@@ -72,7 +72,6 @@ type Job struct {
 	label                 *profile  // its label's recent task peaks, shared
 	peaks                 peaks     // its own tasks' recent peaks
 	own                   ownPeaks  // the clean ones, for pooling (pooled.go)
-	strict                bool      // lost the memory turn as too large (chooseFirstHeld)
 }
 
 type project struct {

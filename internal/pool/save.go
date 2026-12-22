@@ -57,7 +57,6 @@ type SavedJob struct {
 	Peak      uint64         `json:"memory_peak,omitempty"`  // largest memory peak of any task
 	Peaks     []uint64       `json:"memory_peaks,omitempty"` // recent tasks' peaks, oldest first
 	Own       []uint64       `json:"own_peaks,omitempty"`    // recent clean tasks' peaks, oldest first
-	Strict    bool           `json:"strict,omitempty"`       // lost the memory turn as too large
 	Trimmed   bool           `json:"trimmed,omitempty"`
 	Asked     int            `json:"asked_weight,omitempty"`
 	Began     time.Time      `json:"began"`           // its first start
@@ -108,7 +107,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, j := range p.Jobs {
 		v := SavedJob{Spec: j.Spec, ID: j.ID, Running: j.Running, Done: j.Done, Failed: j.Failed, Retried: j.Retried,
 			Cancelled: j.Cancelled, Next: j.next, Service: j.service, Warm: j.warm, Turn: p.turn[j],
-			Dropped: j.Dropped, HandedOff: j.HandedOff, Peak: j.peaks.top, Peaks: j.peaks.list(), Own: slices.Clone(j.own.list), Strict: j.strict, Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
+			Dropped: j.Dropped, HandedOff: j.HandedOff, Peak: j.peaks.top, Peaks: j.peaks.list(), Own: slices.Clone(j.own.list), Trimmed: j.trimmed, Asked: j.Asked, Began: j.began, Waits: j.AfterIDs(), Reserved: j.Reserve, Pinned: j.Pinned}
 		for _, a := range j.retry {
 			v.Retry = append(v.Retry, SavedAttempt(a))
 		}
@@ -174,7 +173,6 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 			j.peaks.add(peak)
 		}
 		j.peaks.top = max(j.peaks.top, v.Peak)
-		j.strict = v.Strict
 		for _, peak := range v.Own {
 			j.own.add(min(peak, MaxMemoryNeed))
 		}
