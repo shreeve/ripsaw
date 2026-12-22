@@ -194,6 +194,7 @@ func unjoin(err error) []error {
 func (s *server) loadStanding() {
 	if text := loadStanding(s.pool, s.standing.path); text != "" {
 		fmt.Fprintln(os.Stderr, text)
+		s.saveStanding() // the file was set aside: keep what was valid, even through a crash
 	}
 }
 

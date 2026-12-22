@@ -279,6 +279,27 @@ func TestJobLimitKept(t *testing.T) {
 	job.Wait()
 }
 
+// A damaged value costs only itself, also if the pool then crashes: the
+// valid settings are written back as soon as the bad file is set aside.
+func TestDamagedStandingFileRewritten(t *testing.T) {
+	path := filepath.Join(private(t), standingFile)
+	if err := os.WriteFile(path, []byte(`{"max_weight":-3,"label_limits":{"app:one":2}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := command("serve", "--sample", "50ms", "--host-idle=false", "--cpus", "1")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { srv.Process.Kill(); srv.Wait() }()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if data, _ := os.ReadFile(path); strings.Contains(string(data), `"label_limits":{"app:one":2}`) && !strings.Contains(string(data), "-3") {
+			return
+		} else if time.Now().After(end) {
+			t.Fatalf("not written back: %s", data)
+		}
+	}
+}
+
 // The file is replaced whole, through a synced temporary file.
 func TestStandingFileWrite(t *testing.T) {
 	dir := t.TempDir()

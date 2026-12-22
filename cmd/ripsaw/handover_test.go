@@ -282,6 +282,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	after := background(t, new(bytes.Buffer), &afterErr, "run", "--after", ids["ctl:first"], "-l", "ctl:after", "--", "true")
 	before := until(t, func(v snapshot) bool { return byLabel(v)["ctl:after"].Held != "" })
 	time.Sleep(2200 * time.Millisecond) // two readings of what ctl:after waits for
+	os.Remove(filepath.Join(home, standingFile)) // only the handover carries the limits now
 
 	if !requestUpgrade(t).Reload {
 		t.Fatal("no handover")
