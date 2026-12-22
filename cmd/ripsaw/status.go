@@ -278,10 +278,7 @@ func (s *server) jobView(j *pool.Job, now time.Time) jobView {
 		row.DiskFree, row.DiskReserved = &free, aside
 	}
 	if row.Waiting > 0 {
-		row.Held = s.pool.JobBlocked(j)
-		if row.Held == "" {
-			row.Held = s.pool.Blocked()
-		}
+		row.Held = s.held(j)
 		if row.Held == pool.DiskWait {
 			ms := int64(0)
 			if t := s.disk.waits[j]; !t.IsZero() {

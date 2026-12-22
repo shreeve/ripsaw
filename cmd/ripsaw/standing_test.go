@@ -190,7 +190,7 @@ func TestSoloInterlude(t *testing.T) {
 func TestStandingFileKeepsValidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, standingFile)
-	bad := `{"max_weight":6,"solo_gap_pct":40,"project_weights":{"emdb":2,"rig":0},` +
+	bad := `{"max_weight":6,"solo_gap_pct":40,"project_weights":{"emdb":2,"rig":0},"label_limits":{"a:b":3,"a:c":-1},` +
 		`"memory":[{"label":"a:b","peaks":[104857600,104857600,104857600,104857600,104857600],"caps":[0,0,0,0,0]},` +
 		`{"label":"a:c","peaks":[1],"caps":[0,0]}]}`
 	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
@@ -204,6 +204,9 @@ func TestStandingFileKeepsValidValues(t *testing.T) {
 	}
 	if p.MaxWeight() != 6 || p.SoloGap() != 40 || p.ProjectWeights()["emdb"] != 2 || len(p.ProjectWeights()) != 1 {
 		t.Fatal("lost valid settings:", p.MaxWeight(), p.SoloGap(), p.ProjectWeights())
+	}
+	if l := p.StandingLimits(); len(l) != 1 || l["a:b"] != 3 || !strings.Contains(text, `invalid limit -1 for job "a:c"`) {
+		t.Fatal("lost a valid limit or kept a bad one:", l, text)
 	}
 	if _, n := p.Learned("a:b"); n != 5 {
 		t.Fatal("lost valid peaks:", n)
@@ -230,6 +233,50 @@ func TestStandingFileKeepsValidValues(t *testing.T) {
 	if text := loadStanding(p, path); text != "" {
 		t.Fatal("a missing file is the defaults, not an error:", text)
 	}
+}
+
+// A limit from set --job is kept in state.json like the other standing
+// settings. A reboot dropped it, so burst's rig:views 72 would have been
+// gone without a word.
+func TestJobLimitKept(t *testing.T) {
+	srv := startPool(t, 2)
+	check(t, 0, "set", "--job", "app:one", "--max-job", "1")
+	check(t, 0, "set", "--job", "app:two", "--max-job", "7")
+	check(t, 0, "set", "--job", "app:two", "--max-job", "none")
+	// Killed, as by a crash or a power cut: nothing is saved at exit.
+	kept := func(want string) {
+		t.Helper()
+		var data []byte
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			data, _ = os.ReadFile(filepath.Join(os.Getenv("RIPSAW_HOME"), standingFile))
+			if strings.Contains(string(data), want) && !strings.Contains(string(data), "app:two") {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("state.json has no %s: %s", want, data)
+			}
+		}
+	}
+	kept(`"label_limits":{"app:one":1}`)
+	srv.Process.Kill()
+	srv.Wait()
+	next := command("serve", "--sample", "50ms", "--host-idle=false", "--cpus", "2")
+	if err := next.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { next.Process.Signal(os.Interrupt); next.Wait() })
+	if v := until(t, func(v snapshot) bool { return v.Budget == 2 }); len(v.LabelLimits) != 1 || v.LabelLimits["app:one"] != 1 {
+		t.Fatal("a restarted pool lost set --job:", v.LabelLimits)
+	}
+	// It holds, and none still lifts it.
+	job := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:one", "-n", "2", "--", "sleep", "20")
+	until(t, func(v snapshot) bool {
+		return len(v.Jobs) == 1 && v.Jobs[0].Running == 1 && v.Jobs[0].Held == "label limit"
+	})
+	check(t, 0, "set", "--job", "app:one", "--max-job", "none")
+	until(t, func(v snapshot) bool { return v.Jobs[0].Running == 2 && len(v.LabelLimits) == 0 })
+	check(t, 0, "cancel", "1")
+	job.Wait()
 }
 
 // The file is replaced whole, through a synced temporary file.

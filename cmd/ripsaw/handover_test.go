@@ -281,6 +281,7 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	check(t, 0, "cancel", "--waiting", ids["ctl:waiting"], "ctl:waiting")
 	after := background(t, new(bytes.Buffer), &afterErr, "run", "--after", ids["ctl:first"], "-l", "ctl:after", "--", "true")
 	before := until(t, func(v snapshot) bool { return byLabel(v)["ctl:after"].Held != "" })
+	time.Sleep(2200 * time.Millisecond) // two readings of what ctl:after waits for
 
 	if !requestUpgrade(t).Reload {
 		t.Fatal("no handover")
@@ -320,5 +321,11 @@ func TestHandoverKeepsLaterControls(t *testing.T) {
 	}
 	if !strings.Contains(afterErr.String(), "run "+ids["ctl:first"]+" (ctl:first) succeeded") {
 		t.Fatal(afterErr.String())
+	}
+	// So did what each run had waited for.
+	for _, r := range jobsOn(t, 7) {
+		if r.Label == "ctl:after" && r.WaitsMS["after another run"] < 900 {
+			t.Fatal("waits lost:", r.WaitsMS)
+		}
 	}
 }

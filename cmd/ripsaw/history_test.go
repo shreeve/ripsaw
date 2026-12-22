@@ -245,3 +245,37 @@ func TestHistoryCLI(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// History says afterwards what a run waited for, and whether it ran alone
+// and at what weight. Status shows a wait only while it lasts.
+func TestHistoryWaits(t *testing.T) {
+	startPool(t, 2)
+	first := background(t, new(bytes.Buffer), new(bytes.Buffer), "run", "-l", "app:one", "--max-label", "1", "--weight", "3", "--", "sleep", "3")
+	until(t, func(v snapshot) bool { return len(v.Jobs) == 1 && v.Jobs[0].Running == 1 })
+	check(t, 0, "run", "-l", "app:one", "--", "true")
+	first.Wait()
+	check(t, 0, "run", "--solo", "-l", "app:alone", "--", "true")
+	records := make(map[int]jobRecord)
+	for _, r := range jobsOn(t, 3) {
+		records[r.ID] = r
+	}
+	if r := records[1]; r.Weight != 3 || r.Solo || len(r.WaitsMS) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	// Held for about 3 s, read once a second.
+	if ms := records[2].WaitsMS["job limit"]; ms < 1000 || ms > 4500 || len(records[2].WaitsMS) != 1 {
+		t.Fatal(records[2].WaitsMS)
+	}
+	if out := check(t, 0, "history", "2"); !strings.Contains(out, "waited for  job limit ") {
+		t.Fatal(out)
+	}
+	if out := check(t, 0, "history", "3"); !records[3].Solo || !strings.Contains(out, "solo") {
+		t.Fatal(out)
+	}
+	if got := waitsText(map[string]int64{"cpu": 4000, "memory turn": 130000}); got != "memory turn 2m10s, cpu 4s" {
+		t.Fatal(got)
+	}
+	if got := waitReason("after job 12"); got != "after another run" {
+		t.Fatal(got)
+	}
+}

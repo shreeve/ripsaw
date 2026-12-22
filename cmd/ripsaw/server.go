@@ -59,6 +59,7 @@ type server struct {
 	groups        *cgroup.Manager
 	capacity      cgroup.Capacity
 	lastLimits    time.Time
+	waitsAt       time.Time // trackWaits' last call
 	disk          diskMonitor
 	scanErr       error
 	host          *meter.Host
@@ -95,11 +96,12 @@ type batch struct {
 	solo           *soloView
 	client         *client
 	result         reply
-	cleanup        string        // the latest attempt cleanup failure, if any
-	after          []afterResult // prerequisites as they finished
-	hostWide       string        // why a solo given --on still has the whole pool
-	pid            int           // the submitting client, if the kernel said
-	cancelledBy    *jobActor     // the client that cancelled it, if any
+	cleanup        string                   // the latest attempt cleanup failure, if any
+	after          []afterResult            // prerequisites as they finished
+	hostWide       string                   // why a solo given --on still has the whole pool
+	pid            int                      // the submitting client, if the kernel said
+	cancelledBy    *jobActor                // the client that cancelled it, if any
+	waits          map[string]time.Duration // time with tasks waiting, by reason, for history
 }
 type process struct {
 	pid        int
@@ -311,6 +313,9 @@ func serveState(l *net.UnixListener, lock *os.File, cfg config, st *handoverStat
 			s.standing.close()
 			return fmt.Errorf("restoring the handed over pool: %w", err)
 		}
+		// A pool before v0.5.5 handed over its set --job limits but left
+		// them out of the file, so a crash before the next save lost them.
+		s.saveStanding()
 	}
 	// The loop stops listening for signals when it returns. A stop signal
 	// during a handover must still stop the pool, in whichever image serves.
@@ -409,6 +414,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			if time.Since(s.lastLimits) >= time.Second {
 				s.refreshLimits()
 				s.groups.Sweep()
+				s.trackWaits(time.Now())
 			}
 			s.observeMemory(readPressure())
 			next := meter.ReadHost()
@@ -428,7 +434,7 @@ func (s *server) loop(readPressure func() pressure.Reading) error {
 			s.trackShares(time.Now())
 			s.learned(time.Now())
 			s.checkDisk(time.Now(), lowRequests)
-			// A standing label limit keeps an idle pool: exiting would drop it.
+			// A standing job limit keeps an idle pool, so status still shows it.
 			if s.cfg.idle > 0 && len(s.jobs) == 0 && time.Since(last) >= s.cfg.idle && len(s.pool.StandingLimits()) == 0 {
 				return nil
 			}

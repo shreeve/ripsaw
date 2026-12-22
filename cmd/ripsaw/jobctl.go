@@ -61,6 +61,7 @@ func (s *server) setJob(c *client) {
 	case d.LabelMax != nil && d.JobMax == nil && d.JobNeed == nil && *d.LabelMax >= 0 && c.Spec.Label != "":
 		label, n := c.Spec.Label, *d.LabelMax
 		found := s.pool.SetLabelLimit(label, n)
+		s.saveStanding()
 		text := fmt.Sprintf("--max-job for %s is now %s", label, limitText(n))
 		for _, j := range s.pool.Jobs {
 			if j.Label == label {

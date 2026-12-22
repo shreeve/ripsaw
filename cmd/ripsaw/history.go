@@ -58,6 +58,12 @@ type jobRecord struct {
 	// recent tasks' peaks, in bytes.
 	MemoryPeak uint64 `json:"memory_peak,omitempty"`
 	MemoryP90  uint64 `json:"memory_p90,omitempty"`
+	// The run's weight, whether it ran alone, and how long it had tasks
+	// waiting for each reason, in status's words and read once a second.
+	// Absent before v0.5.5.
+	Weight  int              `json:"weight,omitempty"`
+	Solo    bool             `json:"solo,omitempty"`
+	WaitsMS map[string]int64 `json:"waits_ms,omitempty"`
 }
 
 // jobActor names a client process and its working directory.
@@ -169,7 +175,8 @@ func (s *server) recordJob(j *pool.Job, b *batch) {
 	peak, p90 := j.MemoryPeaks()
 	s.records.add(jobRecord{ID: j.ID, Run: j.ID, MemoryPeak: peak, MemoryP90: p90, Label: j.Label, Name: j.Name, Args: clipArgs(c.Args), Dir: c.Dir,
 		Submitted: time.UnixMilli(b.submittedMS), Started: started, Ended: time.Now(), Count: j.Count, Done: j.Done, Failed: j.Failed, HandedOff: j.HandedOff, OkExits: b.okExits,
-		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy})
+		Outcome: outcome(b), Code: b.result.Code, Reason: b.result.Error, PID: b.pid, CancelledBy: b.cancelledBy,
+		Weight: j.Weight, Solo: j.Solo, WaitsMS: waitsMS(b.waits)})
 }
 
 // cancelBy names the client asking to cancel. The first canceller wins.
@@ -324,6 +331,15 @@ func (r jobRecord) write(w io.Writer) {
 	} else {
 		row("started", "never")
 		row("ended", "%s, %s after submission", clock(r.Ended), r.Ended.Sub(r.Submitted).Round(time.Second))
+	}
+	if text := waitsText(r.WaitsMS); text != "" {
+		row("waited for", "%s", text)
+	}
+	if r.Solo {
+		row("solo", "yes")
+	}
+	if r.Weight > 1 {
+		row("weight", "%d", r.Weight)
 	}
 	tasks := fmt.Sprintf("%d: %d done, %d failed", r.Count, r.Done, r.Failed)
 	if text := okText(r.OkExits); text != "" {

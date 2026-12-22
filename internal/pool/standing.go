@@ -10,14 +10,15 @@ import (
 )
 
 // Standing is what the pool keeps across restarts, in a file beside its
-// socket, and across handovers: the weight and solo gap settings, and what
-// each label's tasks used.
+// socket, and across handovers: the weight, solo gap and set --job limit
+// settings, and what each label's tasks used.
 type Standing struct {
 	MaxWeight int            `json:"max_weight,omitempty"`   // zero for the default
 	SoloGap   *int           `json:"solo_gap_pct,omitempty"` // absent for the default
 	Weights   map[string]int `json:"project_weights,omitempty"`
-	Memory    []LabelPeaks   `json:"memory,omitempty"` // least recently used first
-	CPU       []LabelCPU     `json:"cpu,omitempty"`    // least recently used first
+	Limits    map[string]int `json:"label_limits,omitempty"` // set --job, absent before v0.5.5
+	Memory    []LabelPeaks   `json:"memory,omitempty"`       // least recently used first
+	CPU       []LabelCPU     `json:"cpu,omitempty"`          // least recently used first
 }
 
 // LabelCPU are the average CPUs of a label's recent clean tasks, and their
@@ -44,7 +45,7 @@ type LabelPeaks struct {
 func (p *Pool) Standing() Standing {
 	p.changed = false
 	gap := p.soloGap
-	s := Standing{MaxWeight: p.maxWeight, SoloGap: &gap, Weights: p.ProjectWeights()}
+	s := Standing{MaxWeight: p.maxWeight, SoloGap: &gap, Weights: p.ProjectWeights(), Limits: p.StandingLimits()}
 	for label, w := range p.profiles {
 		if len(w.ring) > 0 {
 			v := LabelPeaks{Label: label}
@@ -99,6 +100,17 @@ func (p *Pool) SetStanding(s Standing) error {
 				p.weights = make(map[string]int)
 			}
 			p.weights[name] = w
+		}
+	}
+	p.standing = nil
+	for _, name := range slices.Sorted(maps.Keys(s.Limits)) {
+		if n := s.Limits[name]; n < 1 || name == "" {
+			bad = append(bad, fmt.Errorf("invalid limit %d for job %q", n, name))
+		} else {
+			if p.standing == nil {
+				p.standing = make(map[string]int)
+			}
+			p.standing[name] = n
 		}
 	}
 	clear(p.profiles)

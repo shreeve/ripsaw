@@ -294,9 +294,9 @@ use stays at that use. `jobs[].memory_need_bytes` shows the need in force.
 A `set --job` limit is standing: it also holds later submissions with that
 exact job, and can be set before any of them exist, until
 `--max-job none` removes it. Remove it when your work is done. Status shows
-standing limits in `label_limits`. They survive `"$RS" update`, and an idle
-pool keeps running while one exists. A reboot or crash drops them; set them
-again after a restart.
+standing limits in `label_limits`. They survive `"$RS" update`, a reboot and a
+crash (before v0.5.5 a reboot or crash dropped them), and an idle pool keeps
+running while one exists.
 
 Solo requests take turns in arrival order. After each solo, every ordinary run
 already waiting gets one start under the usual rules before the next solo.
