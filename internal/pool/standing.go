@@ -20,11 +20,13 @@ type Standing struct {
 	CPU       []LabelCPU     `json:"cpu,omitempty"`    // least recently used first
 }
 
-// LabelCPU are the average CPUs of a label's recent clean tasks, oldest
-// first.
+// LabelCPU are the average CPUs of a label's recent clean tasks, and their
+// run times in seconds, each oldest first. A task shorter than a sample
+// period has only a run time.
 type LabelCPU struct {
 	Label string    `json:"label"`
 	CPUs  []float64 `json:"cpus"`
+	Walls []float64 `json:"walls,omitempty"` // absent before v0.5.4
 }
 
 // LabelPeaks are a label's recent task peaks in bytes, oldest first, and
@@ -51,8 +53,8 @@ func (p *Pool) Standing() Standing {
 			}
 			s.Memory = append(s.Memory, v)
 		}
-		if len(w.cpus.ring) > 0 {
-			s.CPU = append(s.CPU, LabelCPU{Label: label, CPUs: w.cpus.list()})
+		if len(w.cpus.ring)+len(w.walls.ring) > 0 {
+			s.CPU = append(s.CPU, LabelCPU{Label: label, CPUs: w.cpus.list(), Walls: w.walls.list()})
 		}
 	}
 	slices.SortFunc(s.Memory, func(a, b LabelPeaks) int {
@@ -143,12 +145,23 @@ func (p *Pool) SetStanding(s Standing) error {
 			}
 			keep = append(keep, c)
 		}
-		if len(keep) == 0 {
+		var walls []float64
+		for _, c := range v.Walls {
+			if math.IsNaN(c) || math.IsInf(c, 0) || c < 0 {
+				bad = append(bad, fmt.Errorf("invalid run time %v for %q", c, v.Label))
+				continue
+			}
+			walls = append(walls, c)
+		}
+		if len(keep)+len(walls) == 0 {
 			continue
 		}
 		w := p.profile(v.Label)
 		for _, c := range keep[max(0, len(keep)-peakWindow):] {
 			w.cpus.add(c)
+		}
+		for _, c := range walls[max(0, len(walls)-peakWindow):] {
+			w.walls.add(c)
 		}
 		p.seq++
 		w.used = max(w.used, p.seq)

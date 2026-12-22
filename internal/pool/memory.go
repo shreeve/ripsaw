@@ -12,7 +12,8 @@ package pool
 // Jobs with a need start in the usual fair order. While the first of them
 // with no task running does not fit, other jobs with a need wait behind
 // it, so a stream of smaller tasks cannot take every freed gigabyte and
-// starve a larger one. A job with a task running is making progress, and
+// starve a larger one. Only quick tasks that do not delay it may pass it
+// (pooled.go). A job with a task running is making progress, and
 // holds no one; nor does one that would not fit even once the running
 // tasks with a need exit, or it would hold them for as long as unrelated
 // work runs. Such a job starts when enough memory comes free, or in an
@@ -117,15 +118,10 @@ func (p *Pool) needUse() uint64 {
 // FreeMemory is the latest reading of memory new work can use, if any.
 func (p *Pool) FreeMemory() (uint64, bool) { return p.free, p.freeKnown }
 
-// ReservedMemory is what running tasks may still grow into.
+// ReservedMemory is what running tasks may still grow into, together
+// (pooled.go).
 func (p *Pool) ReservedMemory() uint64 {
-	var total uint64
-	for t := range p.Live {
-		if need := t.Job.Need(); need > t.Memory {
-			total += need - t.Memory
-		}
-	}
-	return total
+	return p.reserved(true).total()
 }
 
 // memoryBlock holds a start whose need does not fit, and starts with a need
@@ -137,10 +133,10 @@ func (p *Pool) memoryBlock(j *Job) string {
 	if need == 0 || j.Waiting() == 0 || !p.freeKnown || len(p.Live) == 0 {
 		return ""
 	}
-	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 {
+	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && !p.mayPass(j, first) {
 		return MemoryTurn
 	}
-	if p.free < p.ReservedMemory()+need+MemoryMargin {
+	if !p.fitsBeside(p.reserved(true), j, p.free) {
 		return MemoryNeed
 	}
 	return ""
@@ -174,13 +170,31 @@ func (p *Pool) MemoryFits() uint64 {
 }
 
 // SetAsideMemory is what each run's running tasks may still grow into, for
-// runs that set any aside. The values sum to ReservedMemory.
+// runs that set any aside. The values sum to ReservedMemory: a pooled
+// total is shared out by each run's own gaps.
 func (p *Pool) SetAsideMemory() map[*Job]uint64 {
 	aside := make(map[*Job]uint64)
+	r := p.reserved(true)
+	total := r.total()
 	for t := range p.Live {
 		if need := t.Job.Need(); need > t.Memory {
 			aside[t.Job] += need - t.Memory
 		}
+	}
+	if total == r.full {
+		return aside
+	}
+	left := total
+	var last *Job
+	for _, j := range p.Jobs {
+		if gap := aside[j]; gap > 0 {
+			aside[j] = min(left, uint64(float64(gap)/float64(r.full)*float64(total)))
+			left -= aside[j]
+			last = j
+		}
+	}
+	if last != nil {
+		aside[last] += left // rounding
 	}
 	return aside
 }

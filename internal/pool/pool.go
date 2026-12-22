@@ -110,6 +110,8 @@ type Task struct {
 	// the server must launch outside those CPUs. The server sets it for an
 	// older task once it has moved and verified every thread.
 	Away bool
+	// passed means it started ahead of the front of the memory queue.
+	passed bool
 }
 
 // SampledAt lets diagnostics follow the same intervals as the CPU meter.
@@ -142,6 +144,7 @@ type Pool struct {
 	idleKnown       bool
 	free            uint64 // memory new work can use, from the latest reading
 	freeKnown       bool
+	poolAfter       time.Time           // no pooled reservations before this sample (pooled.go)
 	firstHeld       *Job                // the first job held for memory, from the latest reading
 	space           map[uint64]uint64   // free disk space by device, from the latest reading
 	spaceFirst      map[uint64]*Job     // the first job held for disk space, by device
@@ -484,6 +487,7 @@ func (p *Pool) SetPressure(level pressure.Level) {
 		p.guarded = false
 	case pressure.Critical, pressure.High:
 		p.guarded = true
+		p.poolAfter = p.lastSample.Add(poolRest)
 	default:
 		level = pressure.Unknown
 	}
@@ -723,6 +727,9 @@ func (p *Pool) Next(now time.Time) *Task {
 		j.began = now
 	}
 	delete(p.turn, j)
+	if first := p.firstHeld; first != nil && first != j && first.Waiting() > 0 && j.Need() > 0 {
+		x.passed = true
+	}
 	if j == p.firstHeld {
 		p.firstHeld = nil // its task now reserves its need
 	}

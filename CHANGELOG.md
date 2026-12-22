@@ -2,6 +2,11 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.4 (unreleased)
+
+- **Memory is reserved for a job's tasks as a group.** Once a job has 50 clean tasks on record, its running tasks set aside their expected growth plus one shared safety allowance, not each task's near-worst case. Replaying real peaks from two hosts ran about 11% faster on average, and up to 25% for one job, without ever using more memory than the host has. Pinned and declared needs are reserved in full as before, and pooling stops while memory is under pressure and for 10 minutes after.
+- **Quick small tasks no longer wait behind a large run that memory holds up.** A job whose tasks usually end within 30 seconds may pass the front of the memory queue while the front run could not start anyway. Once only such tasks stand in its way, no more pass.
+
 ## v0.5.3 — 2026-12-21
 
 - **Learned CPU for unmeasured tasks.** A task Ripsaw has not measured yet was charged one CPU, and each new run gets a trial start, so twelve one-task `zig build` runs, each using about 14 CPUs, started at once on an 18-CPU Mac. Each job now learns the p90 of its recent clean tasks' average CPUs (CPU time over wall time), with the same 200-task window and five-task minimum as learned memory, kept in `state.json`. An unmeasured task of the job is charged that, from one CPU up to the budget. The task of a one-task run keeps it as its least charge until a reading reaches 80% of the job's median or it has run 30 s, and meanwhile another task of the job starts only if the learned figure fits in the CPUs available. So builds that ramp up start one at a time: on 18 CPUs one 14-CPU build, then a second once the first is up to speed, and no more. Small tasks, and a batch's tasks, start as before: a 200-task job of 1.5-4 CPU tasks runs as many at once as in v0.5.2. A start still needs one free CPU, so an empty pool always starts one. Status shows `jobs[].cpu_learned`, a `Learned CPU` line and `starting (13.8)`. See [learned CPU](DESIGN.md#learned-cpu).

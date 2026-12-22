@@ -82,6 +82,7 @@ type SavedTask struct {
 	LastRead        time.Time     `json:"last_read"`
 	Away            bool          `json:"away,omitempty"`
 	Peak            uint64        `json:"memory_peak,omitempty"` // absent from pools before v0.5.0
+	Passed          bool          `json:"passed,omitempty"`
 }
 
 type SavedProject struct {
@@ -110,7 +111,7 @@ func (p *Pool) Save(tasks []*Task) Saved {
 	for _, t := range tasks {
 		s.Tasks = append(s.Tasks, SavedTask{Job: t.Job.ID, Index: t.Index, Try: t.Try, Started: t.Started, CPU: t.CPU,
 			Rate: t.Rate, Previous: t.previous, Pending: t.Pending, PreviousPending: t.previousPending,
-			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away, Peak: t.Peak})
+			Misses: t.Misses, Quiet: t.quietSamples, Wide: t.wide, LastRead: t.lastRead, Away: t.Away, Peak: t.Peak, Passed: t.passed})
 	}
 	for name, pr := range p.projects {
 		s.Projects = append(s.Projects, SavedProject{Name: name, Service: pr.service, Weight: pr.weight, Asked: pr.asked})
@@ -206,7 +207,7 @@ func (p *Pool) Restore(s Saved) (map[int]*Job, []*Task, error) {
 		t := &Task{attempt: attempt{v.Index, v.Try}, Job: j, Started: v.Started, CPU: v.CPU, Rate: v.Rate,
 			Pending: v.Pending, Misses: v.Misses, previous: v.Previous, previousPending: v.PreviousPending,
 			quietSamples: v.Quiet, wide: v.Wide, lastRead: v.LastRead, rebase: true, handed: true, Away: v.Away,
-			Peak: min(v.Peak, MaxMemoryNeed), partial: v.Peak == 0}
+			Peak: min(v.Peak, MaxMemoryNeed), partial: v.Peak == 0, passed: v.Passed}
 		p.Live[t] = struct{}{}
 		j.Running++
 		if t.Pending {

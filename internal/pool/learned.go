@@ -80,13 +80,15 @@ type profile struct {
 	used  uint64                    // the pool's update sequence at the last add
 	cache map[learnKey]learnedPeaks // by a run's limit and need, cleared on add
 	cpus  cpuWindow
+	walls cpuWindow // recent clean tasks' run times, in seconds (pooled.go)
 	// ramping counts live tasks of the label still on their learned floor.
 	ramping int
 }
 
 type learnedPeaks struct {
-	p90 uint64
-	n   int
+	p90         uint64
+	n           int
+	all, recent spread // set from poolSamples peaks on
 }
 
 func (w *profile) add(v sample) {
@@ -122,13 +124,16 @@ func (w *profile) under(k learnKey) (uint64, int) {
 		return v.p90, v.n
 	}
 	var use []uint64
-	for _, s := range w.ring {
+	for _, s := range w.list() {
 		if s.teaches(k) {
 			use = append(use, s.peak)
 		}
 	}
 	var v learnedPeaks
-	if v.n = len(use); v.n > 0 {
+	if v.n = len(use); v.n >= poolSamples {
+		v.all, v.recent = newSpread(use), newSpread(use[v.n-poolRecent:])
+	}
+	if v.n > 0 {
 		slices.Sort(use)
 		v.p90 = use[(9*v.n+9)/10-1] // nearest rank
 	}
@@ -350,6 +355,10 @@ func (p *Pool) learn(x *Task, code int, cpu, wall time.Duration) {
 	if wall >= p.Period && wall > 0 && !x.handed {
 		rate := min(cpu.Seconds()/wall.Seconds(), MaxCPURate)
 		j.label.cpus.add(math.Round(rate*1000) / 1000)
+		taught = true
+	}
+	if wall > 0 && !x.handed {
+		j.label.walls.add(math.Round(wall.Seconds()*1000) / 1000)
 		taught = true
 	}
 	if taught {
