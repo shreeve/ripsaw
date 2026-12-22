@@ -129,6 +129,7 @@ func TestRenamedFlags(t *testing.T) {
 	check(t, 0, "run", "--job=app:y2", "--max-label", "1", "--", "true")
 	check(t, 0, "run", "-l", "app:z", "--", "true")
 	check(t, 0, "run", "--label", "app:w", "--", "true")
+	recorded(t, 5) // the pool writes records after the client has its result
 	out = check(t, 0, "history", "--json")
 	for _, name := range []string{"app:y", "app:y2", "app:z", "app:w"} {
 		if !strings.Contains(out, `"label":"`+name+`"`) {
