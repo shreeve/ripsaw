@@ -2,6 +2,11 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.7 — 2026-12-23
+
+- **Mac app: about 40% less CPU and less than half the memory.** Side by side with v0.5.6 on the same four hosts, with 15 minutes of history: 14.6% of one CPU against 24.6%, and 227 MB against 536 MB. The charts now scroll without laying out the whole window ten times a second, a reading no longer rebuilds the menus and header, and readings more than about a minute old keep only what the charts use.
+- **Mac app: a window nobody can see stops drawing.** Closed, minimized or fully covered, the app uses about 3% of a CPU instead of 29%, and catches up when the window shows again. A recording of a fully covered window may show a still picture. The command line and pool are unchanged.
+
 ## v0.5.6 — 2026-12-23
 
 - **Mac app: memory no longer grows while it is open.** The app kept every block of live updates it read, about 2.5 GB an hour with four hosts, and reached 7.3 GB in three hours. It now releases each one after reading it. The command line and pool are unchanged.
