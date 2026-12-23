@@ -77,6 +77,38 @@ final class ProcessTests: XCTestCase {
         }
         XCTAssertEqual(count,2)
     }
+
+    // A watch stays open for days, so reading it must not keep what it read.
+    func testLongWatchReleasesMemory() throws {
+        func footprint() -> Int {
+            var info = task_vm_info_data_t()
+            var size = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let code = withUnsafeMutablePointer(to:&info) {
+                $0.withMemoryRebound(to:integer_t.self,capacity:Int(size)) {
+                    task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&size)
+                }
+            }
+            XCTAssertEqual(code,KERN_SUCCESS)
+            return Int(info.phys_footprint)
+        }
+        let line = #"{"v":1,"seq":1,"pool_id":"a","ts_ms":101,"type":"hello","interval_ms":1000}"#
+        for script in ["yes '\(line)' | head -c 150000000", "yes '\(line)' | head -c 150000000 >&2"] {
+            let child = Child(try writeCLI(script).command(Endpoint.watch(false)))
+            var bytes = 0
+            let before = footprint()
+            var most = before
+            let result = try child.drain { data in
+                child.renew(12)
+                bytes += data.count
+                _ = try JSONSerialization.jsonObject(with:Data(line.utf8))
+                most = max(most,footprint())
+            }
+            most = max(most,footprint())
+            XCTAssertEqual(result.code,0)
+            XCTAssertEqual(bytes,script.hasSuffix(">&2") ? 0 : 150_000_000)
+            XCTAssertLessThan((most-before)/1_048_576,50,"MB kept while reading 150 MB")
+        }
+    }
 }
 
 extension ProcessTests {

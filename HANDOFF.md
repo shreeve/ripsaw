@@ -4,7 +4,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## State
 
-- **v0.5.5 is released** (2026-12-22). It goes to pup first, then pop, dude and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
+- **v0.5.6 is released** (2026-12-23), and all four hosts run it. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
 - **What v0.5.0 adds:**
   - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.6** (2026-12-23): the Mac app leaked every watch block it read; `Child.drain` now has an autorelease pool per read, and `testLongWatchReleasesMemory` guards it. No Go changes.
 - **v0.5.5** (2026-12-22): `set --job` limits kept in `state.json`, wait reasons in history, two-step start for fan-out chunks. Review and the memory-queue study: `~/Documents/Ripsaw-tests/v055/`. The study's bounded turn (`memory-queue.patch` there) is not taken: no live case yet, and more large runs waited over 2 h.
 - **v0.5.4** (2026-12-22): a run's tasks have memory reserved as a group once it has 20 clean tasks of its own and its job 50; quick small tasks may pass the memory queue; the app offers Relaunch when `ripsaw update` replaced it; sizes read MB and GB. Reviews and evidence: `~/Documents/Ripsaw-tests/v054/`.
 - **v0.5.3 is released** (2026-12-21): an unmeasured one-task run is charged its job's learned CPU while it ramps (to 80% of the learned median or 30 s), and the next start of that job waits only when the learned figure does not fit; status names the run holding the memory turn with a set-aside breakdown; a low-disk warning (below the reserve, 5 GB by default) in status, the feed and the app; RUNNERS.md lessons on thread caps, job names and load tests. Notes and review: `~/Documents/Ripsaw-tests/v053/`.

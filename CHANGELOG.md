@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.6 — 2026-12-23
+
+- **Mac app: memory no longer grows while it is open.** The app kept every block of live updates it read, about 2.5 GB an hour with four hosts, and reached 7.3 GB in three hours. It now releases each one after reading it. The command line and pool are unchanged.
+
 ## v0.5.5 — 2026-12-22
 
 - **`set --job` limits survive a reboot or crash.** They are kept in `state.json` until set to `none`; before, only `ripsaw update` kept them, and a restarted pool ran without them. Going back to v0.5.4 is safe, but it drops the limits from the file at its next save.

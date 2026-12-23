@@ -132,16 +132,21 @@ final class Child: @unchecked Sendable {
         done.enter()
         DispatchQueue.global().async { [self] in
             defer { done.leave() }
-            while let bytes = try? err.fileHandleForReading.read(upToCount: 4096), !bytes.isEmpty {
+            while autoreleasepool(invoking: {
+                guard let bytes = try? err.fileHandleForReading.read(upToCount: 4096), !bytes.isEmpty else { return false }
                 diagnostic.append(bytes.prefix(max(0,4096-diagnostic.count)))
-            }
+                return true
+            }) {}
         }
         do {
-            while true {
+            // A watch reads for as long as the app is open. Without a pool per
+            // read, every block and decoded line stayed in memory until it ended.
+            while try autoreleasepool(invoking: {
                 let block = output.fileHandleForReading.availableData
-                if block.isEmpty { break }
+                if block.isEmpty { return false }
                 try handle(block)
-            }
+                return true
+            }) {}
         } catch {
             stop()
             process.waitUntilExit()
