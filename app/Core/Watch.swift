@@ -502,7 +502,7 @@ struct CPUTrend {
             // filled again as the chart scrolled. An absent label still is zero.
             var held = SIMD8<Double>.zero
             var end = first + 1
-            while end < samples.count && !history.breaks.contains(readings[end].id)
+            while end < samples.count && !history.breaks.contains(readings[end].seq)
                     && (samples[end].host == nil) == (samples[first].host == nil) {
                 end += 1
             }
@@ -806,7 +806,10 @@ struct History {
     // A gridline on every label. The baseline is always drawn.
     var cpuGridTicks: [Int] { cpuTicks.first == 0 ? cpuTicks : [0] + cpuTicks }
     private(set) var values: [Reading] = []
-    private(set) var breaks = Set<String>()
+    /// How many of the oldest readings are slimmed.
+    private var slimmed = 0
+    /// Readings that follow a gap, by seq. A new stream starts a new History.
+    private(set) var breaks = Set<Int>()
     private var starts: [(count: UInt64, time: TimeInterval)] = []
     private var interrupted = false
     private(set) var observedSince: Int?
@@ -905,7 +908,7 @@ struct History {
         }
         cpuScale = max(cpuScale,r.pool.budget,r.system.host?.cpus ?? 0)
         clock.receive(stamp:r.stamp,uptime:uptime)
-        if interrupted { breaks.insert(r.id); interrupted = false }
+        if interrupted { breaks.insert(r.seq); interrupted = false }
         transition(r.pool.solo, at: r.stamp)
         // Cache the owner's confirmed start across retries and label merges.
         if soloTimer == nil, let owner = r.pool.solo, owner.exclusive,
@@ -930,9 +933,18 @@ struct History {
         } else { starts.removeAll() }
         if let release = released, r.stamp - release.stamp > 15_000 { released = nil }
         while phases.count > 1 && phases[1].stamp < r.stamp-900_000 { phases.removeFirst() }
-        values.append(r)
+        // Only the caller wants the ticks. pace(for:) looks back 60 s at each
+        // run's progress; nothing older needs it.
+        var kept = r
+        if kept.cpuTicks != nil { kept.cpuTicks = nil }
+        values.append(kept)
         while values.count > 3601 || (values.first?.stamp ?? r.stamp) < r.stamp - 900_000 {
-            breaks.remove(values.removeFirst().id)
+            breaks.remove(values.removeFirst().seq)
+            slimmed = max(0,slimmed-1)
+        }
+        while slimmed < values.count && values[slimmed].stamp < r.stamp - 65_000 {
+            values[slimmed].slim()
+            slimmed += 1
         }
         return r
     }
@@ -944,7 +956,7 @@ extension History {
     var dataGaps: [(start: Int, end: Int)] {
         guard !breaks.isEmpty else { return [] }
         return values.indices.dropFirst().compactMap { i in
-            breaks.contains(values[i].id) ? (values[i-1].stamp, values[i].stamp) : nil
+            breaks.contains(values[i].seq) ? (values[i-1].stamp, values[i].stamp) : nil
         }
     }
 
@@ -958,7 +970,7 @@ extension History {
         for r in values.reversed() where r.stamp <= end {
             if r.stamp <= end - 2000 { break }
             if let v = value(r) { sum += v; n += 1 }
-            if breaks.contains(r.id) { break }
+            if breaks.contains(r.seq) { break }
         }
         return n > 0 ? sum / Double(n) : value(latest)
     }
@@ -975,7 +987,7 @@ extension History {
         for r in values.reversed() {
             if r.stamp < end - 60_000 { break }
             if let v = cpus(r) { return v }
-            if breaks.contains(r.id) { break }
+            if breaks.contains(r.seq) { break }
         }
         return nil
     }
@@ -1002,7 +1014,7 @@ extension History {
             span = age
             delta = completed - prior.completed
             if delta > 0 { lastChange = min(age,lastChange) }
-            if breaks.contains(row.id) { break }
+            if breaks.contains(row.seq) { break }
         }
         guard span >= 10_000, delta >= 3, lastChange <= 15_000 else { return nil }
         let rate = 1000 * Double(delta) / Double(span)

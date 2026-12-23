@@ -268,6 +268,27 @@ struct InputProgress: Codable, Story {
     }
 }
 
+/// An optional kept behind a reference, so a row without one stays small.
+/// JSON reads and writes it as the plain optional.
+@propertyWrapper
+struct Boxed<Value: Codable>: Codable {
+    private final class Box { var value: Value; init(_ value: Value) { self.value = value } }
+    private var box: Box?
+    init(wrappedValue: Value?) { box = wrappedValue.map(Box.init) }
+    init(from decoder: Decoder) throws { box = Box(try Value(from: decoder)) }
+    func encode(to encoder: Encoder) throws { try box?.value.encode(to: encoder) }
+    var wrappedValue: Value? {
+        get { box?.value }
+        set { box = newValue.map(Box.init) }
+    }
+}
+extension KeyedDecodingContainer {
+    func decode<T>(_: Boxed<T>.Type, forKey key: Key) throws -> Boxed<T> { Boxed(wrappedValue: try decodeIfPresent(T.self, forKey: key)) }
+}
+extension KeyedEncodingContainer {
+    mutating func encode<T>(_ value: Boxed<T>, forKey key: Key) throws { try encodeIfPresent(value.wrappedValue, forKey: key) }
+}
+
 struct Group: Codable, Identifiable {
     let label: String
     var jobs = 0, live = 0, queued = 0
@@ -276,7 +297,7 @@ struct Group: Codable, Identifiable {
     var cpus_measured: Double? = nil
     var holds: [String:Int] = [:]
     var other: Bool?
-    var progress: InputProgress?
+    @Boxed var progress: InputProgress?
     var band: Int?
     var member: Bool?
     /// The live limit the label's jobs share, from newer feeds.
@@ -508,15 +529,49 @@ struct DiskLow: Codable, Equatable {
 }
 
 // Full details only live in the current snapshot. History keeps small projections.
+/// One sample of a host. The chart keeps 3,600 of these per host and the array
+/// is copied with each new one, so the figures sit behind one reference: a copy
+/// is a pointer, and a change copies this reading's figures only if shared.
 struct Reading: Identifiable {
+    private final class Figures {
+        var pool: Pool, groups: [Group], system: Metrics, cpuTicks: CPUTicks?
+        init(_ pool: Pool, _ groups: [Group], _ system: Metrics, _ cpuTicks: CPUTicks?) {
+            self.pool = pool; self.groups = groups; self.system = system; self.cpuTicks = cpuTicks
+        }
+    }
     let stream: String
     let seq: Int
     let stamp: Int
-    var pool: Pool
-    var groups: [Group]
-    var system: Metrics
+    private var figures: Figures
+
+    init(stream: String, seq: Int, stamp: Int, pool: Pool, groups: [Group], system: Metrics, cpuTicks: CPUTicks? = nil) {
+        self.stream = stream; self.seq = seq; self.stamp = stamp
+        figures = Figures(pool,groups,system,cpuTicks)
+    }
+    private mutating func own() {
+        if !isKnownUniquelyReferenced(&figures) {
+            figures = Figures(figures.pool,figures.groups,figures.system,figures.cpuTicks)
+        }
+    }
+    var pool: Pool { get { figures.pool } _modify { own(); yield &figures.pool } }
+    var groups: [Group] { get { figures.groups } _modify { own(); yield &figures.groups } }
+    var system: Metrics { get { figures.system } _modify { own(); yield &figures.system } }
     /// The host's per-CPU ticks from the feed (cpu_ticks), if it sends them.
-    var cpuTicks: CPUTicks? = nil
+    var cpuTicks: CPUTicks? { get { figures.cpuTicks } _modify { own(); yield &figures.cpuTicks } }
+
+    /// Drops what only the latest minute's readings are asked for: each job's
+    /// progress and its list of runs, up to 40 of them. The chart and its
+    /// tooltip need names and CPUs.
+    mutating func slim() {
+        own()
+        for i in figures.groups.indices {
+            figures.groups[i].progress = nil
+            figures.groups[i].facts = nil
+            figures.groups[i].holds = [:]
+        }
+        figures.pool.label_limits = nil
+        figures.pool.project_weights = nil
+    }
     var id: String { "\(stream):\(seq)" }
     var date: Date { Date(timeIntervalSince1970: Double(stamp) / 1000) }
     var phase: String { pool.solo?.state ?? "shared" }

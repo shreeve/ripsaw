@@ -137,13 +137,122 @@ private final class PlotPipeline {
     """
 }
 
+/// Lets a chart's own views follow the clock between SwiftUI updates.
+struct Drift {
+    let clock: ChartClock
+    /// How far the live edge trails the newest reading, in seconds.
+    func delay(end: Int) -> Double { (Double(end) - clock.end(at:ProcessInfo.processInfo.systemUptime))/1000 }
+}
+
+/// A view that moves on the shared tick while it has a Drift.
+@MainActor
+private protocol Drifting: NSView {
+    func drift()
+}
+
+/// One 10 Hz timer for every drifting view, so they move in the same frame.
+/// It runs only while a view drifts.
+@MainActor
+private final class Ticker {
+    static let shared = Ticker()
+    private let views = NSHashTable<NSView>.weakObjects()
+    private var timer: Timer?
+
+    func set(_ view: NSView & Drifting, moving: Bool) {
+        if moving { views.add(view) } else { views.remove(view) }
+        if moving && timer == nil {
+            let step = 1.0/10
+            let next = ((Date().timeIntervalSinceReferenceDate/step).rounded(.down)+1)*step
+            let timer = Timer(fire:Date(timeIntervalSinceReferenceDate:next),interval:step,repeats:true) { _ in
+                MainActor.assumeIsolated { Ticker.shared.tick() }
+            }
+            // Common modes: the chart keeps moving while a menu is open.
+            RunLoop.main.add(timer,forMode:.common)
+            self.timer = timer
+        }
+    }
+
+    private func tick() {
+        // A view taken out of its window stops here; SwiftUI sets it again if it returns.
+        for view in views.allObjects where view.window == nil { views.remove(view) }
+        guard views.count > 0 else { timer?.invalidate(); timer = nil; return }
+        for case let view as Drifting in views.allObjects { view.drift() }
+    }
+}
+
+/// The dot at the newest point of the top trace.
+struct TipDot: NSViewRepresentable {
+    let track: PlotTrack
+    let scale: ChartTimeScale
+    let delay: Double
+    let end: Int
+    let drift: Drift?
+    let ring: Color
+    let diameter: CGFloat
+
+    final class Dot: NSView, Drifting {
+        private let fill = CALayer(), ring = CALayer()
+        private var dot: TipDot?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point:NSPoint) -> NSView? { nil }
+        override init(frame:NSRect) {
+            super.init(frame:frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            // The ring is centered on the circle's edge, as a stroke is.
+            layer?.addSublayer(fill)
+            layer?.addSublayer(ring)
+        }
+        required init?(coder:NSCoder) { nil }
+        override func layout() { super.layout(); drift() }
+
+        func show(_ dot:TipDot,in environment:EnvironmentValues) {
+            self.dot = dot
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let width = 1.6, outer = dot.diameter + width
+            fill.bounds = CGRect(x:0,y:0,width:dot.diameter,height:dot.diameter)
+            fill.cornerRadius = dot.diameter/2
+            fill.backgroundColor = dot.track.color.resolve(in:environment).cgColor
+            ring.bounds = CGRect(x:0,y:0,width:outer,height:outer)
+            ring.cornerRadius = outer/2
+            ring.borderWidth = width
+            ring.borderColor = dot.ring.resolve(in:environment).cgColor
+            CATransaction.commit()
+            place(dot.delay)
+        }
+        func drift() {
+            guard let dot else { return }
+            place(dot.drift?.delay(end:dot.end) ?? dot.delay)
+        }
+        private func place(_ delay:Double) {
+            guard let dot else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let point = dot.track.tip(scale:dot.scale,delay:delay,size:bounds.size)
+            fill.isHidden = point == nil
+            ring.isHidden = point == nil
+            if let point { fill.position = point; ring.position = point }
+            CATransaction.commit()
+        }
+    }
+    func makeNSView(context:Context) -> Dot { Dot(frame:.zero) }
+    func updateNSView(_ view:Dot,context:Context) {
+        view.show(self,in:context.environment)
+        Ticker.shared.set(view,moving:drift != nil)
+    }
+}
+
 private struct MetalPlot: NSViewRepresentable {
     let engine: PlotPipeline
     let mesh: PlotMesh
     let scale: ChartTimeScale
     let delay: Double
-    private final class Surface: MTKView, MTKViewDelegate {
+    let end: Int
+    let drift: Drift?
+    private final class Surface: MTKView, MTKViewDelegate, Drifting {
         var render: ((Surface) -> Void)?
+        func drift() { if !bounds.isEmpty { draw() } }
         private var tintKey: ([Color],ColorScheme,ColorSchemeContrast)?
         private var tintCache: [SIMD4<Float>] = []
         func draw(in view:MTKView) { render?(self) }
@@ -180,6 +289,7 @@ private struct MetalPlot: NSViewRepresentable {
         let environment = context.environment
         (view as? Surface)?.render = { render($0,environment:environment) }
         if !view.bounds.isEmpty { view.draw() }
+        if let view = view as? Surface { Ticker.shared.set(view,moving:drift != nil) }
     }
 
     private func render(_ view:Surface,environment:EnvironmentValues) {
@@ -190,6 +300,8 @@ private struct MetalPlot: NSViewRepresentable {
               let encoder = command.makeRenderCommandEncoder(descriptor:pass) else { return }
         encoder.setRenderPipelineState(engine.pipeline)
         let width = drawable.texture.width
+        // SwiftUI computed `delay` when it built this view; a tick is later.
+        let delay = drift?.delay(end:end) ?? self.delay
         let viewport = SIMD4<Float>(Float(size.width),Float(size.height),1/Float(width),0)
         // One upload per surface. The command buffer retains it until the GPU
         // finishes, so resizing or switching hosts never mutates a live frame.
@@ -238,10 +350,14 @@ struct ProjectedTraces: View {
     let mesh: PlotMesh
     let scale: ChartTimeScale
     let delay: Double
+    let end: Int
+    let drift: Drift?
+    /// Without a Metal device the traces are a Canvas, which only SwiftUI moves.
+    static var canDrift: Bool { PlotPipeline.shared != nil }
     @Environment(\.displayScale) private var displayScale
     var body: some View {
         if let renderer = PlotPipeline.shared {
-            MetalPlot(engine:renderer,mesh:mesh,scale:scale,delay:delay)
+            MetalPlot(engine:renderer,mesh:mesh,scale:scale,delay:delay,end:end,drift:drift)
         } else {
             // Keep the same time mapping on machines without a Metal device.
             Canvas { ctx,size in

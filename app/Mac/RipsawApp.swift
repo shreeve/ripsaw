@@ -13,12 +13,14 @@ struct RipsawApp: App {
             // for every control in the window (Keyboard navigation on).
             Dashboard(m:model,updates:updates)
                 .modifier(KeyboardFocusRings())
+                .modifier(CatchUp(m:model))
                 .onAppear {
                     model.applyAppearance()
                     #if DEBUG
                     model.sizePreviewWindow()
                     #endif
                     model.ensureStarted()
+                    Presence.shared.watch()
                     Updates.catchUpCLI(model.endpoint.executable)
                     // With keyboard navigation on, AppKit focuses the first
                     // control (the theme menu) and rings it. Start with no
@@ -27,7 +29,6 @@ struct RipsawApp: App {
                         NSApp.windows.first { $0.canBecomeMain }?.makeFirstResponder(nil)
                     }
                 }
-
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.shutdown() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)) { _ in model.sleep() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in model.wake() }
@@ -90,12 +91,12 @@ struct RipsawApp: App {
         MenuBarExtra {
             Tray(m:model)
         } label: {
-            if model.session.solo?.exclusive == true {
-                Label(model.session.stale ? "SOLO ?" : "SOLO",systemImage:"lock.fill").labelStyle(.titleAndIcon)
+            if model.standing.solo?.exclusive == true {
+                Label(model.standing.stale ? "SOLO ?" : "SOLO",systemImage:"lock.fill").labelStyle(.titleAndIcon)
             } else {
                 // The app icon as a template: the rounded square with its R cut out.
                 // Dimmed while the connection is stale.
-                Image("MenuIcon").opacity(model.session.stale ? 0.4 : 1).accessibilityLabel("Ripsaw")
+                Image("MenuIcon").opacity(model.standing.stale ? 0.4 : 1).accessibilityLabel("Ripsaw")
             }
         }.menuBarExtraStyle(.window)
     }
@@ -220,48 +221,30 @@ struct Tool: View {
     }
 }
 
+/// Draws what arrived while no window could be seen. A modifier, so the
+/// app's root doesn't depend on it and rebuild the window.
+private struct CatchUp: ViewModifier {
+    let m: Monitor
+    func body(content: Content) -> some View {
+        content.onChange(of:Presence.shared.visible) { if Presence.shared.visible { m.show() } }
+    }
+}
+
+/// The window's frame. Reads no `session`, so a reading leaves the header alone.
 struct Dashboard: View {
     @Bindable var m: Monitor
     let updates: Updates
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
+        let _ = m.look
         GeometryReader { geo in
             let narrow = geo.size.width < ui(1070)
             VStack(spacing:ui(0)) {
                 header(narrow)
                 RelaunchBar(updates:updates)
-                if let r = m.current {
-                    HStack(spacing:ui(0)) {
-                        Overview(m:m,r:r)
-                        if !narrow {
-                            Ink.line.frame(width:ui(1))
-                            Machine(m:m,r:r).frame(width:ui(341))
-                        }
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                } else if m.session.message == "No running pool" && !m.paused {
-                    // No pool is the normal idle state: an idle pool exits, and
-                    // none runs after a reboot until the first run starts one.
-                    ContentUnavailableView {
-                        Label("Ripsaw is idle",systemImage:"moon.zzz").foregroundStyle(Ink.muted)
-                    } description: {
-                        Text("It starts with the next run, and this window follows it then.").foregroundStyle(Ink.muted)
-                    } actions: {
-                        Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill())
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                } else {
-                    ContentUnavailableView {
-                        Label(m.endpoint.name,systemImage:"waveform.path.ecg")
-                    } description: {
-                        Text(m.session.message)
-                    } actions: {
-                        Button(m.paused ? "Resume telemetry" : "Reconnect") {
-                            if m.paused { m.resume() } else { m.start() }
-                        }.buttonStyle(Pill())
-                        Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill(primary:true))
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                }
-                footer(narrow).overlay(alignment:.top) { Ink.line.frame(height:ui(1)) }
+                Pane(m:m,narrow:narrow)
+                Footer(m:m,narrow:narrow).overlay(alignment:.top) { Ink.line.frame(height:ui(1)) }
             }
             .foregroundStyle(Ink.main).font(.system(size:ui(13))).monospacedDigit().buttonStyle(.plain)
             .background(Ink.paper)
@@ -366,8 +349,52 @@ struct Dashboard: View {
         }
         .contentShape(Capsule())
     }
+}
 
-    func footer(_ narrow: Bool) -> some View {
+/// The readings, or why there are none.
+private struct Pane: View {
+    @Bindable var m: Monitor
+    let narrow: Bool
+    var body: some View {
+        let _ = m.look
+        if let r = m.current {
+            HStack(spacing:ui(0)) {
+                Overview(m:m,r:r)
+                if !narrow {
+                    Ink.line.frame(width:ui(1))
+                    Machine(m:m,r:r).frame(width:ui(341))
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else if m.session.message == "No running pool" && !m.paused {
+            // No pool is the normal idle state: an idle pool exits, and
+            // none runs after a reboot until the first run starts one.
+            ContentUnavailableView {
+                Label("Ripsaw is idle",systemImage:"moon.zzz").foregroundStyle(Ink.muted)
+            } description: {
+                Text("It starts with the next run, and this window follows it then.").foregroundStyle(Ink.muted)
+            } actions: {
+                Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill())
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else {
+            ContentUnavailableView {
+                Label(m.endpoint.name,systemImage:"waveform.path.ecg")
+            } description: {
+                Text(m.session.message)
+            } actions: {
+                Button(m.paused ? "Resume telemetry" : "Reconnect") {
+                    if m.paused { m.resume() } else { m.start() }
+                }.buttonStyle(Pill())
+                Button("Connection…") { m.sheet = .settings }.buttonStyle(Pill(primary:true))
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+}
+
+private struct Footer: View {
+    @Bindable var m: Monitor
+    let narrow: Bool
+    var body: some View {
+        let _ = m.look
         HStack(spacing:ui(12)) {
             let locked = m.session.solo?.exclusive == true
             if locked, let solo = m.session.solo {

@@ -34,45 +34,88 @@ enum CPUStyle: String { case stacked, heatmap }
 
 enum Trace { case cpu, disk, network, memory }
 
-/// The clock advances the traces and resamples activity under fixed cells.
-/// The trace mesh and live counters still update at the observer cadence.
-struct ScrollingChart<Content: View>: View {
-    let clock: ChartClock
-    @ViewBuilder var content: (Double) -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var phase
-    @State private var appActive = true
+/// Whether the app is in front, and whether any of its windows can be seen.
+/// macOS counts a window as unseen when it is closed, minimized or fully
+/// covered, on another Space, or while the display sleeps.
+@MainActor @Observable
+final class Presence {
+    static let shared = Presence()
+    private(set) var active = true
+    private(set) var visible = true
+    @ObservationIgnored private var watching = false
 
-    var body: some View {
-        let paused = reduceMotion || !clock.running || phase == .background
-        // Redraws are nearly all of the app's GPU time, which grows with the
-        // rate. 10 Hz in front steps the live end about a point and a half;
-        // behind another app, 4 Hz matches the pool's readings. Both divide
-        // 60 and 120 Hz, so frames land evenly.
-        let interval = appActive ? 1.0/10 : 1.0/4
-        TimelineView(Ticks(interval:interval,paused:paused)) { _ in
-            let now = ProcessInfo.processInfo.systemUptime
-            content(paused ? Double(clock.latest) : clock.end(at:now))
+    func watch() {
+        guard !watching else { return }
+        watching = true
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification,NSApplication.didResignActiveNotification,
+                     NSApplication.didHideNotification,NSApplication.didUnhideNotification,
+                     NSWindow.didChangeOcclusionStateNotification,NSWindow.didBecomeKeyNotification,
+                     NSWindow.didMiniaturizeNotification,NSWindow.didDeminiaturizeNotification,
+                     NSWindow.willCloseNotification] {
+            // Read the state on the next turn: willClose arrives before the change.
+            center.addObserver(forName:name,object:nil,queue:.main) { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { Presence.shared.update() } }
+            }
         }
-        .onAppear { appActive = NSApp.isActive }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in appActive = false }
+        update()
     }
 
-    /// Ticks on one clock-aligned grid, so every chart redraws in the same
-    /// display frame. Each chart on its own phase redraws the whole window.
-    private struct Ticks: TimelineSchedule {
-        let interval: TimeInterval
-        let paused: Bool
-        func entries(from start:Date, mode:TimelineScheduleMode) -> AnyIterator<Date> {
-            // Out of view, as for an animation schedule, a slow tick is enough.
-            let step = mode == .lowFrequency ? 1 : interval
-            let t = start.timeIntervalSinceReferenceDate
-            var next: Date? = paused ? start : Date(timeIntervalSinceReferenceDate:(t/step).rounded(.down)*step)
-            return AnyIterator {
-                defer { next = paused ? nil : next?.addingTimeInterval(step) }
-                return next
-            }
+    /// Also called with each reading while hidden, so a notification that
+    /// never came can't leave a window in view frozen.
+    func update() {
+        let front = NSApp.isActive
+        // The menu bar icon has a window too, always on screen. Tell it by its
+        // height, so the icon's panel still counts.
+        let seen = NSApp.windows.contains { $0.frame.height > 60 && $0.isVisible && $0.occlusionState.contains(.visible) }
+        if active != front { active = front }
+        if visible != seen { visible = seen }
+    }
+}
+
+/// The clock advances the traces and resamples activity under fixed cells.
+/// The trace mesh and live counters still update at the observer cadence.
+///
+/// Each tick lays out the whole window to move the traces a point. When
+/// nothing else in the plot moves (`tracesOnly`), the content gets a Drift
+/// instead and its Metal view slides the traces and the dot by itself.
+struct ScrollingChart<Content: View>: View {
+    let clock: ChartClock
+    let tracesOnly: Bool
+    @ViewBuilder var content: (Double,Drift?) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    private var presence: Presence { .shared }
+
+    var body: some View {
+        let paused = reduceMotion || !clock.running || phase == .background || !presence.visible
+        // Every tick redraws the whole window. 10 Hz in front steps the live
+        // end about a point and a half and divides 60 and 120 Hz, so frames
+        // land evenly. Behind another app each reading, four a second, already
+        // redraws the chart at the current time, so ticks on top would only
+        // double the work; one a second keeps it moving if readings stop.
+        let drift = tracesOnly && !paused && presence.active ? Drift(clock:clock) : nil
+        let interval = presence.active && drift == nil ? 1.0/10 : 1
+        TimelineView(Ticks(interval:interval,paused:paused)) { _ in
+            let now = ProcessInfo.processInfo.systemUptime
+            content(paused ? Double(clock.latest) : clock.end(at:now),drift)
+        }
+    }
+}
+
+/// Ticks on one clock-aligned grid, so every chart redraws in the same
+/// display frame. Each chart on its own phase redraws the whole window.
+struct Ticks: TimelineSchedule {
+    let interval: TimeInterval
+    let paused: Bool
+    func entries(from start:Date, mode:TimelineScheduleMode) -> AnyIterator<Date> {
+        // Out of view, as for an animation schedule, a slow tick is enough.
+        let step = mode == .lowFrequency ? 1 : interval
+        let t = start.timeIntervalSinceReferenceDate
+        var next: Date? = paused ? start : Date(timeIntervalSinceReferenceDate:(t/step).rounded(.down)*step)
+        return AnyIterator {
+            defer { next = paused ? nil : next?.addingTimeInterval(step) }
+            return next
         }
     }
 }
@@ -116,10 +159,14 @@ struct Plot: View {
                         : rateTracks(points,ceiling:ceiling,end:end)
                     let mesh = PlotMesh(tracks,cpu:cpu)
                     let bands = cpu ? zip(points,points.dropFirst()).filter { pair in
-                        (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.id)
+                        (pair.0.pool.solo?.exclusive == true || pair.0.phase == "draining") && !history.breaks.contains(pair.1.seq)
                     } : []
-                    ScrollingChart(clock:history.clock) { cursor in
-                        frame(cursor:cursor,size:size,scale:scale,gridAges:gridAges,tracks:tracks,mesh:mesh,bands:bands,
+                    // Solo spans, gaps, the solo badge, heatmap cells and a marker
+                    // on a reading are drawn by SwiftUI and move with the traces.
+                    let still = ProjectedTraces.canDrift && (!cpu || style != .heatmap) && bands.isEmpty && history.dataGaps.isEmpty
+                        && (!cpu || history.released == nil) && selected == nil && hover == nil
+                    ScrollingChart(clock:history.clock,tracesOnly:still) { cursor, drift in
+                        frame(cursor:cursor,drift:drift,size:size,scale:scale,gridAges:gridAges,tracks:tracks,mesh:mesh,bands:bands,
                               points:points,selected:selected,ceiling:ceiling,grid:grid,end:end)
                     }
                 }
@@ -254,7 +301,7 @@ struct Plot: View {
             for sample in points {
                 guard let v = value(sample) else { previous = nil; continue }
                 let point = SIMD4<Float>(Float(end-sample.stamp)/1000,Float(min(1,max(0,v/ceiling))),0,0)
-                if let previous, !history.breaks.contains(sample.id) {
+                if let previous, !history.breaks.contains(sample.seq) {
                     track.segments.append(PlotSegment(a:previous,b:point))
                 }
                 track.peak = max(track.peak,point.y)
@@ -452,13 +499,10 @@ extension Plot {
     }
 
     /// The dot at the newest point of the top trace. It alone may extend past the plot.
-    @ViewBuilder fileprivate func tipDot(tracks:[PlotTrack],scale:ChartTimeScale,delay:Double,size:CGSize) -> some View {
-        if cpu, let host = tracks.last, let point = host.tip(scale:scale,delay:delay,size:size) {
-            Circle().fill(host.color)
-                .overlay(Circle().stroke(host.heatmapLine ? .white : Ink.paper,lineWidth:1.6))
-                .frame(width:ui(8),height:ui(8))
-                .position(x:point.x,y:point.y)
-                .allowsHitTesting(false)
+    @ViewBuilder fileprivate func tipDot(tracks:[PlotTrack],scale:ChartTimeScale,delay:Double,end:Int,drift:Drift?) -> some View {
+        if cpu, let host = tracks.last {
+            TipDot(track:host,scale:scale,delay:delay,end:end,drift:drift,
+                   ring:host.heatmapLine ? .white : Ink.paper,diameter:ui(8)).allowsHitTesting(false)
         }
     }
 
@@ -484,7 +528,7 @@ extension Plot {
     }
 
     /// One frame of the scrolling plot at `cursor`: grid, traces, heatmap and hover.
-    fileprivate func frame(cursor:Double,size:CGSize,scale:ChartTimeScale,gridAges:[Int],tracks:[PlotTrack],
+    fileprivate func frame(cursor:Double,drift:Drift?,size:CGSize,scale:ChartTimeScale,gridAges:[Int],tracks:[PlotTrack],
                            mesh:PlotMesh,bands:[(Reading,Reading)],points:[Reading],selected:Reading?,
                            ceiling:Double,grid:[Double],end:Int) -> some View {
         let gridEnd = Int(cursor.rounded())
@@ -496,7 +540,7 @@ extension Plot {
             if style == .heatmap {
                 Heatmap(columns:tiles,ceiling:ceiling,cursor:Double(gridEnd),scale:scale,dark:colors == .dark)
             }
-            ProjectedTraces(mesh:mesh,scale:scale,delay:delay).allowsHitTesting(false)
+            ProjectedTraces(mesh:mesh,scale:scale,delay:delay,end:end,drift:drift).allowsHitTesting(false)
             Canvas { ctx,size in drawOverlay(ctx,size:size,cursor:cursor,scale:scale,points:points,ceiling:ceiling,marker:marker) }
             if style == .heatmap && (tiles.isEmpty || unavailable) {
                 Text(unavailable ? "Per-CPU readings unavailable" : "Measuring individual CPUs…")
@@ -510,7 +554,7 @@ extension Plot {
                 hoverY = p.y
             } else { hover = nil; hoverY = nil }
         }
-        .overlay(alignment:.topLeading) { tipDot(tracks:tracks,scale:scale,delay:delay,size:size) }
+        .overlay(alignment:.topLeading) { tipDot(tracks:tracks,scale:scale,delay:delay,end:end,drift:drift) }
         .overlay(alignment:.topLeading) {
             hoverReadout(marker:marker,selected:selected,points:points,tiles:tiles,size:size,
                          ceiling:ceiling,cursor:cursor,gridEnd:gridEnd,scale:scale)

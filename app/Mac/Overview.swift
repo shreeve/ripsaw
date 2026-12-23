@@ -351,7 +351,9 @@ private struct FinishedFade: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         if let time, !reduceMotion {
-            TimelineView(.animation(minimumInterval:1.0/60)) { _ in
+            // On the charts' ticks: each frame redraws the whole window, and a
+            // busy host always has a row fading.
+            TimelineView(Ticks(interval:1.0/10,paused:!Presence.shared.visible)) { _ in
                 let age = ProcessInfo.processInfo.systemUptime - time
                 content.opacity(min(1,max(0,2-age)))
             }
@@ -609,7 +611,7 @@ struct Machine: View {
                 let other = now?.other ?? max(0,cpus - idle)
                 // Retarget only the fills on each live tick. The figures stay exact,
                 // and a new host or stream starts at its own measured load.
-                let continuous = !m.session.stale && !m.session.history.breaks.contains(r.id)
+                let continuous = !m.session.stale && !m.session.history.breaks.contains(r.seq)
                 let motion: Animation? = continuous && !reduceMotion ? .smooth(duration:0.30) : nil
                 GeometryReader { geo in
                     ZStack(alignment:.leading) {

@@ -1382,4 +1382,67 @@ extension TelemetryTests {
             XCTAssertLessThan(worst,0.06,"percent \(percent)")
         }
     }
+
+    // Readings share their figures by reference; a copy must still be a copy.
+    func testReadingCopiesAreIndependent() {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:0,starts:nil)
+        let a = Reading(stream:"t",seq:1,stamp:1,pool:pool,groups:[Group(label:"a",cpus:1)],system:Metrics())
+        var b = a
+        b.groups[0].progress = InputProgress(total:4,done:1,failed:0,withdrawn:0,job_id:7)
+        b.pool.release = "x"
+        b.system.memory_available = 5
+        XCTAssertNil(a.groups[0].progress)
+        XCTAssertNil(a.pool.release)
+        XCTAssertNil(a.system.memory_available)
+        var g = b.groups[0]
+        g.progress?.name = "n"
+        XCTAssertNil(b.groups[0].progress?.name)
+        XCTAssertEqual(g.progress?.name,"n")
+        b.slim()
+        XCTAssertNil(b.groups[0].progress)
+        XCTAssertEqual(g.progress?.name,"n")
+    }
+
+    func testGroupProgressKeepsItsJSON() throws {
+        var g = Group(label:"a",cpus:1)
+        func json(_ g: Group) throws -> [String:Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(g)) as? [String:Any])
+        }
+        XCTAssertNil(try json(g)["progress"])
+        XCTAssertNil(try JSONDecoder().decode(Group.self,from:JSONEncoder().encode(g)).progress)
+        g.progress = InputProgress(total:4,done:1,failed:0,withdrawn:0,job_id:7)
+        XCTAssertEqual((try json(g)["progress"] as? [String:Any])?["done"] as? Int,1)
+        XCTAssertEqual(try JSONDecoder().decode(Group.self,from:JSONEncoder().encode(g)).progress?.job_id,7)
+        let null = #"{"label":"a","jobs":1,"live":1,"queued":0,"holds":{},"progress":null}"#
+        XCTAssertNil(try JSONDecoder().decode(Group.self,from:Data(null.utf8)).progress)
+    }
+
+    // Older readings drop each job's progress and runs. The last minute keeps
+    // them for the ETA, and the chart draws the same as from full readings.
+    func testHistorySlimsOldReadings() throws {
+        let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:5,starts:nil)
+        var history = History()
+        var last: Group?
+        for i in 0...4000 {
+            var p = InputProgress(total:9000,done:i,failed:0,withdrawn:0,job_id:7)
+            p.jobs = [InputProgress(total:4,done:1,failed:0,withdrawn:0,job_id:8)]
+            var g = Group(label:"a",jobs:1,live:1,queued:5,cpus:Double(i%7))
+            g.progress = p
+            last = g
+            let r = history.add(Reading(stream:"t",seq:i,stamp:1000+i*250,pool:pool,groups:[g],
+                                        system:Metrics(host:Host(cpus:10,busy:7,idle:3))),uptime:Double(i)/4)
+            XCTAssertNotNil(r.groups[0].progress?.jobs)
+        }
+        let end = try XCTUnwrap(history.values.last?.stamp)
+        XCTAssertGreaterThan(history.values.count,3500)
+        for r in history.values {
+            let age = end - r.stamp
+            if age <= 60_000 { XCTAssertNotNil(r.groups[0].progress?.jobs,"age \(age)") }
+            if age > 65_000 { XCTAssertNil(r.groups[0].progress,"age \(age)") }
+            XCTAssertEqual(r.groups[0].cpus,Double(r.seq%7))
+            XCTAssertEqual(r.pool.queued,5)
+            XCTAssertEqual(r.system.host?.busy,7)
+        }
+        XCTAssertEqual(try XCTUnwrap(history.pace(for:XCTUnwrap(last))).rate,4,accuracy:0.1)
+    }
 }

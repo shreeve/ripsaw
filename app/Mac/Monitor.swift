@@ -72,8 +72,12 @@ final class Monitor {
     var theme: Theme { didSet { UserDefaults.standard.set(theme.rawValue, forKey:"theme"); Theme.current = theme } }
 
     var current: Reading? { session.current }
-    var active: Bool { pending == nil && session.connected && !endpoint.remote && !busy }
-    var canSubmit: Bool { active || (pending == nil && !endpoint.remote && !busy && session.message == "No running pool") }
+    var standing: Standing { displayed.standing }
+    /// Size and theme. `ui()` and `themed()` read statics, which don't redraw a
+    /// view, so a view that reads no `session` reads this to follow a change.
+    var look: (size: Int, theme: Theme) { (viewSize,theme) }
+    var active: Bool { pending == nil && standing.connected && !endpoint.remote && !busy }
+    var canSubmit: Bool { active || (pending == nil && !endpoint.remote && !busy && standing.message == "No running pool") }
     var row: CGFloat { ui(46) }
     var jobRow: CGFloat { ui(37) }
     var font: CGFloat { ui(13) }
@@ -253,6 +257,12 @@ final class Monitor {
 
     func ensureStarted() { if feeds.isEmpty { syncFeeds() } }
 
+    /// A window can be seen again: draw what arrived meanwhile.
+    func show() {
+        displayed.show()
+        for feed in feeds.values { feed.show() }
+    }
+
     /// One card per configured host, in target order. The shown host uses the
     /// displayed session; every other host has its own feed already running.
     func hostCards(now: Date = Date()) -> [HostCard] {
@@ -428,22 +438,63 @@ final class Monitor {
 
 // One independent session, sampler and cancellation epoch per observed host.
 // Only the displayed session participates in SwiftUI observation.
+/// What the app's root shows: the menus, the header and the menu bar icon.
+/// Reading `session` there rebuilt the whole window four times a second.
+struct Standing: Equatable {
+    let stale, connected: Bool
+    let message: String
+    let solo: Solo?
+    init(_ s: Session) { stale = s.stale; connected = s.connected; message = s.message; solo = s.solo }
+}
+
 @MainActor
 @Observable
 private final class Feed {
-    var session = Session()
-    private(set) var processorHistory = [CPUInterval]()
+    /// The latest readings. Reading this always gives the newest. While no
+    /// window can be seen, changes wait and redraw nothing; `show()`
+    /// announces them. `standing` is announced either way.
+    var session: Session {
+        get { access(keyPath:\.session); return latest }
+        set {
+            if !Presence.shared.visible { Presence.shared.update() }
+            if Presence.shared.visible { withMutation(keyPath:\.session) { latest = newValue } }
+            else { latest = newValue; unseen = true }
+            let now = Standing(newValue)
+            if now != standing { standing = now }
+        }
+    }
+    /// Changes only when it differs, unlike `session` with every reading.
+    private(set) var standing = Standing(Session())
+    @ObservationIgnored private var latest = Session()
+    @ObservationIgnored private var unseen = false
+    func show() {
+        guard unseen else { return }
+        unseen = false
+        withMutation(keyPath:\.session) {}
+        withMutation(keyPath:\.processorHistory) {}
+    }
+    private(set) var processorHistory: [CPUInterval] {
+        get { access(keyPath:\.processorHistory); return intervals }
+        set {
+            if Presence.shared.visible { withMutation(keyPath:\.processorHistory) { intervals = newValue } }
+            else { intervals = newValue; unseen = true }
+        }
+    }
+    @ObservationIgnored private var intervals = [CPUInterval]()
     var processorFailure = false
 
     func record(_ interval: CPUInterval) {
-        if let last = processorHistory.last,
-           last.end > interval.start || last.loads.count != interval.loads.count {
-            processorHistory.removeAll()
+        // Work on the only copy, and announce the change once.
+        var list = intervals
+        intervals = []
+        if let last = list.last, last.end > interval.start || last.loads.count != interval.loads.count {
+            list.removeAll()
         }
-        processorHistory.append(interval)
-        while processorHistory.count > 3601 || (processorHistory.first?.end ?? interval.end) < interval.end - 900_000 {
-            processorHistory.removeFirst()
+        list.append(interval)
+        while list.count > 3601 || (list.first?.end ?? interval.end) < interval.end - 900_000 {
+            list.removeFirst()
         }
+        processorHistory = list
     }
     var endpoint: Endpoint
     var ready: (() -> Void)?
