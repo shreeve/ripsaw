@@ -767,6 +767,12 @@ struct ChartClock {
         let drift = correction * (uptime - lastArrival)
         return min(Double(latest), origin + drift + uptime * 1000 - Self.bufferMS)
     }
+
+    /// The live edge of a chart that steps with each reading instead of
+    /// scrolling. It keeps the same buffer: per-CPU ticks often trail their
+    /// overview by a reading, so an edge at the newest one leaves the last
+    /// heatmap cell short every time they do.
+    var settled: Double { running ? Double(latest) - Self.bufferMS : Double(latest) }
 }
 
 // An initial overview may arrive long after solo access was granted. The

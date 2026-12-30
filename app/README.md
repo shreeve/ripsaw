@@ -135,7 +135,8 @@ Near Now, a 550 ms smoothing radius and fixed 50 ms time steps let the
 line and its dot ease through changes together as new readings arrive.
 The numbers update immediately. A zero-bounce spring eases the CPU meter
 between samples on the same host and stream. Reduce Motion disables this
-animation and continuous scrolling.
+animation and continuous scrolling. The charts then step with each reading,
+behind the same 900 ms buffer.
 
 ## Jobs, runs and tasks
 

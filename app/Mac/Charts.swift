@@ -98,7 +98,7 @@ struct ScrollingChart<Content: View>: View {
         let interval = presence.active && drift == nil ? 1.0/10 : 1
         TimelineView(Ticks(interval:interval,paused:paused)) { _ in
             let now = ProcessInfo.processInfo.systemUptime
-            content(paused ? Double(clock.latest) : clock.end(at:now),drift)
+            content(paused ? clock.settled : clock.end(at:now),drift)
         }
     }
 }

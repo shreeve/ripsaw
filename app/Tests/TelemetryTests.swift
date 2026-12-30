@@ -794,6 +794,27 @@ final class ProcessorHistoryTests: XCTestCase {
         }
     }
 
+    // Without scrolling (Reduce Motion) the edge steps with each reading. The
+    // feed's ticks are level with the overview or one or two readings behind.
+    func testSteppedHeatmapKeepsItsLastCellWhenTicksTrail() throws {
+        let ages = CPUInterval.gridAges(width:762,scale:ChartTimeScale())
+        var clock = ChartClock()
+        var short = 0
+        for i in 0..<40 {
+            let stamp = 1_900_000+250*i
+            clock.receive(stamp:stamp,uptime:Double(i)/4)
+            let rows = [CPUInterval(start:1_000_000,end:stamp-250*(i%3),loads:[0.5])]
+            let edge = Int(clock.settled)
+            let cells = CPUInterval.columns(rows,latest:edge,ages:ages)
+            XCTAssertEqual(cells.count,ages.count-1)
+            XCTAssertEqual(cells.last?.end,edge)
+            if CPUInterval.columns(rows,latest:stamp,ages:ages).last?.end != stamp { short += 1 }
+        }
+        XCTAssertGreaterThan(short,0,"an edge at the newest reading would cut the cell")
+        clock.stop()
+        XCTAssertEqual(clock.settled,Double(clock.latest))
+    }
+
     func testHeatmapWidthAndTimeCoverageAcrossWarp() throws {
         let loads = [Float](repeating:0.25,count:96)
         let samples = (0..<3600).map { i in CPUInterval(start:1000000+250*i,end:1000250+250*i,loads:loads) }
