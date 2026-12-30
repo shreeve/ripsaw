@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.13 — unreleased
+
+- **Mac app: the CPU heatmap has the fastest cores at the bottom.** An M5 Pro numbers its six Super cores last, so they were the top rows, and it looked as if the slower cores filled up first. Rows are now grouped by kind of core, on Macs and on Intel hybrid Linux hosts, with an icon beside each kind: a bolt for the fast cores, a leaf for Efficiency and a battery for Low-power. Hover over a cell to see the CPU's number and kind. The host's pool needs this version too; other hosts keep the old order.
+
 ## v0.5.12 — 2026-12-30
 
 - **Mac: a busy job no longer counts as one CPU.** When a process in a job ran other programs and then turned into another one with `exec`, as a shell's `exec` or a tool that compiles and then runs does, Ripsaw lost the whole job's CPU reading until that process ended. It charged the job one CPU meanwhile, and could start too much other work.

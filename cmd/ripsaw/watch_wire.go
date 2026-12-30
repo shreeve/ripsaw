@@ -50,6 +50,9 @@ func (s *server) watchConn(conn *net.UnixConn, intervalMS int64) {
 		Version: buildVersion(), Release: releaseTag, Started: s.began.UnixMilli(), Hostname: host, OS: runtime.GOOS, Interval: intervalMS,
 		Capabilities: []string{"overview", "solo", "job_finished", "gap", "group_progress", "job_story", "job_detail", "after", "solo_cpus", "job_facts", "run_dir", "run_name", "cpu_ticks", "memory_turn", "disk_low"},
 	}}
+	if len(s.coreClasses) > 1 {
+		hello.CoreClasses = s.coreClasses
+	}
 	if hostRates {
 		hello.Capabilities = append(hello.Capabilities, "rates")
 	}

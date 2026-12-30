@@ -62,10 +62,12 @@ func (now Observation) Since(old Observation) *Demand {
 // Each attempt owns one probe. Concurrent clients share its last interval.
 type Probe func([]int) *Demand
 
-// CoreClass describes one hardware performance level, where available.
+// CoreClass describes one hardware performance level, where available, the
+// fastest first. CPUs are its logical CPU numbers, as CPUTicks counts them.
 // One second of CPU time costs the same on every core.
 type CoreClass struct {
 	Name     string `json:"name"`
 	Physical int    `json:"physical"`
 	Logical  int    `json:"logical"`
+	CPUs     []int  `json:"cpus,omitempty"`
 }

@@ -131,6 +131,7 @@ struct Plot: View {
     let timeScale: TimeScaleSetting
     var style = CPUStyle.stacked
     var processors: [CPUInterval] = []
+    var cores: [CoreClass] = []
     var unavailable = false
     @Environment(\.colorScheme) private var colors
     @State private var hoverY: CGFloat?
@@ -148,6 +149,7 @@ struct Plot: View {
         HStack(spacing:ui(12)) {
             if cpu {
                 cpuAxis(ticks,ceiling:ceiling,alignment:.trailing).frame(width:Self.leftAxisWidth)
+                    .overlay { if style == .heatmap { coreAxis(ceiling:ceiling) } }
                     .overlay(alignment:.bottomTrailing) { Text("CPUs").padding(.bottom,ui(9)) }
             }
             VStack(spacing:ui(0)) {
@@ -204,7 +206,7 @@ struct Plot: View {
                 return .handled
             }
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel((selected ?? points.last).map { readoutLines($0).joined(separator:", ") } ?? "No readings")
+            .accessibilityLabel((selected ?? points.last).map { (readoutLines($0) + [coreSummary].compactMap { $0 }).joined(separator:", ") } ?? "No readings")
     }
 
     // Align both scales with the plot's grid, excluding the time labels.
@@ -220,6 +222,44 @@ struct Plot: View {
         }
         .padding(.top,ui(10))
         .padding(.bottom,ui(31))
+    }
+
+    /// An icon beside each kind of core's rows.
+    private func coreAxis(ceiling:Double) -> some View {
+        GeometryReader { proxy in
+            let row = proxy.size.height/ceiling, width = ui(14)
+            ForEach(coreRows.kinds,id:\.rows.lowerBound) { kind in
+                if let icon = coreIcon(kind.name,fastest:kind.rows.lowerBound == 0) {
+                    let middle = Double(kind.rows.lowerBound+kind.rows.upperBound)/2
+                    Image(systemName:icon.name).font(.system(size:ui(icon.size),weight:.medium))
+                        .frame(width:width,height:Double(kind.rows.count)*row)
+                        .contentShape(Rectangle())
+                        .help("\(kind.rows.count) \(kind.name ?? "") CPUs")
+                        .position(x:width/2,y:proxy.size.height-middle*row)
+                }
+            }
+        }
+        .padding(.top,ui(10))
+        .padding(.bottom,ui(31))
+    }
+
+    private var coreRows: CoreRows { CoreRows(cores,count:processors.last?.loads.count ?? 0) }
+
+    /// Sized to look alike: the battery is far wider than the bolt.
+    private func coreIcon(_ name:String?,fastest:Bool) -> (name:String,size:CGFloat)? {
+        switch name {
+        case "Super": ("bolt.fill",11)
+        case "Performance": (fastest ? "bolt.fill" : "bolt",11)
+        case "Efficiency": ("leaf",10)
+        case "Low-power": ("battery.25percent",9)
+        default: nil
+        }
+    }
+
+    /// The icons in words, such as "6 Super, 12 Performance CPUs".
+    private var coreSummary: String? {
+        let kinds = coreRows.kinds.compactMap { kind in kind.name.map { "\(kind.rows.count) \($0)" } }
+        return style == .heatmap && !kinds.isEmpty ? kinds.joined(separator:", ") + " CPUs" : nil
     }
 
     private func readoutLines(_ r: Reading) -> [String] {
@@ -239,7 +279,7 @@ struct Plot: View {
         return lines
     }
 
-    private func cellDescription(_ tiles:[CPUInterval],at x:CGFloat,y:CGFloat?,size:CGSize,
+    private func cellDescription(_ tiles:[CPUInterval],rows:CoreRows,at x:CGFloat,y:CGFloat?,size:CGSize,
                                  ceiling:Double,cursor:Double,scale:ChartTimeScale) -> String? {
         guard style == .heatmap, let y, selectedID == nil, size.width > 0, size.height > 0 else { return nil }
         let stamp = cursor - scale.age(x:x/size.width)*1000
@@ -247,10 +287,10 @@ struct Plot: View {
         guard let tile = tiles.first(where:{ Double($0.start) <= stamp && Double($0.end) > stamp }) else {
             return "No per-CPU readings for this interval"
         }
-        guard tile.loads.indices.contains(i) else { return nil }
-        let load = tile.loads[i]
+        guard rows.cpus.indices.contains(i) else { return nil }
+        let load = tile.loads[rows.cpus[i]]
         let value = load.isFinite ? load.formatted(.percent.precision(.fractionLength(0))) + " busy" : "unavailable"
-        return "CPU \(i+1) · \(value) in this interval"
+        return "\(rows.label(i)) · \(value) in this interval"
     }
 
     private func readout(_ r: Reading,cell:String?) -> some View {
@@ -365,14 +405,15 @@ struct Plot: View {
 }
 
 /// One texel per processor for each visible interval.
-/// CPU 1 is at the bottom. Transparent texels mean no measurement.
+/// The first of `rows` is at the bottom. Transparent texels mean no measurement.
 private struct HeatColumn {
     let image: Image?
 
-    init(_ sample:CPUInterval,dark:Bool) {
+    init(_ sample:CPUInterval,rows:[Int],dark:Bool) {
         var bytes = [UInt8]()
         bytes.reserveCapacity(sample.loads.count*2)
-        for load in sample.loads.reversed() {
+        for cpu in rows.reversed() {
+            let load = sample.loads[cpu]
             let v = load.isFinite ? min(1,max(0,load)) : 0
             bytes.append(UInt8((dark ? 48 + 184*v : 238 - 186*v).rounded()))
             bytes.append(load.isFinite ? 255 : 0)
@@ -389,6 +430,7 @@ private struct HeatColumn {
 
 private struct Heatmap: View {
     let columns: [CPUInterval]
+    let rows: CoreRows
     let ceiling: Double
     let cursor: Double
     let scale: ChartTimeScale
@@ -402,7 +444,7 @@ private struct Heatmap: View {
                 size.width * scale.x(age:(cursor - Double(stamp))/1000)
             }
             for c in columns {
-                guard let image = HeatColumn(c,dark:dark).image else { continue }
+                guard let image = HeatColumn(c,rows:rows.cpus,dark:dark).image else { continue }
                 let start = x(c.start), end = x(c.end)
                 let gap = min(1.15,(end-start)*0.14)
                 let height = row*Double(c.loads.count)
@@ -413,6 +455,11 @@ private struct Heatmap: View {
                 var cuts = Path()
                 for i in 1..<Int(ceiling) {
                     cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-thickness/2,width:size.width,height:thickness))
+                }
+                // A wider gap sets off each kind of core.
+                let wide = min(3,row*0.35)
+                for i in rows.cuts {
+                    cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-wide/2,width:size.width,height:wide))
                 }
                 ctx.blendMode = .destinationOut
                 ctx.fill(cuts,with:.color(.white))
@@ -507,12 +554,12 @@ extension Plot {
     }
 
     /// The tooltip for the reading under the pointer or the selected one.
-    @ViewBuilder fileprivate func hoverReadout(marker:CGFloat?,selected:Reading?,points:[Reading],tiles:[CPUInterval],
+    @ViewBuilder fileprivate func hoverReadout(marker:CGFloat?,selected:Reading?,points:[Reading],tiles:[CPUInterval],rows:CoreRows,
                                               size:CGSize,ceiling:Double,cursor:Double,gridEnd:Int,
                                               scale:ChartTimeScale) -> some View {
         if let hover = marker, hover >= 0, hover <= size.width,
            let r = selected ?? nearest(points,hover,size.width,cursor,scale) {
-            readout(r,cell:cellDescription(tiles,at:hover,y:hoverY,size:size,
+            readout(r,cell:cellDescription(tiles,rows:rows,at:hover,y:hoverY,size:size,
                 ceiling:ceiling,cursor:Double(gridEnd),scale:scale))
                 .padding(ui(6))
                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:ui(6)))
@@ -533,12 +580,13 @@ extension Plot {
                            ceiling:Double,grid:[Double],end:Int) -> some View {
         let gridEnd = Int(cursor.rounded())
         let tiles = CPUInterval.columns(processors,latest:gridEnd,ages:gridAges)
+        let rows = coreRows
         let delay = (Double(end)-cursor)/1000
         let marker = selected.map { size.width * scale.x(age:(cursor-Double($0.stamp))/1000) } ?? hover
         return ZStack {
             Canvas { ctx,size in drawUnderlay(ctx,size:size,cursor:cursor,scale:scale,grid:grid,bands:bands) }
             if style == .heatmap {
-                Heatmap(columns:tiles,ceiling:ceiling,cursor:Double(gridEnd),scale:scale,dark:colors == .dark)
+                Heatmap(columns:tiles,rows:rows,ceiling:ceiling,cursor:Double(gridEnd),scale:scale,dark:colors == .dark)
             }
             ProjectedTraces(mesh:mesh,scale:scale,delay:delay,end:end,drift:drift).allowsHitTesting(false)
             Canvas { ctx,size in drawOverlay(ctx,size:size,cursor:cursor,scale:scale,points:points,ceiling:ceiling,marker:marker) }
@@ -556,7 +604,7 @@ extension Plot {
         }
         .overlay(alignment:.topLeading) { tipDot(tracks:tracks,scale:scale,delay:delay,end:end,drift:drift) }
         .overlay(alignment:.topLeading) {
-            hoverReadout(marker:marker,selected:selected,points:points,tiles:tiles,size:size,
+            hoverReadout(marker:marker,selected:selected,points:points,tiles:tiles,rows:rows,size:size,
                          ceiling:ceiling,cursor:cursor,gridEnd:gridEnd,scale:scale)
         }
     }

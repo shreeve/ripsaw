@@ -82,9 +82,13 @@ The chart switch remembers your selection across hosts. ⌘G (View → Show CPU 
 or Show Stacked CPU Chart) toggles it.
 
 - **Stacked** breaks down CPU use by workload color.
-- **Heatmap** puts one logical CPU in each row, numbered from 1 at the
-  bottom in OS order. Hover to see the average percentage busy for that
-  CPU and time slice. Darker cells indicate more work in Light mode.
+- **Heatmap** puts one logical CPU in each row. The fastest kind of core is at
+  the bottom, and each kind is in OS order, so a CPU never changes rows. A
+  wider gap separates the kinds, with an icon beside each: a filled bolt for
+  the fastest, an outlined bolt for a Mac's Performance cores below Super
+  ones, a leaf for Efficiency and a battery for Low-power. A host with one
+  kind of core, or a pool before v0.5.13, has plain OS order. Hover to see the
+  CPU's number and kind and the average percentage busy for that time slice. Darker cells indicate more work in Light mode.
   Brighter cells indicate more work in Dark mode. A blank means missing data.
   Hover over a gap in the grid to check whether the host total is still available.
   The grid stays fixed as time passes. Each cell averages measured activity

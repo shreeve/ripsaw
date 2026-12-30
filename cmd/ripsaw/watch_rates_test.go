@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -216,9 +217,10 @@ func TestWatchCPUTicks(t *testing.T) {
 	overviews := 0
 	for len(ticks) < 3 && lines.Scan() {
 		var f struct {
-			Type         string    `json:"type"`
-			Capabilities []string  `json:"capabilities"`
-			Ticks        *cpuTicks `json:"cpu_ticks"`
+			Type         string            `json:"type"`
+			Capabilities []string          `json:"capabilities"`
+			Ticks        *cpuTicks         `json:"cpu_ticks"`
+			CoreClasses  []meter.CoreClass `json:"core_classes"`
 		}
 		if err := json.Unmarshal(lines.Bytes(), &f); err != nil {
 			t.Fatal(err)
@@ -226,6 +228,9 @@ func TestWatchCPUTicks(t *testing.T) {
 		switch f.Type {
 		case "hello":
 			capabilities = f.Capabilities
+			if want := meter.CoreClasses(); len(want) > 1 && !reflect.DeepEqual(f.CoreClasses, want) || len(want) < 2 && f.CoreClasses != nil {
+				t.Errorf("hello has core classes %+v, host has %+v", f.CoreClasses, want)
+			}
 		case "overview":
 			overviews++
 			if f.Ticks == nil && (overviews > 4 || len(ticks) > 0) {

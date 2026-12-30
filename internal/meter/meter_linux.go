@@ -3,7 +3,9 @@ package meter
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +36,65 @@ func ticksPerSecond() int64 {
 
 var ticks = ticksPerSecond()
 
-func CoreClasses() []CoreClass { return nil }
+// CoreClasses reads an Intel hybrid CPU's kinds of core. Other Linux hosts
+// have none.
+func CoreClasses() []CoreClass { return coreClasses("/sys/devices") }
+
+func coreClasses(root string) []CoreClass {
+	text := func(name string) string {
+		data, _ := os.ReadFile(filepath.Join(root, name))
+		return strings.TrimSpace(string(data))
+	}
+	fast, small := cpuList(text("cpu_core/cpus")), cpuList(text("cpu_atom/cpus"))
+	if fast == nil || small == nil {
+		return nil
+	}
+	// The low-power cores sit outside the L3 cache the other small ones share.
+	var efficient, low []int
+	for _, cpu := range small {
+		if text(fmt.Sprintf("system/cpu/cpu%d/cache/index3/size", cpu)) != "" {
+			efficient = append(efficient, cpu)
+		} else {
+			low = append(low, cpu)
+		}
+	}
+	if efficient == nil {
+		efficient, low = low, nil
+	}
+	var classes []CoreClass
+	for _, c := range []CoreClass{{Name: "Performance", CPUs: fast}, {Name: "Efficiency", CPUs: efficient}, {Name: "Low-power", CPUs: low}} {
+		if c.CPUs == nil {
+			continue
+		}
+		cores := make(map[string]bool)
+		for _, cpu := range c.CPUs {
+			cores[text(fmt.Sprintf("system/cpu/cpu%d/topology/thread_siblings_list", cpu))] = true
+		}
+		c.Physical, c.Logical = len(cores), len(c.CPUs)
+		classes = append(classes, c)
+	}
+	return classes
+}
+
+// cpuList reads the kernel's list format, such as 0-11,14. Nil if invalid.
+func cpuList(text string) []int {
+	var cpus []int
+	for part := range strings.SplitSeq(text, ",") {
+		from, to, ranged := strings.Cut(part, "-")
+		a, err := strconv.Atoi(from)
+		b := a
+		if err == nil && ranged {
+			b, err = strconv.Atoi(to)
+		}
+		if err != nil || a < 0 || b < a || b >= 4096 {
+			return nil
+		}
+		for ; a <= b; a++ {
+			cpus = append(cpus, a)
+		}
+	}
+	return cpus
+}
 
 func stat(line string) (int, usage, bool) {
 	// The command name can contain spaces, newlines and closing parentheses.

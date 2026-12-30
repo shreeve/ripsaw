@@ -196,7 +196,7 @@ final class OverviewTests: XCTestCase {
     /// read them there, for local and remote hosts alike. Run names arrive
     /// once and stay on the run's row.
     func testHeatmapAndRatesComeFromTheFeed() throws {
-        let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250,"os":"darwin","capabilities":["overview","rates","cpu_ticks","run_name"]}"#
+        let hello = #"{"v":1,"seq":1,"type":"hello","pool_id":"p","ts_ms":1,"interval_ms":250,"os":"darwin","capabilities":["overview","rates","cpu_ticks","run_name"],"core_classes":[{"name":"Super","physical":1,"logical":1,"cpus":[1]},{"name":"Performance","physical":1,"logical":1,"cpus":[0]}]}"#
         func frame(_ seq: Int, _ ts: Int, _ busy: String, _ idle: String, name: Bool) -> String {
             #"{"v":1,"seq":"# + String(seq) + #","type":"overview","pool_id":"p","ts_ms":"# + String(ts)
                 + #","pid":3,"budget":4,"balance":4,"max_live":4,"sample_ms":100,"starts":0,"host":null,"memory":{"state":"normal"},"memory_pressure":false,"disk":null,"solo":null,"#
@@ -217,6 +217,7 @@ final class OverviewTests: XCTestCase {
         }
         XCTAssertTrue(session.supportsTicks)
         XCTAssertTrue(session.supportsRates)
+        XCTAssertEqual(CoreRows(session.cores,count:2).cpus,[1,0])
         let i = try XCTUnwrap(intervals.first)
         XCTAssertEqual(intervals.count,1)
         XCTAssertEqual(i.start,1000)
@@ -234,6 +235,7 @@ final class OverviewTests: XCTestCase {
         var old = Session()
         old.accept(.hello("q","h",250),uptime:0)
         XCTAssertFalse(old.supportsTicks)
+        XCTAssertTrue(old.cores.isEmpty)
         var none = FeedTicks()
         XCTAssertNil(none.add(nil))
         // A pool that never sends ticks: after two seconds, the old sampler.

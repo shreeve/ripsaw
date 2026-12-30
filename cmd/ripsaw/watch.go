@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"time"
 
+	"github.com/shreeve/ripsaw/internal/meter"
 	"github.com/shreeve/ripsaw/internal/pool"
 )
 
@@ -23,6 +24,8 @@ type watchHello struct {
 	OS           string   `json:"os"`
 	Interval     int64    `json:"interval_ms"`
 	Capabilities []string `json:"capabilities"`
+	// The kinds of core, fastest first, where the host has more than one.
+	CoreClasses []meter.CoreClass `json:"core_classes,omitempty"`
 }
 
 type watchSolo struct {

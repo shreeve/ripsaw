@@ -1,6 +1,9 @@
 package meter
 
 /*
+#cgo LDFLAGS: -framework IOKit -framework CoreFoundation
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <libproc.h>
 #include <stdlib.h>
 #include <mach/mach_time.h>
@@ -42,6 +45,35 @@ static int host_ticks(uint64_t *busy, uint64_t *idle) {
  }
  vm_deallocate(mach_task_self(), (vm_address_t)loads, words * sizeof(integer_t));
  return count;
+}
+
+// core_kinds fills in each logical CPU's cluster letter from the device tree
+// and returns the count, or 0 if any CPU below it has none.
+static int core_kinds(char *kinds, int max) {
+ io_registry_entry_t cpus = IORegistryEntryFromPath(0, "IODeviceTree:/cpus");
+ io_iterator_t it = 0;
+ if (!cpus) return 0;
+ kern_return_t result = IORegistryEntryGetChildIterator(cpus, "IODeviceTree", &it);
+ IOObjectRelease(cpus);
+ if (result != KERN_SUCCESS) return 0;
+ int n = 0;
+ io_object_t cpu;
+ while ((cpu = IOIteratorNext(it))) {
+  CFTypeRef id = IORegistryEntryCreateCFProperty(cpu, CFSTR("logical-cpu-id"), NULL, 0);
+  CFTypeRef type = IORegistryEntryCreateCFProperty(cpu, CFSTR("cluster-type"), NULL, 0);
+  int i = -1;
+  if (id && CFGetTypeID(id) == CFNumberGetTypeID()) CFNumberGetValue(id, kCFNumberIntType, &i);
+  if (i >= 0 && i < max && type && CFGetTypeID(type) == CFDataGetTypeID() && CFDataGetLength(type) > 0) {
+   kinds[i] = *CFDataGetBytePtr(type);
+   if (i >= n) n = i + 1;
+  }
+  if (id) CFRelease(id);
+  if (type) CFRelease(type);
+  IOObjectRelease(cpu);
+ }
+ IOObjectRelease(it);
+ for (int i = 0; i < n; i++) if (!kinds[i]) return 0;
+ return n;
 }
 
 // cpu_ticks fills each logical CPU's busy and idle ticks, at most max CPUs,
@@ -238,8 +270,44 @@ func CoreClasses() []CoreClass {
 		physical, _ := syscall.SysctlUint32(prefix + "physicalcpu")
 		logical, _ := syscall.SysctlUint32(prefix + "logicalcpu")
 		if name != "" && physical > 0 && logical > 0 {
-			levels = append(levels, CoreClass{name, int(physical), int(logical)})
+			levels = append(levels, CoreClass{Name: name, Physical: int(physical), Logical: int(logical)})
 		}
+	}
+	kinds := make([]byte, 512)
+	n = uint32(C.core_kinds((*C.char)(unsafe.Pointer(&kinds[0])), C.int(len(kinds))))
+	return placeCores(levels, kinds[:n])
+}
+
+// placeCores gives each level its CPUs from the cluster letter of every CPU.
+// macOS names the levels, fastest first, but not their CPUs, and the letters
+// but not their names: on an M5 Pro the Super cores are P and the
+// Performance cores M. The letters rank P, M, E. Unless that ranking has
+// exactly the levels' sizes, no level gets CPUs.
+func placeCores(levels []CoreClass, kinds []byte) []CoreClass {
+	var groups [][]int
+	placed := 0
+	for _, kind := range []byte("PME") {
+		var cpus []int
+		for i, k := range kinds {
+			if k == kind {
+				cpus = append(cpus, i)
+			}
+		}
+		if cpus != nil {
+			groups = append(groups, cpus)
+			placed += len(cpus)
+		}
+	}
+	if len(groups) != len(levels) || placed != len(kinds) {
+		return levels
+	}
+	for i := range levels {
+		if len(groups[i]) != levels[i].Logical {
+			return levels
+		}
+	}
+	for i := range levels {
+		levels[i].CPUs = groups[i]
 	}
 	return levels
 }

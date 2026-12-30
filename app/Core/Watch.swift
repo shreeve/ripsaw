@@ -64,6 +64,7 @@ struct WatchFrame: Decodable {
     let pool_started_ms: Int?
     let interval_ms: Int?
     let capabilities: [String]?
+    let core_classes: [CoreClass]?
     let pid, budget, max_live, sample_ms: Int?
     let balance: Double?
     let available, host_idle: Double?
@@ -161,7 +162,7 @@ private func triple(_ v: [Double]?, max: Double) -> [Double]? {
 }
 
 enum Update {
-    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil, ticks: Bool = false, memory: Bool = false)
+    case hello(String, String, Int, rates: Bool = false, detail: Bool = false, release: String? = nil, started: Int? = nil, ticks: Bool = false, memory: Bool = false, cores: [CoreClass] = [])
     case reading(Reading)
     case solo(Solo?, Int)
     case finished(Completion)
@@ -214,7 +215,8 @@ struct Framer {
                                  detail: frame.capabilities?.contains("job_detail") == true,
                                  release: frame.release, started: frame.pool_started_ms,
                                  ticks: frame.capabilities?.contains("cpu_ticks") == true,
-                                 memory: frame.capabilities?.contains("host_memory") == true))
+                                 memory: frame.capabilities?.contains("host_memory") == true,
+                                 cores: frame.core_classes ?? []))
             return
         }
         guard frame.pool_id == generation, frame.seq > previous, frame.seq - previous == 1 else {
@@ -386,10 +388,62 @@ struct FeedTicks {
     }
 }
 
+/// One kind of core on a host and its logical CPUs, numbered from 0. The
+/// watch hello lists them fastest first (v0.5.13).
+struct CoreClass: Decodable, Equatable, Sendable {
+    let name: String
+    let cpus: [Int]?
+}
+
+/// The heatmap's rows from the bottom up: the fastest kind of core first,
+/// and each kind in OS order, so a CPU never changes rows.
+struct CoreRows {
+    let cpus: [Int]
+    /// The first row of each kind after the fastest.
+    let cuts: [Int]
+    /// The rows of each kind, from the bottom, if there is more than one.
+    var kinds: [(name: String?, rows: Range<Int>)] {
+        guard !cuts.isEmpty else { return [] }
+        return zip([0]+cuts,cuts+[cpus.count]).map { (names[cpus[$0]],$0..<$1) }
+    }
+    private let names: [String?]
+
+    init(_ classes: [CoreClass], count: Int) {
+        var cpus = [Int](), cuts = [Int](), names = [String?](repeating:nil,count:count)
+        var valid = true
+        for c in classes {
+            guard let list = c.cpus, !list.isEmpty else { valid = false; break }
+            if !cpus.isEmpty { cuts.append(cpus.count) }
+            for cpu in list {
+                guard names.indices.contains(cpu), names[cpu] == nil else { valid = false; break }
+                names[cpu] = c.name
+                cpus.append(cpu)
+            }
+        }
+        if valid && !cuts.isEmpty {
+            // One that was offline when the pool started has no kind.
+            let rest = names.indices.filter { names[$0] == nil }
+            if !rest.isEmpty { cuts.append(cpus.count) }
+            self.cpus = cpus + rest
+            self.cuts = cuts
+            self.names = names
+        } else {
+            self.cpus = Array(0..<count)
+            self.cuts = []
+            self.names = Array(repeating:nil,count:count)
+        }
+    }
+
+    /// The CPU in a row, as people count it: "CPU 13 · Super".
+    func label(_ row: Int) -> String {
+        "CPU \(cpus[row]+1)" + (names[cpus[row]].map { " · " + $0 } ?? "")
+    }
+}
+
 struct CPUInterval {
     let start: Int
     var end: Int
-    var loads: [Float] // 0...1 in OS order. A missing reading is NaN.
+    var loads: [Float] // 0...1 by CPU number. CoreRows orders them for display. A missing reading is NaN.
 
     // Pin dividers to the screen. Invert the warp once for this width
     // and zoom, then slide the measurement windows under the fixed grid.

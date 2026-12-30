@@ -764,6 +764,35 @@ final class ProcessorHistoryTests: XCTestCase {
         XCTAssertNil(CPUTicks(stamp:1250,busy:[1],idle:[0]).interval(since:a))
     }
 
+    func testHeatmapRowsPutTheFastestCoresAtTheBottom() {
+        // An M5 Pro in small: macOS numbers its Super cores last.
+        let mac = CoreRows([CoreClass(name:"Super",cpus:[4,5]),CoreClass(name:"Performance",cpus:[0,1,2,3])],count:6)
+        XCTAssertEqual(mac.cpus,[4,5,0,1,2,3])
+        XCTAssertEqual(mac.cuts,[2])
+        XCTAssertEqual(mac.label(0),"CPU 5 · Super")
+        XCTAssertEqual(mac.label(2),"CPU 1 · Performance")
+        XCTAssertEqual(mac.kinds.map(\.rows),[0..<2,2..<6])
+
+        let intel = CoreRows([CoreClass(name:"Performance",cpus:[0,1,2]),CoreClass(name:"Efficiency",cpus:[3,4]),
+                              CoreClass(name:"Low-power",cpus:[6])],count:7)
+        XCTAssertEqual(intel.cpus,[0,1,2,3,4,6,5])
+        XCTAssertEqual(intel.cuts,[3,5,6])
+        XCTAssertEqual(intel.label(6),"CPU 6","offline when the pool started")
+
+        // Older pools, one kind of core, and lists that do not fit the
+        // readings all keep OS order.
+        for classes in [[],[CoreClass(name:"Performance",cpus:[0,1,2])],
+                        [CoreClass(name:"Super",cpus:nil),CoreClass(name:"Performance",cpus:nil)],
+                        [CoreClass(name:"Super",cpus:[3]),CoreClass(name:"Performance",cpus:[0,1])],
+                        [CoreClass(name:"Super",cpus:[1]),CoreClass(name:"Performance",cpus:[0,1])]] {
+            let plain = CoreRows(classes,count:3)
+            XCTAssertEqual(plain.cpus,[0,1,2])
+            XCTAssertTrue(plain.cuts.isEmpty && plain.kinds.isEmpty)
+            XCTAssertEqual(plain.label(2),"CPU 3")
+        }
+        XCTAssertEqual(CoreRows([],count:0).cpus,[])
+    }
+
     func testHeatmapKeepsRowsAndGapsAcrossCompressedColumns() throws {
         let rows = [CPUInterval(start:32000,end:32250,loads:[1,0,0]),
                     CPUInterval(start:32250,end:33000,loads:[0,1,.nan]),

@@ -67,7 +67,7 @@ struct Overview: View {
             }
             .lineLimit(1).frame(height:ui(26)).padding(.bottom,ui(8))
             Plot(history:m.session.history,mode:.cpu,host:m.endpoint.name,timeScale:m.timeScale,style:cpuStyle,
-                 processors:heat ? m.processorHistory : [],unavailable:heat && m.processorFailure)
+                 processors:heat ? m.processorHistory : [],cores:m.session.cores,unavailable:heat && m.processorFailure)
                 .frame(minHeight:ui(102),maxHeight:192).layoutPriority(1)
             status
         }.padding(.horizontal,ui(26)).padding(.top,ui(22)).padding(.bottom,ui(14)).frame(height:ui(297))
