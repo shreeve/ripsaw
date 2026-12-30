@@ -17,10 +17,12 @@ swift test
 bash build.sh --open
 ```
 
-The build script verifies the local ad hoc signature and writes
+The build script signs ad hoc, checks the signature and writes
 `DerivedData/Build/Products/Release/Ripsaw.app` and `dist/Ripsaw-macOS.zip`.
 This build is unsandboxed so it can launch the CLI and SSH. It is for local use.
-It has no Developer ID signature or notarization.
+It has no Developer ID signature or notarization. To make one that does, set
+`SIGN` to your Developer ID identity and `NOTARY_PROFILE` to a `notarytool`
+profile (default `notary-tool`); see `scripts/sign-app.sh`.
 
 ## Switching machines
 
