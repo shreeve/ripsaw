@@ -11,11 +11,9 @@ xcodebuild -project Ripsaw.xcodeproj -scheme Ripsaw -configuration Release \
   ${version[@]+"${version[@]}"} build
 product="$PWD/DerivedData/Build/Products/Release/Ripsaw.app"
 test -x "$product/Contents/MacOS/Ripsaw"
-# Xcode signs with the hardened runtime, under which an ad hoc app may not load
-# Sparkle.framework and dies at launch. Sign again without it, as
-# scripts/package-release.sh does.
-codesign --force --sign - --identifier com.shreeve.ripsaw "$product"
-codesign --verify --strict --deep "$product"
+# Xcode's own ad hoc signature would stop the app at launch. This one is ad hoc
+# too, unless SIGN names a Developer ID.
+../scripts/sign-app.sh "$product"
 mkdir -p dist
 ditto -c -k --keepParent "$product" dist/Ripsaw-macOS.zip
 printf 'Built %s\n' "$product"

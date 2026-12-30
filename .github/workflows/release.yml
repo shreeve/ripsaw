@@ -23,7 +23,7 @@ jobs:
           - { runner: ubuntu-24.04,     platform: linux-amd64 }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +37,10 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           SPARKLE_ED_PRIVATE_KEY: ${{ matrix.platform == 'osx-arm64' && secrets.SPARKLE_ED_PRIVATE_KEY || '' }}
+          DEVELOPER_ID_P12: ${{ startsWith(matrix.platform, 'osx-') && secrets.DEVELOPER_ID_P12 || '' }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ startsWith(matrix.platform, 'osx-') && secrets.DEVELOPER_ID_P12_PASSWORD || '' }}
+          NOTARY_APPLE_ID: ${{ startsWith(matrix.platform, 'osx-') && secrets.NOTARY_APPLE_ID || '' }}
+          NOTARY_PASSWORD: ${{ startsWith(matrix.platform, 'osx-') && secrets.NOTARY_PASSWORD || '' }}
         run: |
           tag=v0.0.1
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
@@ -108,13 +112,14 @@ jobs:
           sums="ripsaw-$tag-checksums.txt"
           sha256sum "${assets[@]}" > "$sums"
           sha256sum -c "$sums"
-          # The Homebrew formula for this release, for a tap to copy.
+          # The Homebrew formula and the app's cask, for a tap to copy.
           ../src/scripts/homebrew-formula.sh "$tag" . > ripsaw.rb
-          ruby -c ripsaw.rb
+          ../src/scripts/homebrew-formula.sh "$tag" . --cask > ripsaw-app.rb
+          ruby -c ripsaw.rb ripsaw-app.rb
           # This release's changelog section, when it has one, leads the notes.
           changes=$(cat release-notes.md 2>/dev/null || true)
           if [[ -n $changes ]]; then changes+=$'\n\n'; fi
           gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
             --title "Ripsaw $tag" --generate-notes \
             --notes "${changes}Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. The app updates itself (Ripsaw → Check for Updates…), then brings the CLI and pool to the same release. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
-            "${assets[@]}" "$sums" appcast.xml ripsaw.rb
+            "${assets[@]}" "$sums" appcast.xml ripsaw.rb ripsaw-app.rb

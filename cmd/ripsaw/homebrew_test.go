@@ -46,6 +46,25 @@ func TestHomebrewFormula(t *testing.T) {
 			t.Fatalf("ruby -c: %v %s", err, out)
 		}
 	}
+	renderCask := func() (string, error) {
+		out, err := exec.Command("../../scripts/homebrew-formula.sh", "v1.2.3", dist, "--cask").Output()
+		return string(out), err
+	}
+	if _, err := renderCask(); err == nil {
+		t.Fatal("rendered the cask without the app")
+	}
+	app := []byte("app")
+	if err := os.WriteFile(filepath.Join(dist, "Ripsaw-v1.2.3.zip"), app, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cask, err := renderCask()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("version \"1.2.3\"\n  sha256 \"%x\"", sha256.Sum256(app))
+	if strings.Contains(cask, "@") || strings.Contains(cask, "Template") || !strings.Contains(cask, want) {
+		t.Fatalf("cask:\n%s", cask)
+	}
 	os.Remove(filepath.Join(dist, "ripsaw-v1.2.3-linux-arm64.tar.gz"))
 	if _, err := render(); err == nil {
 		t.Fatal("rendered without every archive")

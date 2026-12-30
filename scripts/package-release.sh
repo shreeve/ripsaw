@@ -49,8 +49,22 @@ if [[ $platform == osx-* ]]; then
     fail "app version mismatch"
   [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || fail "Sparkle.framework missing"
   plutil -insert RipsawCommit -string "$rev" "$plist"
-  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  # A tag build must have the Developer ID: Homebrew marks the app as a
+  # download, and Gatekeeper then refuses one that is not notarized.
+  [[ ${GITHUB_REF:-} != refs/tags/* || -n ${DEVELOPER_ID_P12:-} ]] ||
+    fail "DEVELOPER_ID_P12 is required to publish the Mac app"
+  scripts/sign-app.sh "$app"
+  unset DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_APPLE_ID NOTARY_PASSWORD
   codesign --verify --strict --deep --all-architectures -R='identifier "com.shreeve.ripsaw"' "$app"
+  if [[ -n ${CI:-} ]]; then
+    # A bad signature can pass every check and still kill the app at launch.
+    "$app/Contents/MacOS/Ripsaw" > "$tmp/launch.log" 2>&1 &
+    viewer=$!
+    sleep 8
+    kill -0 "$viewer" 2>/dev/null || { cat "$tmp/launch.log" >&2; fail "the signed app does not stay open"; }
+    kill "$viewer"
+    wait "$viewer" || true
+  fi
   # Sparkle: the Apple-silicon build (the app is universal) publishes the update
   # archive and appcast.xml, signed with the release key. A tag build must have it.
   if [[ $platform == osx-arm64 ]]; then
