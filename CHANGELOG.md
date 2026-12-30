@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## v0.5.13 — unreleased
+## v0.5.13 — 2026-12-30
 
 - **Mac app: the CPU heatmap has the fastest cores at the bottom.** An M5 Pro numbers its six Super cores last, so they were the top rows, and it looked as if the slower cores filled up first. Rows are now grouped by kind of core, on Macs and on Intel hybrid Linux hosts, with an icon beside each kind: a bolt for the fast cores, a leaf for Efficiency and a battery for Low-power. Hover over a cell to see the CPU's number and kind. The host's pool needs this version too; other hosts keep the old order.
 - **`run --job-total N`: one progress bar for a job submitted as many runs.** Give each run the number of tasks in the whole job, and the app shows `7 of 23 done`, the percentage and the time left for the job. Before, each run that ended left the row, so it could never show how far along the job was. The count survives `ripsaw update`, and starts over when the job does: once the total is reached, after you stop it, or after a pause.
