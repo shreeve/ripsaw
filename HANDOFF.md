@@ -4,7 +4,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## State
 
-- **v0.5.9 is released** (2026-12-29). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
+- **v0.5.10 is released** (2026-12-30). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
 - **What v0.5.0 adds:**
   - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.10** (2026-12-30): `PlotTrack.tip` returns nothing without a width; a zero-width chart gave `TipDot` a NaN position, and Core Animation ended the app. No Go changes.
 - **v0.5.9** (2026-12-29): releases sign and notarize `Ripsaw.app` (`scripts/sign-app.sh`, four repository secrets, certificate expires 2028-01-29) and attach a cask, `ripsaw-app.rb`. The tap is updated by hand; see `contrib/homebrew/README.md`. The handover no longer makes client sockets blocking (`rawFD` in `handoff.go`), which could hang the switch; LESSONS.md has the account.
 - **v0.5.8** (2026-12-29): with Reduce Motion on, the charts step behind the 900 ms buffer (`ChartClock.settled`), so the last heatmap cell keeps its width. The CLI is in `shreeve/homebrew-tap`; `contrib/homebrew/README.md` has the steps for each release. No Go changes.
 - **v0.5.7** (2026-12-23): app CPU and memory. `Ticker` in `PlotRenderer.swift` scrolls the traces and dot outside SwiftUI while nothing else in the plot moves; `Presence` stops drawing while no window can be seen; the window frame reads `Monitor.standing`, never `session`; `Reading` is a reference with copy-on-write, and `History` slims readings over 65 s old. Two test readings looked hidden while the window was partly on screen, cause unknown, so a hidden app re-checks with every reading. Not tried: the menu bar panel with the main window closed. Evidence: `~/Documents/Ripsaw-tests/v057/`. No Go changes.

@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.10 — 2026-12-30
+
+- **Mac app: switching hosts no longer crashes it.** The app could quit when you switched to another host, such as from burst to pup, or shortly after it opened. If the CPU chart was drawn before it had a width, the dot at its right edge got an invalid position, and macOS ended the app. If v0.5.9 quits before it can update itself, run `ripsaw update --app`. The command line and pool are unchanged.
+
 ## v0.5.9 — 2026-12-29
 
 - **Mac app: signed with a Developer ID and notarized by Apple.** It now opens without a Gatekeeper warning when it comes from a browser or Homebrew.
