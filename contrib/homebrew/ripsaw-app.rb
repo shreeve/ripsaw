@@ -4,9 +4,9 @@ cask "ripsaw-app" do
   version "@VERSION@"
   sha256 "@SHA256_APP@"
 
-  url "https://github.com/shreeve/ripsaw/releases/download/v#{version}/Ripsaw-v#{version}.zip"
+  url "https://github.com/shreeve/ripsaw/releases/download/v#{version}/Ripsaw.dmg"
   name "Ripsaw"
-  desc "Dashboard for Ripsaw's shared CPU budget, local and over SSH"
+  desc "Shared CPU budget for builds, tests and AI coding agents"
   homepage "https://github.com/shreeve/ripsaw"
 
   livecheck do
@@ -15,10 +15,10 @@ cask "ripsaw-app" do
   end
 
   auto_updates true
-  depends_on formula: "shreeve/tap/ripsaw"
   depends_on macos: :sonoma
 
   app "Ripsaw.app"
+  binary "#{appdir}/Ripsaw.app/Contents/Helpers/ripsaw"
 
   zap trash: [
     "~/Library/Caches/com.shreeve.ripsaw",

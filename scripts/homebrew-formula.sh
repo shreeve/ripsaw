@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render contrib/homebrew/ripsaw.rb for a release from its four archives, or
-# with --cask, ripsaw-app.rb from the app's zip.
+# with --cask, ripsaw-app.rb from the app's disk image.
 # usage: scripts/homebrew-formula.sh vX.Y.Z DIST [--cask] > ripsaw.rb
 set -euo pipefail
 fail() { printf 'homebrew-formula: %s\n' "$*" >&2; exit 1; }
@@ -21,7 +21,7 @@ sum() {
 args=(-e '/^# Template:/d' -e '/^# and attaches/d' -e "s/@VERSION@/${tag#v}/g")
 if [[ ${3:-} == --cask ]]; then
   template="$templates/ripsaw-app.rb"
-  hash=$(sum "Ripsaw-$tag.zip")
+  hash=$(sum Ripsaw.dmg)
   args+=(-e "s/@SHA256_APP@/$hash/")
 else
   template="$templates/ripsaw.rb"

@@ -12,10 +12,15 @@ trap 'rm -rf "$tmp"' EXIT
 export files="$tmp/downloads"
 mkdir -p "$tmp/tools" "$files"
 archive=${1##*/}
+archive_dir=$(cd "$(dirname "$1")" && pwd)
 name=${archive%.tar.gz}
 tag=${name#ripsaw-}
 tag=${tag%%-*}
-export MOCK_TAG="$tag"
+export MOCK_TAG="$tag" MOCK_SOURCE="$PWD"
+# Without an argument a Mac gets the app, which the end of this file tests.
+newest=()
+[[ $name != *-osx-* ]] || newest=(--cli-only)
+install_newest() { bash install.sh ${newest[@]+"${newest[@]}"}; }
 cp "$1" "$files/$archive"
 tar -xzf "$1" -C "$tmp"
 if command -v sha256sum >/dev/null; then
@@ -28,15 +33,23 @@ cp "$tmp/checksum" "$sums"
 cat > "$tmp/tools/curl" <<'CURL'
 #!/usr/bin/env bash
 set -eu
-while [[ $# -gt 1 ]]; do
-  if [[ $1 == -o ]]; then shift; output=$1; fi
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -o) shift; output=$1 ;;
+    https://*|file://*) url=$1 ;;
+  esac
   shift
 done
-case $1 in
+case $url in
+  https://raw.githubusercontent.com/shreeve/ripsaw/main/app/install.sh)
+    cp "$MOCK_SOURCE/app/install.sh" "$output" ;;
+  https://github.com/shreeve/ripsaw/releases/latest/download/Ripsaw.dmg)
+    cp "$files/Ripsaw.dmg" "$output" ;;
+  file://*) cp "${url#file://}" "$output" ;;
   https://github.com/shreeve/ripsaw/releases/latest)
     printf 'https://github.com/shreeve/ripsaw/releases/tag/%s' "$MOCK_TAG" ;;
   https://github.com/shreeve/ripsaw/releases/download/"$MOCK_TAG"/*)
-    cp "$files/${1##*/}" "$output" ;;
+    cp "$files/${url##*/}" "$output" ;;
   *) exit 22 ;;
 esac
 CURL
@@ -56,7 +69,7 @@ export PATH="$tmp/tools:$PATH"
 # Build a genuine older CLI without a release stamp before isolating HOME.
 go build -trimpath -buildvcs=true -o "$tmp/source" ./cmd/ripsaw
 go build -trimpath -buildvcs=true -ldflags '-X main.releaseTag=v0.0.0' -o "$tmp/older" ./cmd/ripsaw
-unset BIN RIPSAW_HOME RIPSAW_ACTIVE RIPSAW_REQUIRE_PROVENANCE
+unset BIN DEST DMG_URL RIPSAW_HOME RIPSAW_ACTIVE RIPSAW_REQUIRE_PROVENANCE
 export HOME="$tmp/home with spaces" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" TMPDIR="$tmp"
 export RIPSAW_APPLICATIONS_DIR="$tmp/Test Applications"
 mkdir "$RIPSAW_APPLICATIONS_DIR"
@@ -81,12 +94,15 @@ chmod 0755 "$dest"
 
 # Failure before rename must leave both the command and configuration intact.
 printf '%064d  %s\n' 0 "$archive" > "$sums"
-reject bash install.sh
+reject install_newest
 cat "$tmp/checksum" "$tmp/checksum" > "$sums"
-reject bash install.sh
+reject install_newest
 cp "$tmp/checksum" "$sums"
-reject env provenance=failed bash install.sh
-reject env provenance=unavailable RIPSAW_REQUIRE_PROVENANCE=1 bash install.sh
+export provenance=failed
+reject install_newest
+export provenance=unavailable RIPSAW_REQUIRE_PROVENANCE=1
+reject install_newest
+unset provenance RIPSAW_REQUIRE_PROVENANCE
 cp "$tmp/$name/RELEASE" "$tmp/identity"
 printf '%s %040d\n' "$tag" 0 > "$tmp/$name/RELEASE"
 reject bash "$tmp/$name/install.sh"
@@ -108,7 +124,7 @@ trap cleanup EXIT
 for ((i=0; i<100; i++)); do [[ ! -e "$tmp/ready" ]] || break; sleep 0.05; done
 [[ -f "$tmp/ready" ]] || fail "test client never started"
 before=$("$dest" version | grep '^Pool ')
-bash install.sh
+install_newest
 cmp "$tmp/$name/ripsaw" "$dest"
 [[ $("$dest" version | grep '^Pool ') == "$before" ]]
 [[ $("$dest" version | tail -1) == "Release $tag" ]]
@@ -220,6 +236,80 @@ if [[ $name == *-osx-* ]]; then
   cmp "$dest" "$tmp/$name/ripsaw"
 else
   reject "$dest" update --app
+fi
+
+# The app and its command, from the disk image. The build for Apple silicon has one.
+image="${archive_dir}/Ripsaw.dmg"
+if [[ $name == *-osx-arm64 && -f $image ]]; then
+  cp "$image" "$files/Ripsaw.dmg"
+  if ! codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application'; then
+    # A test build is signed ad hoc, which only a Developer ID build improves on.
+    printf '#!/bin/sh\necho "source=Notarized Developer ID" >&2\n' > "$tmp/tools/spctl"
+    printf '#!/bin/sh\ncase "$*" in *-R=anchor*) exit 0 ;; esac\nexec /usr/bin/codesign "$@"\n' > "$tmp/tools/codesign"
+    chmod +x "$tmp/tools/spctl" "$tmp/tools/codesign"
+  fi
+  rm -rf "$app"
+  inside="$app/Contents/Helpers/ripsaw"
+  # A separate command, with a busy pool that started from it.
+  cp "$tmp/older" "$dest"
+  rm -f "$tmp/release" "$tmp/first"
+  start_server
+  trap finish_server EXIT
+  "$dest" run -t 60s -- sh -ec 'touch "$1/first"; while [ ! -f "$1/release" ];do sleep 0.05;done' sh "$tmp" &
+  job=$!
+  for ((i=0;i<100;i++)); do [[ ! -f "$tmp/first" ]] || break; sleep 0.05; done
+  [[ -f "$tmp/first" ]]
+  bash install.sh | grep 'Replacing the separate ripsaw command'
+  [[ -L $dest && $dest -ef $inside ]]
+  [[ $("$dest" version | tail -1) == "Release $tag" ]]
+  # The app does this when it opens: the pool moves to the command inside it.
+  "$dest" update --cli-only | grep "Client and pool current: $tag"
+  "$dest" version | grep "PID $server)"
+  [[ $("$dest" status --json) == *"\"pool_release\":\"$tag\""* ]]
+  # The pool now runs from inside the app, and that stops neither a repair nor an update.
+  bash install.sh | grep 'was installed'
+  "$dest" update | grep "Client and pool current: $tag"
+  reject bash install.sh --uninstall-everything
+  touch "$tmp/release"
+  wait "$job"
+  "$dest" stop
+  wait "$server"
+
+  # An older app updates itself and its command together, with the pool.
+  plutil -replace CFBundleShortVersionString -string 0.0.0 "$app/Contents/Info.plist"
+  cp "$tmp/older" "$inside"
+  codesign --force --sign - --identifier com.github.shreeve.ripsaw "$inside"
+  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  [[ $("$dest" version | tail -1) == 'Release v0.0.0' ]]
+  start_server
+  reject env provenance=failed "$dest" update
+  [[ $("$dest" version | tail -1) == 'Release v0.0.0' ]]
+  "$dest" update | grep "Client and pool current: $tag"
+  "$dest" version | grep "PID $server)"
+  diff -r "$tmp/$name/Ripsaw.app" "$app"
+  [[ -L $dest && -z $(find "$RIPSAW_APPLICATIONS_DIR" -maxdepth 1 -name '.ripsaw*') ]]
+  "$dest" stop
+  wait "$server"
+  trap 'rm -rf "$tmp"' EXIT
+
+  # A pinned version is the command alone, and the app takes it over again.
+  bash install.sh "$tag" | grep 'Installed'
+  [[ ! -L $dest ]]
+  cmp "$dest" "$tmp/$name/ripsaw"
+  bash install.sh >/dev/null
+  [[ -L $dest ]]
+  reject env RIPSAW_REQUIRE_PROVENANCE=1 bash install.sh
+  if command -v sha256sum >/dev/null; then
+    (cd "$files"; sha256sum "$archive" Ripsaw.dmg) > "$sums"
+  else
+    (cd "$files"; shasum -a 256 "$archive" Ripsaw.dmg) > "$sums"
+  fi
+  reject env RIPSAW_REQUIRE_PROVENANCE=1 provenance=failed bash install.sh
+  RIPSAW_REQUIRE_PROVENANCE=1 bash install.sh | grep 'Verified release workflow'
+  # Uninstalling leaves a file that is not ours, and everything outside the app.
+  bash install.sh --uninstall | grep 'was removed'
+  [[ ! -e $app && ! -L $dest && $(<"$XDG_CONFIG_HOME/ripsaw/example") == keep ]]
+  reject bash install.sh --uninstall
 fi
 [[ ! -e "$RIPSAW_HOME/pool.sock" ]]
 trap 'rm -rf "$tmp"' EXIT

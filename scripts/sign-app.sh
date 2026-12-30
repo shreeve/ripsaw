@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Sign Ripsaw.app in place. usage: scripts/sign-app.sh Ripsaw.app
+# Sign Ripsaw.app, or the disk image that holds it, in place.
+# usage: scripts/sign-app.sh Ripsaw.app | Ripsaw.dmg
 #
-# With a Developer ID the app is signed with the hardened runtime, notarized
-# and stapled. The identity comes from one of:
+# With a Developer ID the app is signed with the hardened runtime. It, or the
+# disk image, is then notarized and stapled. The identity comes from one of:
 #   DEVELOPER_ID_P12 (base64), DEVELOPER_ID_P12_PASSWORD, NOTARY_APPLE_ID and
 #     NOTARY_PASSWORD, as the release workflow sets from its secrets;
 #   SIGN (an identity in this Mac's keychain) and NOTARY_PROFILE.
@@ -11,11 +12,19 @@
 set -euo pipefail
 fail() { printf 'sign-app: %s\n' "$*" >&2; exit 1; }
 app=${1:-}
-[[ -d $app/Contents ]] || fail "usage: sign-app.sh Ripsaw.app"
+[[ -d $app/Contents || ( $app == *.dmg && -f $app ) ]] || fail "usage: sign-app.sh Ripsaw.app | Ripsaw.dmg"
 id=com.shreeve.ripsaw
+command="$app/Contents/Helpers/ripsaw"
+command_id=com.github.shreeve.ripsaw
+[[ $app == *.dmg || -x $command ]] || fail "the app has no command; run scripts/app-command.sh first"
 team=SD6N7Z8P9P
 
 if [[ -z ${DEVELOPER_ID_P12:-} && -z ${SIGN:-} ]]; then
+  if [[ $app == *.dmg ]]; then
+    printf 'No Developer ID, so %s stays unsigned\n' "$app"
+    exit 0
+  fi
+  codesign --force --sign - --identifier "$command_id" "$command"
   codesign --force --sign - --identifier "$id" "$app"
   codesign --verify --strict --deep --all-architectures "$app"
   printf 'Signed %s ad hoc\n' "$app"
@@ -57,21 +66,27 @@ else
   notary=(--keychain-profile "${NOTARY_PROFILE:-notary-tool}")
 fi
 
-# Inside out: Sparkle's helpers, the framework, then the app.
 sign() { codesign --force --options runtime --timestamp --sign "$SIGN" "$@"; }
-sparkle="$app/Contents/Frameworks/Sparkle.framework"
-[[ -d $sparkle/Versions/B ]] || fail "Sparkle.framework missing"
-sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
-sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
-sign "$sparkle/Versions/B/Autoupdate"
-sign "$sparkle/Versions/B/Updater.app"
-sign "$sparkle"
-sign --identifier "$id" "$app"
-codesign --verify --strict --deep --all-architectures \
-  -R="identifier \"$id\" and anchor apple generic and certificate leaf[subject.OU] = \"$team\"" "$app"
-
-ditto -c -k --keepParent "$app" "$tmp/notarize.zip"
-xcrun notarytool submit "$tmp/notarize.zip" "${notary[@]}" --wait --timeout 20m \
+if [[ $app == *.dmg ]]; then
+  codesign --force --timestamp --sign "$SIGN" "$app"
+  upload="$app"
+else
+  # Inside out: the command, Sparkle's helpers, the framework, then the app.
+  sparkle="$app/Contents/Frameworks/Sparkle.framework"
+  [[ -d $sparkle/Versions/B ]] || fail "Sparkle.framework missing"
+  sign --identifier "$command_id" --entitlements "$(dirname "$0")/command.entitlements" "$command"
+  sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+  sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+  sign "$sparkle/Versions/B/Autoupdate"
+  sign "$sparkle/Versions/B/Updater.app"
+  sign "$sparkle"
+  sign --identifier "$id" "$app"
+  codesign --verify --strict --deep --all-architectures \
+    -R="identifier \"$id\" and anchor apple generic and certificate leaf[subject.OU] = \"$team\"" "$app"
+  upload="$tmp/notarize.zip"
+  ditto -c -k --keepParent "$app" "$upload"
+fi
+xcrun notarytool submit "$upload" "${notary[@]}" --wait --timeout 20m \
   --output-format json > "$tmp/result.json" || { cat "$tmp/result.json" >&2; fail "notarization request failed"; }
 status=$(plutil -extract status raw "$tmp/result.json")
 if [[ $status != Accepted ]]; then

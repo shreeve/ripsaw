@@ -8,9 +8,14 @@ struct Endpoint: Equatable {
     var displayName: String?
     var name: String { displayName ?? (remote ? alias : "This Mac") }
 
+    /// The command inside the app, which an install from the disk image relies on.
+    static var bundledCLI: String { Bundle.main.bundlePath + "/Contents/Helpers/ripsaw" }
+
+    /// An installed command first: it is normally a link to the bundled one, and a
+    /// separate copy is what the pool runs from.
     static var defaultCLI: String {
         let user = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = ["\(user)/.local/bin/ripsaw","/opt/homebrew/bin/ripsaw","/usr/local/bin/ripsaw"]
+        let candidates = ["\(user)/.local/bin/ripsaw","/opt/homebrew/bin/ripsaw","/usr/local/bin/ripsaw",bundledCLI]
         return candidates.first(where: FileManager.default.isExecutableFile(atPath:)) ?? candidates[0]
     }
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
-# Pass a tag with "bash -s -- vX.Y.Z". All work starts after main is defined.
+#
+# On a Mac with macOS 14 or later this installs Ripsaw.app, which holds the
+# ripsaw command (app/install.sh does it). Elsewhere it installs the command.
+# With "bash -s -- --cli-only" a Mac gets the command alone, and with
+# "bash -s -- vX.Y.Z" that version of it. "ripsaw update" runs this file too,
+# from inside the command. All work starts after main is defined.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -28,14 +33,61 @@ platform() {
   esac
 }
 
+supports_app() {
+  [[ $(uname -s) == Darwin ]] || return 1
+  local version
+  version=$(sw_vers -productVersion)
+  [[ ${version%%.*} -ge 14 ]]
+}
+
+# The Mac app, by the installer all the Mac apps share. DEST names the folder.
+mac_app() {
+  local tag
+  fetch -o "$tmp/app-install.sh" "https://raw.githubusercontent.com/$repo/main/app/install.sh"
+  if [[ ${1:-} != --uninstall && ${RIPSAW_REQUIRE_PROVENANCE:-0} == 1 ]]; then
+    tag=$(latest)
+    fetch -o "$tmp/checksums" "https://github.com/$repo/releases/download/$tag/ripsaw-$tag-checksums.txt"
+    fetch -o "$tmp/Ripsaw.dmg" "https://github.com/$repo/releases/download/$tag/Ripsaw.dmg"
+    verify "$tmp/Ripsaw.dmg" "$tmp/checksums" "$tag"
+    export DMG_URL="file://$tmp/Ripsaw.dmg"
+  fi
+  # Everyone may read what goes into Applications, as with any other app.
+  (umask 022; bash "$tmp/app-install.sh" "$@")
+}
+
+latest() {
+  local url
+  url=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+  [[ $url == "https://github.com/$repo/releases/tag/"* ]] || fail "could not resolve the latest release"
+  printf '%s' "${url##*/}"
+}
+
+# The default pool runs from this command, so it must have exited.
+idle_pool() {
+  local info
+  info=$(env -u RIPSAW_HOME "$1" version) || fail "cannot check the default pool"
+  grep -Fxq 'Pool   not running' <<<"$info" || fail "wait for the default pool to exit first"
+}
+
 uninstall() {
-  local file="$BIN/ripsaw" config="${XDG_CONFIG_HOME:-$HOME/.config}" info
+  local file="$BIN/ripsaw" config="${XDG_CONFIG_HOME:-$HOME/.config}" folder app='' inside
+  if [[ $(uname -s) == Darwin ]]; then
+    for folder in "${DEST:-/Applications}" "${DEST:-$HOME/Applications}"; do
+      [[ -n $app || ! -d "$folder/Ripsaw.app" ]] || app="$folder/Ripsaw.app"
+    done
+  fi
+  if [[ -n $app ]]; then
+    inside="$app/Contents/Helpers/ripsaw"
+    [[ ! -x $inside ]] || idle_pool "$inside"
+    mac_app --uninstall
+    # The app's installer removes a link to its command. A separate one is ours.
+    [[ -e $file && ! -L $file ]] || return 0
+  fi
   [[ -f $file && ! -L $file && -x $file ]] || fail "expected a regular executable at $file"
   grep -aFq 'github.com/shreeve/ripsaw/cmd/ripsaw' "$file" || fail "unrecognized executable at $file"
   [[ ! -e "$config/systemd/user/ripsaw.service" && ! -e "$config/ripsaw/autostart" ]] ||
     fail "retire the managed service and autostart setting first (see PLATFORMS.md)"
-  info=$(env -u RIPSAW_HOME "$file" version) || fail "cannot check the default pool"
-  grep -Fxq 'Pool   not running' <<<"$info" || fail "wait for the default pool to exit first"
+  idle_pool "$file"
   rm "$file"
   printf 'Removed %s. Configuration and job data were left in place.\n' "$file"
 }
@@ -68,16 +120,24 @@ verify() {
 }
 
 main() {
-  local usage='usage: install.sh [vX.Y.Z | --uninstall]' url tag name base
+  local usage='usage: install.sh [--cli-only | vX.Y.Z | --uninstall]' tag name base link=''
   [[ $# -le 1 ]] || fail "$usage"
   BIN=${BIN:-"$HOME/.local/bin"}
   [[ $BIN == /* ]] || fail "BIN must be an absolute directory"
+  export BIN
+  if [[ -z ${DEST:-} && -n ${RIPSAW_APPLICATIONS_DIR:-} ]]; then export DEST="$RIPSAW_APPLICATIONS_DIR"; fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ripsaw.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
   case ${1:-} in
     -h|--help) printf '%s\n' "$usage"; return ;;
     --uninstall) uninstall; return ;;
-    '') url=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
-        [[ $url == "https://github.com/$repo/releases/tag/"* ]] || fail "could not resolve the latest release"
-        tag=${url##*/} ;;
+    ''|--cli-only)
+        # "ripsaw update" sets RIPSAW_UPDATE_APP, and wants only files to check.
+        if [[ -z ${1:-} && -z ${RIPSAW_UPDATE_APP+set} ]] && supports_app; then
+          mac_app
+          return
+        fi
+        tag=$(latest) ;;
     *) tag=$1 ;;
   esac
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$usage"
@@ -88,8 +148,6 @@ main() {
   fi
   name="ripsaw-$tag-$(platform)"
   base="https://github.com/$repo/releases/download/$tag"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ripsaw.XXXXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
   printf 'Downloading %s\n' "$name"
   fetch -o "$tmp/checksums" "$base/ripsaw-$tag-checksums.txt"
   fetch -o "$tmp/$name.tar.gz" "$base/$name.tar.gz"
@@ -109,7 +167,16 @@ main() {
     [[ -d "$tmp/$name/Ripsaw.app" && ! -L "$tmp/$name/Ripsaw.app" ]] || fail "invalid app"
     mv "$tmp/$name/Ripsaw.app" "$BIN/Ripsaw.app"
   fi
-  BIN="$BIN" bash "$tmp/$name/install.sh"
+  # An archive's own installer replaces no link. The app's link to its command
+  # is ours to replace, and goes back if the install fails.
+  if [[ -L "$BIN/ripsaw" && $(readlink "$BIN/ripsaw") == */Ripsaw.app/Contents/Helpers/ripsaw ]]; then
+    link=$(readlink "$BIN/ripsaw")
+    rm "$BIN/ripsaw"
+  fi
+  if ! BIN="$BIN" bash "$tmp/$name/install.sh"; then
+    [[ -z $link ]] || ln -s "$link" "$BIN/ripsaw"
+    exit 1
+  fi
 }
 
 main "$@"

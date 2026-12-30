@@ -42,7 +42,8 @@ class Ripsaw < Formula
     <<~EOS
       Update with `brew upgrade ripsaw`, not `ripsaw update`, so Homebrew keeps track of the file.
       A running pool keeps its release until it exits, normally after an idle minute.
-      The Mac dashboard is not part of this formula.
+      On a Mac, `brew install --cask shreeve/tap/ripsaw-app` brings the app and this command
+      together. Use one or the other.
       A Linux user service unit is in #{opt_pkgshare}/contrib/systemd.
     EOS
   end

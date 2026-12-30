@@ -11,11 +11,10 @@ xcodebuild -project Ripsaw.xcodeproj -scheme Ripsaw -configuration Release \
   ${version[@]+"${version[@]}"} build
 product="$PWD/DerivedData/Build/Products/Release/Ripsaw.app"
 test -x "$product/Contents/MacOS/Ripsaw"
+../scripts/app-command.sh "$product"
 # Xcode's own ad hoc signature would stop the app at launch. This one is ad hoc
 # too, unless SIGN names a Developer ID.
 ../scripts/sign-app.sh "$product"
-mkdir -p dist
-ditto -c -k --keepParent "$product" dist/Ripsaw-macOS.zip
 printf 'Built %s\n' "$product"
 if [[ "${1:-}" == "--open" ]]; then
   shift

@@ -119,7 +119,7 @@ func cli(args []string) int {
 		const updateUsage = "usage: ripsaw update [--app | --cli-only] [--drain DURATION]"
 		drain := f.Duration("drain", 0, "for a pool before v0.2.2: wait this long for it to empty while new callers defer submission (e.g. 2m)")
 		app := f.Bool("app", false, "install Ripsaw.app on macOS even if absent")
-		cliOnly := f.Bool("cli-only", false, "skip the Mac app")
+		cliOnly := f.Bool("cli-only", false, "skip the Mac app; a command inside the app only moves the pool to its version")
 		f.Usage = func() {
 			fmt.Fprintln(f.Output(), updateUsage)
 			f.PrintDefaults()

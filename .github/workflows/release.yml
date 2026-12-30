@@ -51,7 +51,7 @@ jobs:
           name: ripsaw-${{ matrix.platform }}
           path: |
             dist/*.tar.gz
-            dist/*.zip
+            dist/*.dmg
             dist/appcast.xml
             dist/release-notes.md
           if-no-files-found: error
@@ -73,9 +73,9 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
-            dist/*.zip
+            dist/*.dmg
 
-  publish:
+  draft:
     needs: attest
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
@@ -90,7 +90,7 @@ jobs:
         with:
           merge-multiple: true
           path: dist
-      - name: Verify all four files and publish the release
+      - name: Verify the files and draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -104,22 +104,20 @@ jobs:
             test "$(tar -xOf "$file" "${file%.tar.gz}/RELEASE")" = "$tag $GITHUB_SHA"
             assets+=("$file")
           done
-          # The Mac app's Sparkle update and its feed.
-          test -s "Ripsaw-$tag.zip"
-          grep -q "releases/download/$tag/Ripsaw-$tag.zip" appcast.xml
+          # The Mac app and the feed that offers it to installed copies.
+          test -s Ripsaw.dmg
+          grep -q "releases/download/$tag/Ripsaw.dmg" appcast.xml
           grep -q "<sparkle:version>${tag#v}</sparkle:version>" appcast.xml
-          assets+=("Ripsaw-$tag.zip")
+          assets+=(Ripsaw.dmg)
           sums="ripsaw-$tag-checksums.txt"
           sha256sum "${assets[@]}" > "$sums"
           sha256sum -c "$sums"
-          # The Homebrew formula and the app's cask, for a tap to copy.
+          # The Homebrew formula and the app's cask, which release/release in
+          # shreeve/homebrew-tap copies there.
           ../src/scripts/homebrew-formula.sh "$tag" . > ripsaw.rb
           ../src/scripts/homebrew-formula.sh "$tag" . --cask > ripsaw-app.rb
           ruby -c ripsaw.rb ripsaw-app.rb
-          # This release's changelog section, when it has one, leads the notes.
-          changes=$(cat release-notes.md 2>/dev/null || true)
-          if [[ -n $changes ]]; then changes+=$'\n\n'; fi
-          gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" \
-            --title "Ripsaw $tag" --generate-notes \
-            --notes "${changes}Native macOS and Linux binaries for ARM64 and x86-64. Mac archives include the [dashboard](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#mac-dashboard) for macOS 14 or newer. After updating the CLI, use \`ripsaw update --app\` to install the dashboard. Future \`ripsaw update\` commands update both. The app updates itself (Ripsaw → Check for Updates…), then brings the CLI and pool to the same release. Each archive includes an offline CLI installer. [Install or update](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#install-or-update) · [Runner guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/RUNNERS.md) · [Watch protocol](https://github.com/$GITHUB_REPOSITORY/blob/$tag/WATCH.md)" \
+          # A draft: release/release checks the files, then publishes it.
+          gh release create "$tag" --draft --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "Ripsaw ${tag#v}" --notes-file release-notes.md \
             "${assets[@]}" "$sums" appcast.xml ripsaw.rb ripsaw-app.rb

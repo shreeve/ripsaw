@@ -30,7 +30,8 @@ pkg="$tmp/$name"
 mkdir -p "$pkg/contrib/systemd" "$tmp/pool" dist
 chmod 0700 "$tmp/pool"
 case "$platform" in
-  osx-*) export CGO_ENABLED=1 ;;
+  # The oldest macOS the app supports, or the command would need the one it was built on.
+  osx-*) export CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=14.0 ;;
   linux-*) export CGO_ENABLED=0 ;;
 esac
 go build -trimpath -buildvcs=true -ldflags "-X main.releaseTag=$tag" -o "$pkg/ripsaw" ./cmd/ripsaw
@@ -48,13 +49,15 @@ if [[ $platform == osx-* ]]; then
      $(plutil -extract CFBundleVersion raw "$plist") == "${tag#v}" ]] ||
     fail "app version mismatch"
   [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || fail "Sparkle.framework missing"
+  [[ $(plutil -extract LSMinimumSystemVersion raw "$plist") == "$MACOSX_DEPLOYMENT_TARGET" ]] ||
+    fail "the app and the command support different macOS versions"
   plutil -insert RipsawCommit -string "$rev" "$plist"
+  scripts/app-command.sh "$app" "$tag"
   # A tag build must have the Developer ID: Homebrew marks the app as a
   # download, and Gatekeeper then refuses one that is not notarized.
   [[ ${GITHUB_REF:-} != refs/tags/* || -n ${DEVELOPER_ID_P12:-} ]] ||
     fail "DEVELOPER_ID_P12 is required to publish the Mac app"
   scripts/sign-app.sh "$app"
-  unset DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_APPLE_ID NOTARY_PASSWORD
   codesign --verify --strict --deep --all-architectures -R='identifier "com.shreeve.ripsaw"' "$app"
   if [[ -n ${CI:-} ]]; then
     # A bad signature can pass every check and still kill the app at launch.
@@ -65,47 +68,52 @@ if [[ $platform == osx-* ]]; then
     kill "$viewer"
     wait "$viewer" || true
   fi
-  # Sparkle: the Apple-silicon build (the app is universal) publishes the update
-  # archive and appcast.xml, signed with the release key. A tag build must have it.
+  # The Apple-silicon build makes the disk image (the app runs on both kinds of
+  # Mac) and the feed that offers it to installed copies.
   if [[ $platform == osx-arm64 ]]; then
+    mkdir "$tmp/image" "$tmp/feed"
+    dmg="$tmp/feed/Ripsaw.dmg"
+    ditto --norsrc --noextattr --noqtn --noacl "$app" "$tmp/image/Ripsaw.app"
+    ln -s /Applications "$tmp/image/Applications"
+    # hdiutil sometimes finds its own volume busy on GitHub's machines.
+    for try in 1 2 3; do
+      hdiutil create -quiet -ov -volname Ripsaw -srcfolder "$tmp/image" -fs HFS+ -format UDZO "$dmg" && break
+      [[ $try != 3 ]] || fail "cannot make Ripsaw.dmg"
+      sleep 5
+    done
+    scripts/sign-app.sh "$dmg"
+    scripts/release-notes.sh "$tag" --page > dist/release-notes.md
+    rm -f dist/appcast.xml
+    # A tag build must have the key. Without one there is no feed.
     if [[ -n ${SPARKLE_ED_PRIVATE_KEY:-} ]]; then
-      zip="Ripsaw-$tag.zip"
-      ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$zip"
-      sign="$tmp/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
-      [[ -x $sign ]] || fail "Sparkle sign_update missing"
-      enclosure=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign" --ed-key-file - "dist/$zip")
-      [[ $enclosure == *'sparkle:edSignature="'*'length="'* ]] || fail "Sparkle signing failed"
-      repo=${GITHUB_REPOSITORY:-shreeve/ripsaw}
-      # The changelog section goes in Sparkle's update window and on the
-      # GitHub release page.
-      scripts/release-notes.sh "$tag" > dist/release-notes.md
-      notes=$(scripts/release-notes.sh "$tag" --html)
-      cat > dist/appcast.xml <<APPCAST
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
-  <channel>
-    <title>Ripsaw</title>
-    <item>
-      <title>Ripsaw ${tag#v}</title>
-      <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
-      <sparkle:version>${tag#v}</sparkle:version>
-      <sparkle:shortVersionString>${tag#v}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[$notes<p>After the app restarts it brings the command-line tool and the pool to the same release.</p><p><a href="https://github.com/$repo/releases/tag/$tag">Release notes</a></p>]]></description>
-      <enclosure url="https://github.com/$repo/releases/download/$tag/$zip" type="application/octet-stream" $enclosure />
-    </item>
-  </channel>
-</rss>
-APPCAST
-      xmllint --noout dist/appcast.xml || fail "invalid appcast.xml"
+      feed="$tmp/feed/appcast.xml"
+      # Notes named like the archive are the update's notes. The feed carries them itself.
+      scripts/release-notes.sh "$tag" --html > "$tmp/feed/Ripsaw.html"
+      printf '%s' "$SPARKLE_ED_PRIVATE_KEY" |
+        "$tmp/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast" --ed-key-file - \
+          --download-url-prefix "https://github.com/shreeve/ripsaw/releases/download/$tag/" \
+          --embed-release-notes --link https://github.com/shreeve/ripsaw "$tmp/feed"
+      # It leaves out the signature, without failing, when the key is not the one the app trusts.
+      enclosure() { xmllint --nonet --xpath "string(/rss/channel/item/enclosure/@$1)" "$feed"; }
+      [[ -n $(enclosure "*[local-name()='edSignature']") ]] || fail "the key does not match the app's SUPublicEDKey"
+      [[ $(enclosure url) == "https://github.com/shreeve/ripsaw/releases/download/$tag/Ripsaw.dmg" &&
+         $(xmllint --nonet --xpath "string(/rss/channel/item/*[local-name()='version'])" "$feed") == "${tag#v}" ]] ||
+        fail "the feed does not offer $tag"
+      mv -f "$feed" dist/appcast.xml
     elif [[ ${GITHUB_REF:-} == refs/tags/* ]]; then
       fail "SPARKLE_ED_PRIVATE_KEY is required to publish the Mac update"
     fi
+    mv -f "$dmg" dist/Ripsaw.dmg
   fi
+  unset DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_APPLE_ID NOTARY_PASSWORD SPARKLE_ED_PRIVATE_KEY
 fi
-info=$(RIPSAW_HOME="$tmp/pool" "$pkg/ripsaw" version)
-[[ $info == "$(printf 'Client %s\nPool   not running\nRelease %s' "$rev" "$tag")" ]] ||
-  fail "unexpected build identity: $info"
+identity="$(printf 'Client %s\nPool   not running\nRelease %s' "$rev" "$tag")"
+commands=("$pkg/ripsaw")
+[[ $platform != osx-* ]] || commands+=("$pkg/Ripsaw.app/Contents/Helpers/ripsaw")
+for command in "${commands[@]}"; do
+  info=$(RIPSAW_HOME="$tmp/pool" "$command" version)
+  [[ $info == "$identity" ]] || fail "unexpected build identity: $info"
+done
 printf '%s %s\n' "$tag" "$rev" > "$pkg/RELEASE"
 install -m 0755 scripts/release-install.sh "$pkg/install.sh"
 cp LICENSE README.md RUNNERS.md PLATFORMS.md WATCH.md DESIGN.md "$pkg/"

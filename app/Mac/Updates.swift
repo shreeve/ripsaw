@@ -79,14 +79,17 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
         NSApp.terminate(nil)
     }
 
-    /// Sparkle replaces only the app. When the app is newer than the installed
-    /// command-line tool, bring the CLI and the local pool up to the same release.
+    /// After Sparkle has replaced the app, bring the rest to the same release: the
+    /// local pool, and the command-line tool where it is a separate copy rather
+    /// than the one inside the app.
     static func catchUpCLI(_ executable: String) {
         guard configured,
               let app = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
               FileManager.default.isExecutableFile(atPath:executable) else { return }
+        let bundled = sameFile(executable,Endpoint.bundledCLI)
         Task.detached(priority:.utility) {
-            guard let cli = release(executable), newer(app,than:cli) else { return }
+            guard let text = version(executable), let cli = releaseLine(text),
+                  newer(app,than:cli) || (bundled && poolDiffers(text)) else { return }
             let p = Process()
             p.executableURL = URL(fileURLWithPath:executable)
             p.arguments = ["update","--cli-only"]
@@ -98,8 +101,12 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
 
-    /// The "Release vX.Y.Z" line of `ripsaw version`, without the v.
-    nonisolated static func release(_ executable: String) -> String? {
+    nonisolated static func sameFile(_ a: String,_ b: String) -> Bool {
+        URL(fileURLWithPath:a).resolvingSymlinksInPath().path == URL(fileURLWithPath:b).resolvingSymlinksInPath().path
+    }
+
+    /// What `ripsaw version` prints: the client's commit, the pool's, and the release.
+    nonisolated static func version(_ executable: String) -> String? {
         let p = Process(), out = Pipe()
         p.executableURL = URL(fileURLWithPath:executable)
         p.arguments = ["version"]
@@ -109,7 +116,20 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
         guard (try? p.run()) != nil else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return releaseLine(String(decoding:data,as:UTF8.self))
+        return String(decoding:data,as:UTF8.self)
+    }
+
+    /// Whether a pool is running from another commit than the command's.
+    nonisolated static func poolDiffers(_ text: String) -> Bool {
+        func commit(_ name: String) -> Substring? {
+            for line in text.split(separator:"\n") {
+                let words = line.split(separator:" ",omittingEmptySubsequences:true)
+                if words.count > 1, words[0] == name { return words[1] }
+            }
+            return nil
+        }
+        guard text.contains("(PID "), let client = commit("Client"), let pool = commit("Pool") else { return false }
+        return client != pool
     }
 
     nonisolated static func releaseLine(_ text: String) -> String? {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -63,10 +64,34 @@ func binaryHash(path string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+// bundledApp is the Ripsaw.app that holds exe, or empty for a command
+// installed by itself. The app and its command are one signed bundle, so they
+// can only be replaced together.
+func bundledApp(exe string) string {
+	app, ok := strings.CutSuffix(filepath.ToSlash(exe), "/Contents/Helpers/ripsaw")
+	if !ok || filepath.Base(app) != "Ripsaw.app" {
+		return ""
+	}
+	return app
+}
+
+// installDir is the folder an update stages in and locks: the one that holds
+// the command, or the app that holds the command.
+func installDir(exe string) string {
+	if app := bundledApp(exe); app != "" {
+		return filepath.Dir(app)
+	}
+	return filepath.Dir(exe)
+}
+
 // Reuse the same platform selection, checksum, provenance and isolated
 // executable checks as the public installer. Stage on the target filesystem.
 func installLatest(exe string, app, cliOnly bool) (string, string, error) {
-	dir := filepath.Dir(exe)
+	bundle := bundledApp(exe)
+	if bundle != "" && cliOnly {
+		// The app was replaced already, and its command with it.
+		return releaseTag, buildVersion(), nil
+	}
 	old, err := os.Lstat(exe)
 	if err != nil {
 		return "", "", err
@@ -74,13 +99,13 @@ func installLatest(exe string, app, cliOnly bool) (string, string, error) {
 	if !old.Mode().IsRegular() || old.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || old.Mode().Perm()&0022 != 0 {
 		return "", "", errors.New("update requires a protected executable owned by this user")
 	}
-	tmp, err := os.MkdirTemp(dir, ".ripsaw-update-")
+	tmp, err := os.MkdirTemp(installDir(exe), ".ripsaw-update-")
 	if err != nil {
 		return "", "", err
 	}
 	defer os.RemoveAll(tmp)
-	current, target := releaseTag, ""
-	if !cliOnly {
+	current, target := releaseTag, bundle
+	if !cliOnly && bundle == "" {
 		var matches bool
 		target, matches, err = desktopTarget(app)
 		if err != nil {
@@ -148,7 +173,7 @@ func installLatest(exe string, app, cliOnly bool) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if !change {
+	if !change || bundle != "" {
 		return tag, rev, nil
 	}
 	if err = os.Rename(staged, exe); err != nil {
@@ -182,7 +207,7 @@ func update(app, cliOnly bool, drain time.Duration) error {
 		return errors.New("run the installed ripsaw executable")
 	}
 	// Lock the directory, so two copies cannot race across an inode replacement.
-	dir, err := os.Open(filepath.Dir(exe))
+	dir, err := os.Open(installDir(exe))
 	if err != nil {
 		return err
 	}
@@ -190,7 +215,9 @@ func update(app, cliOnly bool, drain time.Duration) error {
 	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("cannot lock installation for update: %w", err)
 	}
-	fmt.Println("Checking the latest Ripsaw release…")
+	if !cliOnly || bundledApp(exe) == "" {
+		fmt.Println("Checking the latest Ripsaw release…")
+	}
 	tag, rev, err := installLatest(exe, app, cliOnly)
 	if err != nil {
 		return err
@@ -203,22 +230,28 @@ func update(app, cliOnly bool, drain time.Duration) error {
 	if err != nil {
 		return err
 	}
-	c, err := connect(path, false)
-	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
-		fmt.Println("Current:", tag, "(no running pool)")
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
-	if err = send(c, request{Op: "upgrade-v1", Path: exe, Release: tag, Revision: rev, Digest: hash}); err != nil {
-		return err
-	}
 	var msg reply
-	if err = json.NewDecoder(c).Decode(&msg); err != nil {
-		return fmt.Errorf("could not confirm pool handoff, check ripsaw version: %w", err)
+	for _, name := range commandNames(exe) {
+		c, err := connect(path, false)
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			fmt.Println("Current:", tag, "(no running pool)")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		msg = reply{}
+		if err = send(c, request{Op: "upgrade-v1", Path: name, Release: tag, Revision: rev, Digest: hash}); err == nil {
+			err = json.NewDecoder(c).Decode(&msg)
+		}
+		c.Close()
+		if err != nil {
+			return fmt.Errorf("could not confirm pool handoff, check ripsaw version: %w", err)
+		}
+		if msg.Error != otherExecutable {
+			break
+		}
 	}
 	if msg.Error == "unknown operation" {
 		return errors.New("this pool predates automatic updates. Follow the one-time idle handoff in the README")
@@ -241,6 +274,27 @@ func update(app, cliOnly bool, drain time.Duration) error {
 	}
 	fmt.Println("Client and pool current:", tag)
 	return nil
+}
+
+// commandNames are the paths a running pool may know exe by: its own, then
+// links to it. A pool keeps the path it started from. When the command there
+// has since become a link into Ripsaw.app, the pool still answers only to the
+// old path, and it checks the digest of whatever that path now leads to.
+func commandNames(exe string) []string {
+	names := []string{exe}
+	links := []string{}
+	if path, err := os.Executable(); err == nil {
+		links = append(links, path)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		links = append(links, filepath.Join(home, ".local", "bin", "ripsaw"))
+	}
+	for _, link := range links {
+		if to, err := filepath.EvalSymlinks(link); err == nil && to == exe && !slices.Contains(names, link) {
+			names = append(names, link)
+		}
+	}
+	return names
 }
 
 func verifyPool(path, tag, rev string) error {

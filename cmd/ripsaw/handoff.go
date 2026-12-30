@@ -27,11 +27,14 @@ type handoff struct {
 	Release, Digest string
 }
 
+// Pools of every version say this, and update looks for it.
+const otherExecutable = "the pool uses a different executable"
+
 // The pool can only re-exec its own installed path. Never use an executable
 // supplied by a socket request. A busy pool hands over at once.
 func (s *server) scheduleUpgrade(r request) reply {
 	if s.executable == "" || s.executable != r.Path {
-		return reply{Code: 1, Error: "the pool uses a different executable"}
+		return reply{Code: 1, Error: otherExecutable}
 	}
 	if r.Revision == buildVersion() && r.Release == releaseTag && releaseTag != "" {
 		return reply{}

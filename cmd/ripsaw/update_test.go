@@ -112,3 +112,50 @@ func TestUpdateRefusesUnrelatedTarget(t *testing.T) {
 		t.Fatal("unrelated executable armed")
 	}
 }
+
+func TestBundledCommand(t *testing.T) {
+	for _, tc := range []struct{ exe, app, dir string }{
+		{"/Applications/Ripsaw.app/Contents/Helpers/ripsaw", "/Applications/Ripsaw.app", "/Applications"},
+		{"/Users/a b/Applications/Ripsaw.app/Contents/Helpers/ripsaw", "/Users/a b/Applications/Ripsaw.app", "/Users/a b/Applications"},
+		{"/Users/a/.local/bin/ripsaw", "", "/Users/a/.local/bin"},
+		{"/Applications/Other.app/Contents/Helpers/ripsaw", "", "/Applications/Other.app/Contents/Helpers"},
+	} {
+		if app, dir := bundledApp(tc.exe), installDir(tc.exe); app != tc.app || dir != tc.dir {
+			t.Fatal(tc, app, dir)
+		}
+	}
+}
+
+// A pool started from ~/.local/bin/ripsaw keeps that path after the installer
+// turns it into a link to the command inside the app.
+func TestCommandNamesFollowLinks(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	exe := filepath.Join(home, "Ripsaw.app", "Contents", "Helpers", "ripsaw")
+	link := filepath.Join(home, ".local", "bin", "ripsaw")
+	for _, dir := range []string{filepath.Dir(exe), filepath.Dir(link)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{exe, link} {
+		if err := os.WriteFile(file, []byte("x"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if names := commandNames(exe); len(names) != 1 || names[0] != exe {
+		t.Fatal("named a separate command:", names)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+	if names := commandNames(exe); len(names) != 2 || names[0] != exe || names[1] != link {
+		t.Fatal(names)
+	}
+}
