@@ -36,6 +36,7 @@ extension Monitor {
         let scene = defaults.integer(forKey:"scene")
         if scene == 36 || scene == 37 { progressExample(scrolling:scene == 37); return }
         if scene == 38 || scene == 39 { overviewExample(trouble:scene == 39); return }
+        if (40...42).contains(scene) { siteExample(scene); return }
         if scene == 19 {
             let pool = Pool(pid:6842,budget:12,balance:12,charge:0,max_live:48,sample_ms:100,jobs:0,live:0,queued:0,starts:"0")
             session.accept(.reading(Reading(stream:"idle",seq:2,stamp:1797439308000,pool:pool,groups:[],system:Metrics())),uptime:0)
@@ -326,6 +327,169 @@ extension Monitor {
         previewTargets = hosts.map(\.0)
         for (t,s) in hosts { if let s { previewSessions[t.alias] = s } }
         overviewAtLaunch = true
+    }
+}
+#endif
+
+#if DEBUG
+extension Monitor {
+    // The website's pictures: scene 40 is a Mac, a Linux builder and a bigger
+    // one at work, 41 a solo run on the Mac, 42 the hosts overview. Pick the
+    // host with -viewing builder. Every name and number is made up.
+    fileprivate struct SiteJob {
+        var label: String, run: Int
+        var total = 1, done = 0, failed = 0, live = 1, waiting = 0
+        var cpus = 0.0
+        /// Seconds since its first task started, and a finished task's average.
+        var elapsed = 0, average = 0
+        /// Runs of one task each, and the job's size from --job-total.
+        var runs = 1, declared: Int?
+        /// Waiting tasks wait for the run's own --max, which is what runs now.
+        var held = "job limit"
+        var command: String?
+        /// What it used until a solo run stopped it.
+        var before: Double?
+        /// Its CPU use against `cpus`, by seconds ago.
+        var shape: (Double) -> Double = { _ in 1 }
+    }
+
+    fileprivate func siteSession(cpus: Int, cores: [CoreClass], other: Double, memory: (total: Double, free: Double, jobs: Double),
+                                 jobs: [SiteJob], solo: Solo? = nil, done: Int, failed: Int, linux: Bool) -> (Session,[CPUInterval]) {
+        var s = Session(), intervals = [CPUInterval]()
+        let now = Int(Date().timeIntervalSince1970*1000), uptime = ProcessInfo.processInfo.systemUptime
+        s.accept(.hello("site","site",500,rates:true,detail:true,started:now-277_000_000,memory:true,cores:cores),uptime:uptime-900)
+        for i in 0...1800 {
+            let age = Double(1800-i)/2, stamp = now - Int(age*1000)
+            // The last seconds settle on the numbers the rows give.
+            let settle = min(1,age/5)
+            func ease(_ v: Double,_ t: Double) -> Double { v*(1 + (t-1)*settle) }
+            var groups = [Group](), used = 0.0
+            for j in jobs where age < Double(max(1,j.elapsed)) {
+                let use = max(0.05,ease(j.cpus,j.shape(age)))
+                used += j.live > 0 ? use : 0
+                let started = now - j.elapsed*1000
+                if let before = j.before, solo != nil, age > Double(jobs[0].elapsed) {
+                    let left = min(1,(age - Double(jobs[0].elapsed))/9)
+                    groups.append(Group(label:j.label,jobs:j.runs,live:j.waiting,cpus:before*left*j.shape(age)))
+                    used += before*left*j.shape(age)
+                    continue
+                }
+                var g = Group(label:j.label,jobs:j.runs,live:j.live,queued:j.waiting,cpus:j.live > 0 ? use : 0,
+                              holds:j.waiting > 0 ? [j.held:j.waiting] : [:])
+                let finished = max(0,j.done - (j.average > 0 ? Int(age)*max(1,j.live)/j.average : 0))
+                var p = InputProgress(total:j.runs > 1 ? j.live + j.waiting : j.total,done:j.runs > 1 ? 0 : finished,
+                                      failed:j.runs > 1 ? 0 : j.failed,withdrawn:0,job_id:j.runs > 1 ? nil : j.run)
+                p.first_start_ms = started
+                p.max = j.held == "job limit" && j.waiting > 0 ? j.live : nil
+                p.command = j.command.map { ["sh","-c",$0] }
+                if j.average > 0, j.runs == 1 {
+                    p.finished_n = finished + j.failed
+                    p.finished_wall_ms = (finished + j.failed)*j.average*1000
+                    let left = (j.waiting + j.live/2)*j.average*1000/max(1,j.live)
+                    (p.eta_lo_ms,p.eta_hi_ms,p.eta_reason) = (left,left,"ok")
+                }
+                g.progress = p
+                g.tally = JobTally(total:j.declared,done:finished,failed:j.failed,withdrawn:0,first_start_ms:started)
+                groups.append(g)
+            }
+            let rest = ease(other,1 + 0.3*sin(age/9) + 0.2*sin(age/2.3))
+            let busy = min(Double(cpus),used + rest), idle = Double(cpus) - busy
+            var pool = Pool(pid:4000,budget:cpus,balance:Double(cpus)-used,charge:used,max_live:cpus*5,sample_ms:100,
+                            jobs:jobs.reduce(0) { $0 + $1.runs },live:jobs.reduce(0) { $0 + $1.live },
+                            queued:jobs.reduce(0) { $0 + $1.waiting },starts:String(4000+i),solo:solo,available:idle,host_idle:idle)
+            (pool.done_total,pool.failed_total,pool.labels) = (done - Int(age)/6,failed,jobs.count)
+            // A solo run waits for the running tasks to end before it starts.
+            let soloAge = Double(solo == nil ? 0 : jobs[0].elapsed)
+            if let now = pool.solo { pool.solo = age < soloAge ? now : age < soloAge+9 ? Solo(id:now.id,label:now.label,state:"draining",why:now.why) : nil }
+            var m = Metrics(host:Host(cpus:cpus,busy:busy,idle:idle),alignedCPU:true,memory_state:"normal",disk_mode:"auto",disk_state:"normal")
+            let load = busy/Double(cpus)
+            m.read_bytes_per_sec = load*(84 + 40*sin(age/7) + 20*sin(age/1.7))*1e6
+            m.write_bytes_per_sec = load*(38 + 15*sin(age/5))*1e6
+            let net = Double(cpus)/22
+            m.rx_bytes_per_sec = net*(12 + 5*sin(age/11) + 2*sin(age/2))*1e6
+            m.tx_bytes_per_sec = net*(3 + sin(age/6))*1e6
+            (m.disk_load,m.write_iops) = ([0.6 + 0.2*sin(age/7),0.5,0.4],load*900)
+            if linux { (m.disk_stall,m.flush_iops) = ([1,1,0],load*40) }
+            m.memory_total = memory.total*1_073_741_824
+            m.memory_available = (memory.free + 1.5*sin(age/60)*settle)*1_073_741_824
+            m.memory_jobs = memory.jobs*1_073_741_824
+            s.accept(.reading(Reading(stream:"site",seq:i+2,stamp:stamp,pool:pool,groups:groups,system:m)),uptime:uptime-age)
+            // As many CPUs as the host line says are busy. Which ones they
+            // are drifts, slower further back, where a column covers more time.
+            let pace = 6 + age/12
+            let order = (0..<cpus).map { c in sin(age/pace + Double(c*c)*1.7) + 0.7*sin(age/pace/2.6 + Double(c)*2.9) }
+            var loads = [Float](repeating:0,count:cpus)
+            for (rank,c) in order.indices.sorted(by:{ order[$0] > order[$1] }).enumerated() {
+                loads[c] = Float(min(0.98,max(0.03,busy - Double(rank))))
+            }
+            intervals.append(CPUInterval(start:stamp-500,end:stamp,loads:loads))
+        }
+        return (s,intervals)
+    }
+
+    fileprivate func siteExample(_ scene: Int) {
+        let bursts: (Double) -> Double = { 1 + 0.45*sin($0/8) + 0.25*sin($0/3.1) }
+        let steady: (Double) -> Double = { 0.92 + 0.1*sin($0/14) + 0.05*sin($0/4) }
+        var mac = [
+            SiteJob(label:"web:tests",run:214,total:64,done:38,failed:2,live:7,waiting:17,cpus:7.8,elapsed:760,average:121,
+                    command:"npm test -- --shard $RIPSAW_INDEX/64",shape:steady),
+            SiteJob(label:"agents:review",run:219,done:12,live:5,cpus:2.6,elapsed:395,average:70,runs:5,declared:30,shape:steady),
+            SiteJob(label:"api:build",run:226,cpus:4.1,elapsed:scene == 41 ? 81 : 48,command:"make build",shape:bursts),
+        ]
+        var solo: Solo?
+        if scene == 41 {
+            solo = Solo(id:231,label:"api:bench",state:"active",why:"Compare parser timings")
+            for i in mac.indices {
+                (mac[i].waiting,mac[i].live) = (mac[i].waiting + mac[i].live,0)
+                (mac[i].held,mac[i].before,mac[i].cpus) = ("solo job 231",mac[i].cpus,0)
+            }
+            mac.insert(SiteJob(label:"api:bench",run:231,cpus:7.9,elapsed:34,command:"go test -bench Parse ./parser",shape:steady),at:0)
+        }
+        let linux = [
+            SiteJob(label:"db:suite",run:87,total:480,done:301,failed:3,live:11,waiting:165,cpus:10.8,elapsed:1490,average:52,
+                    command:"cargo nextest run --partition count:$RIPSAW_INDEX/480",shape:{ 0.85 + 0.2*sin($0/40) + 0.08*sin($0/6) }),
+            SiteJob(label:"parser:fuzz",run:91,total:24,done:9,live:4,waiting:11,cpus:3.9,elapsed:610,average:205,
+                    command:"cargo fuzz run parse -- -max_total_time=200",shape:steady),
+            SiteJob(label:"image:build",run:94,cpus:2.2,elapsed:71,command:"docker build .",shape:bursts),
+        ]
+        let big = [SiteJob(label:"nightly:replay",run:12,total:900,done:410,live:52,waiting:438,cpus:50.4,elapsed:2400,average:290,shape:steady)]
+        let hosts = [
+            (SystemTarget(name:"This Mac",alias:""),
+             siteSession(cpus:18,cores:[CoreClass(name:"Super",cpus:Array(12...17)),CoreClass(name:"Performance",cpus:Array(0...11))],
+                         other:1.4,memory:(64,31.2,9.6),jobs:mac,solo:solo,done:2418,failed:31,linux:false)),
+            (SystemTarget(name:"builder",alias:"builder"),
+             siteSession(cpus:22,cores:[CoreClass(name:"Performance",cpus:Array(0...11)),CoreClass(name:"Efficiency",cpus:Array(12...19)),
+                                        CoreClass(name:"Low-power",cpus:[20,21])],
+                         other:0.4,memory:(64,38.5,14.2),jobs:linux,done:18_204,failed:112,linux:true)),
+            (SystemTarget(name:"compute",alias:"compute"),
+             siteSession(cpus:96,cores:[],other:0.8,memory:(384,291,61),jobs:big,done:96_310,failed:87,linux:true)),
+        ]
+        previewTargets = hosts.map(\.0)
+        UserDefaults.standard.register(defaults:["viewing":""])
+        let viewing = UserDefaults.standard.string(forKey:"viewing") ?? ""
+        for (target,(session,intervals)) in hosts {
+            var session = session
+            if target.local, let r = session.current {
+                let j = mac[0], ages = [118.0,104,97,81,63,42,15], live = Double(max(1,j.live))
+                let tasks = (0..<min(j.live,ages.count)).map { n in
+                    Attempt(job:j.run,index:j.done + j.failed + n + 1,pid:5000+n,try:1,seconds:ages[n],
+                            cpus:j.cpus/live + [0.2,-0.1,0.1,-0.2,0.15,-0.05,-0.1][n],pending:false,memory_bytes:UInt64(620 + 45*n)*1_048_576)
+                }
+                var job = Job(id:j.run,label:j.label,total:j.total,running:j.live,waiting:j.waiting,done:j.done,failed:j.failed)
+                job.held = j.waiting > 0 ? j.held : nil
+                job.max = j.waiting > 0 ? j.live : nil
+                job.command = j.command.map { $0.split(separator:" ").map(String.init) }
+                job.first_start_ms = r.stamp - j.elapsed*1000
+                job.failures = j.failed > 0 ? [Failure(index:19,code:1,error:nil),Failure(index:7,code:1,error:nil)] : nil
+                let status = Status(pid:4000,budget:18,max_live:90,sample_ms:100,balance:r.pool.balance,starts:nil,now_ms:r.stamp,host:nil,solo:solo,
+                                    disk:nil,memory:nil,memory_pressure:nil,automatic:true,budget_automatic:nil,idle:nil,warning:nil,
+                                    pool_version:nil,accounting:nil,jobs:[job],tasks:tasks)
+                session.detail = Snapshot(reading:r,detail:status,byJob:[j.run:tasks])
+            }
+            previewSessions[target.alias] = session
+            if target.alias == viewing { previewIntervals = intervals }
+        }
+        overviewAtLaunch = scene == 42
     }
 }
 #endif

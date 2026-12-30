@@ -290,6 +290,11 @@ progress scenes show synthetic workload counts and timings in Stacked view.
 They do not generate per-CPU readings for the heatmap. Other design scenes
 such as 27, 32 and 34 need a separate fixture directory passed to `-fixture`.
 Those private reference files are excluded from Git and the app bundle.
+
+The website's pictures come from scenes 40 (at work), 41 (solo) and 42
+(overview), which do fill the heatmap. Add `-viewing builder` for the Linux
+host and `-expand label:web:tests` to open a job. Both light and dark work.
+
 Capture the native window without shadow on a 2× display. Screen 35 hosts
 the same Tray view in an isolated window for review.
 

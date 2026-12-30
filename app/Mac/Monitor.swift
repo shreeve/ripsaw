@@ -54,6 +54,8 @@ final class Monitor {
     /// Design checks: hosts and sessions for the Overview popover, and whether it opens at launch.
     var previewTargets: [SystemTarget]?
     var previewSessions: [String:Session] = [:]
+    /// Design checks: the displayed host's heatmap.
+    var previewIntervals: [CPUInterval] = []
     var overviewAtLaunch = false
     #endif
     var previewing: Bool {
@@ -112,6 +114,7 @@ final class Monitor {
                 displayed.endpoint.alias = target.alias
             }
             do { try loadPreview() } catch { problem = error.localizedDescription }
+            for i in previewIntervals { displayed.record(i) }
             if let target = targets.first(where:{ previewSessions[$0.alias] != nil && $0.alias == d.string(forKey:"viewing") }) ?? targets.first(where:{ !$0.local && previewSessions[$0.alias] != nil }) {
                 displayed.endpoint.displayName = target.name
                 displayed.endpoint.alias = target.alias

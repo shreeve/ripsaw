@@ -31,7 +31,7 @@ ripsaw run -j api:tests -- go test ./...
 The first submission starts a shared pool for your user on that host. Other terminals and agents join automatically. Only work you submit to the pool counts against its budget. Each tool keeps control of its own parallelism.
 
 <p align="center">
-  <a href="https://shreeve.github.io/ripsaw/#dashboard"><img src="https://raw.githubusercontent.com/shreeve/ripsaw/main/website/dist/assets/progress.webp" alt="Native Mac dashboard showing CPU use by workload, three job progress bars and host activity" width="900"></a><br>
+  <a href="https://shreeve.github.io/ripsaw/#dashboard"><img src="https://raw.githubusercontent.com/shreeve/ripsaw/main/website/dist/assets/progress.webp" alt="Native Mac dashboard showing CPU use by job, how far along each job is, and host activity" width="900"></a><br>
   <em>Optional Mac dashboard with sample data. The CLI runs independently on macOS and Linux.</em>
 </p>
 
@@ -217,7 +217,7 @@ run the installer again ending in `| bash -s -- --uninstall`, or
 ### Read the dashboard
 
 - **Stacked** shows measured CPU use by workload. The line tracks the whole host, including programs outside the pool. Gray shows the space between measured workloads and host usage. Hover to inspect a sample. If a task is still waiting for its first CPU measurement or a reading is missing, the pool total can be unavailable even while the host line continues.
-- **Heatmap** shows one row per logical CPU across all applications, with the fastest cores at the bottom. On a host with more than one kind of core, an icon marks each kind. Hover to see which CPU a row is and how busy it was. A blank means no measurement. The heatmap cannot identify which run ran on a processor.
+- **Heatmap** shows one row per logical CPU across all applications, with the fastest cores at the bottom. On a host with more than one kind of core, an icon marks each kind and a thin line shows how many there are. Hover to see which CPU a row is and how busy it was. A blank means no measurement. The heatmap cannot identify which run ran on a processor.
 - **Time scale** gives the latest minute 20–80% of the chart width (50% by default, in 5% steps) while keeping 15 minutes in view. The dashed line marks the pool budget, which can differ from the logical CPU count.
 - **Job rows** group runs with the same job name. A run is one submission, a task is one input, and a worker runs an attempt at that task. `12/12 started` means all tasks have begun. The bar tracks finishes. Select a row for details.
 

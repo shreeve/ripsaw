@@ -63,7 +63,7 @@ export Home = component
               Icon name: 'arrow', class: 'size-4'
           div class: 'examples'
             p class: 'smallcap', 'Run each line in a separate worktree terminal'
-            Snippet label: 'command examples', text: "ripsaw run -l api:build -- make build\nripsaw run -l web:tests -- npm test\nripsaw run -l app:lint -- make lint"
+            Snippet label: 'command examples', text: "ripsaw run -j api:build -- make build\nripsaw run -j web:tests -- npm test\nripsaw run -j app:lint -- make lint"
             p class: 'smallcap', 'Add to AGENTS.md'
             Snippet label: 'agent instructions', text: AGENTS
         Tour
@@ -90,13 +90,16 @@ export Home = component
                 a href: "#{REPO}/blob/main/PLATFORMS.md", 'Compare platforms →'
             details
               summary 'What else can hold a job?'
-              p 'Memory pressure and live task limits can delay new starts. With disk auto mode and supported measurements, repeated disk stalls can space out starts for the contributing label. Running jobs keep going. Check ripsaw status for the reason.'
+              p 'Memory pressure and live task limits can delay new starts. With disk auto mode and supported measurements, repeated disk stalls can space out starts for the job that causes them. Running jobs keep going. Check ripsaw status for the reason.'
             details
               summary 'Can I reserve a few CPUs for a benchmark?'
               p 'On Linux, --solo --on 0-3 can reserve CPUs 0 through 3 within the pool while other work runs elsewhere. On macOS, Solo applies to the entire pool. Unrelated programs are outside either reservation.'
             details
               summary 'Can I run a batch of inputs?'
               p 'Yes. Use -n 12 to run a command twelve times. Each task gets its own RIPSAW_INDEX from 1 to 12. For one build with many compiler threads, submit just once.'
+            details
+              summary 'Can I see how far along a job is?'
+              p 'Yes. The Mac app shows a bar, a percentage, and the time left for each batch. If you submit one job as many separate runs, tell Ripsaw its full size with --job-total: ripsaw run -j web:tests --job-total 40 -- npm test.'
           div class: 'examples'
             p class: 'smallcap', '01   Install on a Mac or Linux'
             Snippet label: 'installer', text: INSTALL

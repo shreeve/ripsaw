@@ -1,12 +1,12 @@
 import { Icon } from './ui.rip'
 
 VIEWS =! [
-  { name: 'Stacked', image: 'progress', alt: 'A Mac dashboard monitoring a 96-CPU host with three jobs, progress bars, and stacked CPU use.', text: 'Follow each workload by color. Switch to Heatmap to see the same moment across all 96 logical CPUs.' }
-  { name: 'Heatmap', image: 'heatmap', alt: 'Heatmap of 96 logical CPUs, one per row, with a blue line for whole-machine usage.', text: 'Each row follows one logical CPU. Brighter cells show busier processors across all programs. The blue line tracks total host usage.' }
-  { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool and the waiting jobs name the Solo owner.', text: 'Use --solo to give a benchmark the pool after running tasks finish. Add --why to explain the wait. Other programs can still use the host.' }
-  { name: 'Job details', image: 'details', alt: 'An expanded job row shows the command, active tasks, and why more work is waiting.', text: 'Open any job row to see its tasks, what’s running, and what’s holding the rest. The details expand in place.' }
-  { name: 'Overview', image: 'overview', alt: 'Overview shows This Mac and two remote builders side by side.', text: 'Press ⌘O for a snapshot of every host. Pick a card to see its jobs. The status bar shows the connection, pool release, and uptime when available.' }
-  { name: 'Themes', image: 'vibrant', alt: 'Stacked CPU history in the Vibrant theme with dark appearance.', text: 'Vibrant in dark mode. Press ⌘T to cycle through Apple, Vibrant, Forest, Winter, and Pastel. Each theme works in light and dark.' }
+  { name: 'Stacked', image: 'progress', alt: 'A Mac dashboard with stacked CPU use by job. A test job’s progress bar shows done, failed, running, and waiting tasks, with the percentage and time left.', text: 'See how far along each job is. The bar’s full width is every task: green is done, red failed, yellow running, and gray still to come.' }
+  { name: 'Heatmap', image: 'heatmap', alt: 'Heatmap of a 22-CPU Linux builder, one row per CPU. Icons and a thin line group the rows into Performance, Efficiency, and Low-power cores.', text: 'Each row is one CPU, with the fastest cores at the bottom. A bolt, leaf, or battery marks each kind of core, and the thin line shows how many there are.' }
+  { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool, and the waiting jobs name the solo run that blocks them.', text: 'Use --solo to give a benchmark the pool after running tasks finish. Add --why to explain the wait. Other programs can still use the host.' }
+  { name: 'Job details', image: 'details', alt: 'An open job row shows its command, running tasks, and why more work is waiting.', text: 'Open any job row to see its tasks, what’s running, and what’s holding the rest. The details expand in place.' }
+  { name: 'Overview', image: 'overview', alt: 'Overview shows This Mac and two Linux builders side by side.', text: 'Press ⌘A for a snapshot of every host. Pick a card to see its jobs. The status bar shows the connection, pool release, and uptime when available.' }
+  { name: 'Themes', image: 'vibrant', alt: 'The dashboard in the Vibrant theme with dark appearance.', text: 'Vibrant in dark mode. Press ⌘T to cycle through Apple, Vibrant, Forest, Winter, and Pastel. Each works in light and dark, and the progress colors stay the same.' }
 ]
 
 export Tour = component
@@ -18,7 +18,7 @@ export Tour = component
         div class: 'text-center'
           p class: 'eyebrow', 'Native Mac app'
           h2 'See what runs. Know what waits.'
-          p class: 'bodycopy mx-auto', 'Switch between your Mac and Linux builders over SSH. Press ⌘O to see every host. The app keeps up to 15 minutes of history per active host, even in the menu bar.'
+          p class: 'bodycopy mx-auto', 'Switch between your Mac and Linux builders over SSH. Press ⌘A to see every host. The app keeps up to 15 minutes of history per active host, even in the menu bar.'
         div class: 'switcher mx-auto', role: 'group', aria-label: 'Dashboard views'
           for item, n in VIEWS
             button type: 'button', aria-pressed: (if n is current then 'true' else 'false'), @click: (-> current = n), item.name
