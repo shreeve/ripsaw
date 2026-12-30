@@ -276,10 +276,16 @@ if [[ $name == *-osx-arm64 && -f $image ]]; then
   wait "$server"
 
   # An older app updates itself and its command together, with the pool.
-  plutil -replace CFBundleShortVersionString -string 0.0.0 "$app/Contents/Info.plist"
-  cp "$tmp/older" "$inside"
-  codesign --force --sign - --identifier com.github.shreeve.ripsaw "$inside"
-  codesign --force --sign - --identifier com.shreeve.ripsaw "$app"
+  # macOS lets nobody edit a notarized app in place, so the old one is a changed copy.
+  previous="$tmp/previous/Ripsaw.app"
+  mkdir "$tmp/previous"
+  ditto "$tmp/$name/Ripsaw.app" "$previous"
+  plutil -replace CFBundleShortVersionString -string 0.0.0 "$previous/Contents/Info.plist"
+  cp "$tmp/older" "$previous/Contents/Helpers/ripsaw"
+  codesign --force --sign - --identifier com.github.shreeve.ripsaw "$previous/Contents/Helpers/ripsaw"
+  codesign --force --sign - --identifier com.shreeve.ripsaw "$previous"
+  rm -rf "$app"
+  mv "$previous" "$app"
   [[ $("$dest" version | tail -1) == 'Release v0.0.0' ]]
   start_server
   reject env provenance=failed "$dest" update
