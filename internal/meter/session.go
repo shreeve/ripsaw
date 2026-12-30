@@ -96,7 +96,9 @@ func (now family) delta(root int, old family, gone func(int, uint64) bool) (time
 		if a.start != b.start {
 			a = usage{}
 		}
-		if b.self < a.self || b.children < a.children {
+		// Inherited time may fall: macOS clears it when a process that has
+		// collected children calls exec. reconcile carries what was cleared.
+		if b.self < a.self {
 			return 0, false
 		}
 		if b.children > a.children && b.order > 1 {

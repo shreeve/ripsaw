@@ -76,6 +76,32 @@ func TestMeterMemberHelper(t *testing.T) {
 		}
 		touchFile(t, "reaped")
 		untilFile(t, "finish")
+	case "exec":
+		// Collect a worker, then become another program in the same process,
+		// as a shell's exec or a tool that compiles and then runs does.
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "root-ready")
+		if err := child.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		touchFile(t, "reaped")
+		untilFile(t, "exec")
+		next := memberProcess(".", "exec-next")
+		if err := syscall.Exec(next.Path, next.Args, next.Environ()); err != nil {
+			t.Fatal(err)
+		}
+	case "exec-next":
+		touchFile(t, "exec-done")
+		untilFile(t, "burn")
+		var r syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &r); err != nil {
+			t.Fatal(err)
+		}
+		spin(t, time.Duration(r.Utime.Nano()+r.Stime.Nano())+200*time.Millisecond)
+		touchFile(t, "burned")
+		untilFile(t, "finish")
 	case "detach-wait":
 		// The worker starts its own session; the root waits for it.
 		spinner := memberProcess(".", "spinner")
@@ -150,6 +176,64 @@ func spin(t *testing.T, total time.Duration) {
 		}
 		for i := 0; i < 10000; i++ {
 		}
+	}
+}
+
+// A process that collected children and then calls exec keeps its PID and
+// start time, but macOS clears the time it inherited. Reading must go on, and
+// keep the children's time.
+func TestLiveSessionExec(t *testing.T) {
+	d := t.TempDir()
+	mark := func(name string) { touchFile(t, filepath.Join(d, name)) }
+	wait := func(name string) { untilFile(t, filepath.Join(d, name)) }
+	cmd := memberProcess(d, "exec")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, k := range []string{"release", "exec", "burn", "finish"} {
+			mark(k)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	root := cmd.Process.Pid
+	var s Session
+	// The pool replaces a task's rate with an estimate on the third miss.
+	read := func(when string) time.Duration {
+		t.Helper()
+		for range 3 {
+			r, err := Read([]int{root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v, ok := s.Read(r, root); ok {
+				return v
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("no reading %s", when)
+		return 0
+	}
+	wait("ready")
+	mark("release")
+	wait("reaped")
+	before := read("before exec")
+	if before < 100*time.Millisecond {
+		t.Fatalf("missed the worker: %s", before)
+	}
+	mark("exec")
+	wait("exec-done")
+	after := read("after exec")
+	if after < before {
+		t.Fatalf("exec lost time: %s, then %s", before, after)
+	}
+	mark("burn")
+	wait("burned")
+	if grown := read("after more work") - after; grown < 150*time.Millisecond || grown > 2*time.Second {
+		t.Fatalf("counted %s for 200ms of work after exec", grown)
 	}
 }
 

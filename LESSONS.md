@@ -44,6 +44,20 @@ The [nested wait test](internal/meter/session_test.go) checks that a mixed
 scan cannot change the baseline and that real work from a different child
 still counts. A chart limit alone leaves admission and fairness affected.
 
+## One exec stopped a task's readings
+
+On dude on 2026-12-30 a task using about five CPUs was charged one for
+minutes at a time: over 600 misses in a row, then a brief recovery. `neo run`
+compiles in child processes and then becomes the program with `exec`. macOS
+clears the inherited time at that moment. The meter took the fall for a bad
+reading and kept its baseline, so every later scan failed the same check until
+that process exited. A process that collects three workers and then calls
+`exec` lost 96 of 106 readings before the fix and one after. Three such
+processes in a loop used 31.2 CPU-seconds by their own count. The pool counted
+19.1 before and 31.5 after. Check a counter's
+rule against [exec](internal/meter/session_live_test.go) too, and make sure a
+rejected scan cannot reject all that follow.
+
 ## Workers in their own sessions read as idle
 
 On dude (18 CPUs) on 2026-12-21 the Mac app showed Jobs 3.8, Other 11.8 and

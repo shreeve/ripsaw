@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.12 — unreleased
+
+- **Mac: a busy job no longer counts as one CPU.** When a process in a job ran other programs and then turned into another one with `exec`, as a shell's `exec` or a tool that compiles and then runs does, Ripsaw lost the whole job's CPU reading until that process ended. It charged the job one CPU meanwhile, and could start too much other work.
+
 ## v0.5.11 — 2026-12-30
 
 - **Mac app: the `ripsaw` command is inside the app.** One install brings both, and one update moves both and the pool to the same version. Your runs keep going. A separate command you already have keeps working and keeps being updated; running the installer again replaces it with a link to the one in the app.

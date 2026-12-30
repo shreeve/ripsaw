@@ -429,7 +429,10 @@ the sum look low if it happens between two process reads.
 The [session meter](internal/meter/session.go) compares process IDs and start
 times. It checks that a missing process has exited or its PID has been reused.
 An unreadable root, a changed root identity, a missing live member or a
-backwards individual counter invalidates the interval and breaks confirmation.
+process's own time running backwards invalidates the interval and breaks
+confirmation. The time a process inherited may fall: macOS clears it when a
+process that has collected children calls `exec`, which keeps its PID and start
+time. The rule below for a sum that falls short carries what was cleared.
 Delegated Linux accounting uses the kernel’s cumulative counter directly.
 
 The process list is read one member at a time. If a nested parent collects
