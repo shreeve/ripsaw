@@ -68,6 +68,7 @@ repo="$HOME/Data/Code/ripsaw"
 [ -d "$repo" ] || git clone https://github.com/shreeve/ripsaw.git "$repo"
 mkdir -p "$HOME/.local/bin"
 RS="$HOME/.local/bin/ripsaw"
+[ ! -L "$RS" ] || rm "$RS"    # a link into Ripsaw.app, which must not be written through
 (cd "$repo" && go build -o "$RS" ./cmd/ripsaw)
 "$RS" run -h
 ```

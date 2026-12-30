@@ -18,6 +18,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   CHANGELOG.md has the full entry.
 - **v0.5.10** (2026-12-30): `PlotTrack.tip` returns nothing without a width; a zero-width chart gave `TipDot` a NaN position, and Core Animation ended the app. No Go changes.
 - **v0.5.9** (2026-12-29): releases sign and notarize `Ripsaw.app` (`scripts/sign-app.sh`, four repository secrets, certificate expires 2028-01-29) and attach a cask, `ripsaw-app.rb`. The tap is updated by hand; see `contrib/homebrew/README.md`. The handover no longer makes client sockets blocking (`rawFD` in `handoff.go`), which could hang the switch; LESSONS.md has the account.
+- **v0.5.11** (prepared, not released): `Ripsaw.app` holds the `ripsaw` command (`Contents/Helpers/ripsaw`, built by `scripts/app-command.sh`), and `Ripsaw.dmg` replaces the `.zip`. `install.sh` installs the app on a Mac through `app/install.sh`, which is the installer all the Mac apps share: change it in `shreeve/homebrew-tap`, never here. Releases are cut from there with `release/release ripsaw X.Y.Z`; the workflow leaves a draft and the script publishes it. The Mac archives keep `Ripsaw.app` inside, because `ripsaw update` takes it from there. A command in the app needs the entitlement in `scripts/command.entitlements`, or macOS drops `DYLD_…` variables from every job.
 - **v0.5.8** (2026-12-29): with Reduce Motion on, the charts step behind the 900 ms buffer (`ChartClock.settled`), so the last heatmap cell keeps its width. The CLI is in `shreeve/homebrew-tap`; `contrib/homebrew/README.md` has the steps for each release. No Go changes.
 - **v0.5.7** (2026-12-23): app CPU and memory. `Ticker` in `PlotRenderer.swift` scrolls the traces and dot outside SwiftUI while nothing else in the plot moves; `Presence` stops drawing while no window can be seen; the window frame reads `Monitor.standing`, never `session`; `Reading` is a reference with copy-on-write, and `History` slims readings over 65 s old. Two test readings looked hidden while the window was partly on screen, cause unknown, so a hidden app re-checks with every reading. Not tried: the menu bar panel with the main window closed. Evidence: `~/Documents/Ripsaw-tests/v057/`. No Go changes.
 - **v0.5.6** (2026-12-23): the Mac app leaked every watch block it read; `Child.drain` now has an autorelease pool per read, and `testLongWatchReleasesMemory` guards it. No Go changes.
@@ -35,8 +36,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 ## Open decisions for the owner
 
 1. Rename the JSON field names (`label`, `job_id`) in v0.6, keeping the old names alongside for one release.
-2. Have the release workflow push to `shreeve/homebrew-tap`, which needs a token for that repository.
-3. Whether burst stays up. It costs money and holds `~/gate-logs` (390 MB).
+2. Whether burst stays up. It costs money and holds `~/gate-logs` (390 MB).
 
 ## Known gaps
 

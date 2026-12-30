@@ -37,36 +37,48 @@ The first submission starts a shared pool for your user on that host. Other term
 
 ## Install or update
 
+### Mac
+
+Ripsaw needs macOS 14 or later, on Apple silicon or Intel. Pick one way. Each puts the same `Ripsaw.app` in your Applications folder, with the `ripsaw` command inside it.
+
+**One-command installer**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
+```
+
+**Homebrew**
+
+```sh
+brew install --cask shreeve/tap/ripsaw-app
+```
+
+**Download.** Get [`Ripsaw.dmg`](https://github.com/shreeve/ripsaw/releases/latest/download/Ripsaw.dmg), open it, and drag Ripsaw to Applications. This way does not put the `ripsaw` command on your path; the other two do. To add it:
+
+```sh
+mkdir -p ~/.local/bin && ln -s /Applications/Ripsaw.app/Contents/Helpers/ripsaw ~/.local/bin/ripsaw
+```
+
+Releases are signed with a Developer ID and notarized by Apple. Ripsaw checks for updates once a day, and **Check for Updates…** in the Ripsaw menu checks now. An update replaces the app and its command, and moves the pool over with your runs still going. `ripsaw update` does the same from a terminal.
+
 ### Mac quick start
 
-On macOS 14 or newer, paste this whole block into Terminal (zsh or bash). It installs the CLI and [dashboard](#mac-dashboard), starts your local pool, opens Ripsaw and runs a short demo. No Go, Xcode or project checkout required.
+After installing, paste this into Terminal (zsh or bash). It starts your local pool, opens the [dashboard](#mac-dashboard) and runs a short demo.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-(
-  set -eo pipefail
-  curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
-  ripsaw update --app
-  ripsaw
-  open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
-  ripsaw run -j demo:batch -n 12 --max 2 --progress -- sleep 2
-)
+ripsaw && open -a Ripsaw && ripsaw run -j demo:batch -n 12 --max 2 --progress -- sleep 2
 ```
 
 Watch **demo:batch** run up to two tasks at a time. The bar advances as tasks finish. Sleeping tasks use almost no CPU. Keep the terminal open until the demo finishes, then try your own build with `ripsaw run -- make` in a project that uses Make.
 
-**Already installed?** Quit the dashboard before updating. With CLI v0.1.3 or newer, paste this to update both components, start or join the pool and reopen the window. For v0.1.1 or v0.1.2, run `~/.local/bin/ripsaw update` first.
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-ripsaw update --app && ripsaw && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
-```
+**Already have the command from before v0.5.11?** `ripsaw update --app` updates it and the app, and it stays a separate copy that both kinds of update keep current. To have only the one inside the app, quit Ripsaw and run the installer above again. It puts a link where the separate copy was.
 
 ### First install
 
-**CLI only on Linux or macOS.** Skip this step if you used the Mac quick start.
+**The command alone, on Linux or macOS.** Skip this step if you installed the Mac app.
 
-Run this once on each host as the user who runs work. The [installer](install.sh) picks the native ARM64 or x86-64 release and installs it in `~/.local/bin`. No Go toolchain or sudo required.
+Run this once on each host as the user who runs work. The [installer](install.sh) picks the native ARM64 or x86-64 release and installs it in `~/.local/bin`. No Go toolchain or sudo required. On a Mac, end the first line with `| bash -s -- --cli-only`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash
@@ -77,7 +89,7 @@ ripsaw run -- echo 'Hello from Ripsaw'
 
 Keep the PATH line in your shell profile if needed. For an offline install or a pinned version, see [installation options](#installation-options).
 
-**Homebrew.** `brew install shreeve/tap/ripsaw` installs the CLI on macOS or Linux. Update it with `brew upgrade ripsaw`; `ripsaw update` refuses a Homebrew install. A pool already running keeps its release until it exits, normally after an idle minute. On a Mac, `brew install shreeve/tap/ripsaw shreeve/tap/ripsaw-app` installs this CLI and the app; name both, because Homebrew trusts each item of a tap separately. The app updates itself, or with `brew upgrade ripsaw-app`. Choose Homebrew or the installer for the CLI, not both. See [contrib/homebrew](contrib/homebrew/README.md).
+**Homebrew.** `brew install shreeve/tap/ripsaw` installs the command on Linux, or by itself on a Mac. Update it with `brew upgrade ripsaw`; `ripsaw update` refuses this kind of install. A pool already running keeps its release until it exits, normally after an idle minute. On a Mac, use this or the `ripsaw-app` cask above, not both. See [contrib/homebrew](contrib/homebrew/README.md).
 
 **From source.** With Go 1.24 or later, `go install github.com/shreeve/ripsaw/cmd/ripsaw@latest` builds the CLI into `$(go env GOPATH)/bin`. Use `ripsaw update` only for installs made by the installer.
 
@@ -177,30 +189,30 @@ Each run adds `max`, `timeout_ms`, `first_start_ms`, `retried`, `asleep`, `oldes
 
 ## Mac dashboard
 
-Use the [Mac quick start](#mac-quick-start) for installation. For everyday use, start or join the local pool and open the dashboard with one command.
+[Install the app](#mac) first. For everyday use, start or join the local pool and open the dashboard with one command.
 
 ```sh
-"$HOME/.local/bin/ripsaw" && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"
+ripsaw && open -a Ripsaw
 ```
 
 Opening the app alone only observes existing pools. An idle pool normally exits after one minute. Your next `ripsaw run` starts it again.
 
-If you have a v0.1.1 or v0.1.2 CLI, run `ripsaw update` first to get
-the command that understands `--app`. Once the app is installed, plain
-`ripsaw update` keeps both the CLI and the app current. CLI-only machines
-stay CLI-only. Use `--cli-only` to skip an installed app for one update.
+The app uses the command at `~/.local/bin/ripsaw` or from Homebrew if there
+is one, and otherwise the one inside itself.
 
-The Mac archive contains both components. The updater checks the app's
-signature, bundle identifier, version and Git commit before swapping the
-whole bundle into place. An open dashboard keeps running until you quit
-and reopen it. From v0.5.9 the app is signed with a
-Developer ID and notarized by Apple.
+`ripsaw update` replaces the app and the command inside it together. A
+command installed by itself also updates an installed app, or adds one with
+`--app`. Use `--cli-only` to skip the app for one update. Machines with only
+the command stay that way. The updater checks the app's signature, bundle
+identifier, version and Git commit before swapping the whole bundle into
+place. An open dashboard keeps running until you quit and reopen it.
 
 Use the same account for installation and updates. If you cannot write to
-`/Applications`, create `~/Applications` and export
-`RIPSAW_APPLICATIONS_DIR="$HOME/Applications"` in your shell profile before
-installing and updating. Open the app from that folder. To remove just
-the dashboard, quit it and move Ripsaw.app to the Trash.
+`/Applications`, the installer uses `~/Applications`. To choose another
+folder, export `RIPSAW_APPLICATIONS_DIR` with its absolute path in your shell
+profile before installing and updating. To remove the app and its command,
+run the installer again ending in `| bash -s -- --uninstall`, or
+`brew uninstall --cask ripsaw-app`.
 
 ### Read the dashboard
 
@@ -211,7 +223,7 @@ the dashboard, quit it and move Ripsaw.app to the Trash.
 
 ### Watch other hosts
 
-Run the [CLI install](#first-install) on each Linux host. In a terminal on that host, run `~/.local/bin/ripsaw` to start or join its pool. Linux heatmaps also need Python 3. On the Mac, use an SSH alias with a verified host key and working key or agent authentication.
+Run the [command install](#first-install) on each Linux host. In a terminal on that host, run `~/.local/bin/ripsaw` to start or join its pool. Linux heatmaps also need Python 3. On the Mac, use an SSH alias with a verified host key and working key or agent authentication.
 
 Open the host picker, choose **+** and enter the alias. Use **⌘1** through **⌘9** to switch hosts. Each active host collects up to 15 minutes of history in memory, even with the window closed. Pause telemetry in the picker without stopping work. Quit the app to stop all observers.
 
@@ -536,9 +548,13 @@ or `sha256sum` against `ripsaw-<tag>-checksums.txt` before extracting.
 Run `./install.sh` inside the extracted directory. You can also run the
 binary from that directory. The Linux service unit is optional.
 
+A pinned version and an offline install are the command alone, on a Mac too.
+On a Mac the installer checks the app's Developer ID and Apple's
+notarization. `RIPSAW_REQUIRE_PROVENANCE=1` adds the checks above.
+
 To uninstall, drain all pools and retire any managed service first. Run
-`curl -fsSL "$url" | bash -s -- --uninstall`. It removes only the command
-and preserves configuration and run data.
+`curl -fsSL "$url" | bash -s -- --uninstall`. It removes the command, and on
+a Mac the app, and preserves configuration and run data.
 
 </details>
 
@@ -564,10 +580,13 @@ For the [SwiftUI app](app/README.md#build-from-source), use full Xcode on a Mac.
 The [website](website/README.md) uses Rip and Tailwind. GitHub Pages publishes the committed static build independently of the native release workflow.
 
 For [release builds](.github/workflows/release.yml), a `vX.Y.Z` tag runs
-the test suite and builds and tests four native archives before publishing
-their checksums and build attestations. A manual workflow run builds
-test archives without publishing. Add the release's section to
-[CHANGELOG.md](CHANGELOG.md) before tagging: it becomes the release notes on
+the test suite, builds and tests four native archives and `Ripsaw.dmg`, and
+leaves them in a draft release with their checksums and build attestations.
+A manual workflow run builds test archives without a release. The owner cuts
+a release from the Homebrew tap with `release/release ripsaw X.Y.Z`, the same
+script as for the other Mac apps. It pushes the tag, waits for that build,
+checks the files, publishes them and updates Homebrew. Add the release's
+section to [CHANGELOG.md](CHANGELOG.md) first: it becomes the release notes on
 GitHub and in the Mac app's update window. From a clean checkout, run
 `scripts/package-release.sh v0.0.1` and pass the resulting tarball to
 `scripts/test-install.sh` to exercise upgrades in a temporary home.

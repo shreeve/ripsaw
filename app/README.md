@@ -1,16 +1,20 @@
 # Ripsaw for macOS
 
-The native viewer targets macOS 14 and later. It needs the Ripsaw CLI, normally at
-`~/.local/bin/ripsaw`. Use the [Mac quick start](../README.md#mac-quick-start)
-to install the CLI, launch the pool and dashboard, and run a demo in one paste.
-Future `ripsaw update` commands update both components. The app can also update
-itself in place with Sparkle. If `ripsaw update` replaces the app while it is
-open, the window says so and offers Relaunch.
+The native viewer targets macOS 14 and later. [Install it](../README.md#mac)
+with one command, Homebrew or `Ripsaw.dmg`. The `ripsaw` command is inside it,
+at `Contents/Helpers/ripsaw`, and the installers link to that. The app uses an
+installed command first and falls back to its own.
+
+The app updates itself with Sparkle, and `ripsaw update` replaces it too. After
+an update the app moves the pool to the new version, and updates a separate
+command if there is one. If `ripsaw update` replaces the app while it is open,
+the window says so and offers Relaunch.
 
 ## Build from source
 
 Open this folder’s Xcode project with the shared Ripsaw scheme,
-or use full Xcode from a terminal in this directory.
+or use full Xcode and Go from a terminal in this directory. An app built in
+Xcode itself has no command inside; `build.sh` adds it.
 
 ```sh
 swift test
@@ -18,7 +22,7 @@ bash build.sh --open
 ```
 
 The build script signs ad hoc, checks the signature and writes
-`DerivedData/Build/Products/Release/Ripsaw.app` and `dist/Ripsaw-macOS.zip`.
+`DerivedData/Build/Products/Release/Ripsaw.app`.
 This build is unsandboxed so it can launch the CLI and SSH. It is for local use.
 It has no Developer ID signature or notarization. To make one that does, set
 `SIGN` to your Developer ID identity and `NOTARY_PROFILE` to a `notarytool`

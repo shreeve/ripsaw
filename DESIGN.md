@@ -297,6 +297,13 @@ over. The pool hands over at once, busy or idle. Nothing waits for idle.
 The process keeps its PID, socket, lock, cgroup tree and children. Only the
 program image changes, through `exec`, as the idle switch did before.
 
+On a Mac the command is normally inside `Ripsaw.app`. An update then swaps the
+whole bundle, by Sparkle or by `ripsaw update`, and the pool hands over to the
+command in the new one. After a Sparkle update the app runs `ripsaw update
+--cli-only`, which downloads nothing and only asks for the handover. A pool
+started from a separate command that has since become a link into the app
+answers to its old path, so the updater tries that path too.
+
 On burst a pending switch waited behind 24,000 queued tasks. A busy host
 never empties, so a switch that needs zero runs can wait for days.
 

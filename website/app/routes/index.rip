@@ -4,6 +4,8 @@ import { Tour } from '../components/tour.rip'
 
 REPO =! 'https://github.com/shreeve/ripsaw'
 INSTALL =! 'curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash'
+BREW =! 'brew install --cask shreeve/tap/ripsaw-app'
+DOWNLOAD =! 'https://github.com/shreeve/ripsaw/releases/latest/download/Ripsaw.dmg'
 AGENTS =! 'Use the shared Ripsaw pool for builds and tests. Wrap the usual foreground command once with ripsaw run -- and keep its flags. Use -n only for independent inputs. If blocked, inspect ripsaw status --json and report the hold reason. Leave pool limits alone, stay connected and report the exit code.'
 
 Brand = component
@@ -42,6 +44,9 @@ export Home = component
                 a href: '#install', class: 'action primary'
                   Icon name: 'terminal', class: 'size-5'
                   'Install Ripsaw'
+                a href: DOWNLOAD, class: 'action secondary'
+                  Icon name: 'down', class: 'size-4'
+                  'Download for Mac'
                 a href: '#demo', class: 'action secondary', @click: (-> window.dispatchEvent(Event.new('ripsaw:demo')))
                   Icon name: 'play', class: 'size-4'
                   'Try the demo'
@@ -66,7 +71,7 @@ export Home = component
           div class: 'get'
             p class: 'eyebrow', 'Get started'
             h2 'Run your first job.'
-            p class: 'bodycopy', 'Install once per user on each Mac or Linux host. The installer picks the right binary for ARM64 or x86-64 and checks its SHA-256 digest.'
+            p class: 'bodycopy', 'On a Mac you get the app with the ripsaw command inside it, whichever way you choose. On Linux you get the command. Both run on ARM64 and x86-64.'
             div class: 'flex flex-wrap gap-x-6'
               a href: "#{REPO}/blob/main/install.sh", class: 'link'
                 'Inspect installer'
@@ -93,13 +98,18 @@ export Home = component
               summary 'Can I run a batch of inputs?'
               p 'Yes. Use -n 12 to run a command twelve times. Each task gets its own RIPSAW_INDEX from 1 to 12. For one build with many compiler threads, submit just once.'
           div class: 'examples'
-            p class: 'smallcap', '01   Install the CLI'
+            p class: 'smallcap', '01   Install on a Mac or Linux'
             Snippet label: 'installer', text: INSTALL
+            p class: 'smallcap', 'Or with Homebrew on a Mac'
+            Snippet label: 'Homebrew command', text: BREW
+            p class: 'smallcap', 'Or download the Mac app'
+            div class: 'snippet flex items-center'
+              a href: DOWNLOAD, class: 'link'
+                Icon name: 'down', class: 'size-4'
+                'Ripsaw.dmg'
+            p class: 'footnote', 'The app needs macOS 14 or later. It is signed, notarized by Apple, and updates itself and its command. On Linux, ripsaw update does that, and Homebrew has it as shreeve/tap/ripsaw.'
             p class: 'smallcap', '02   Try it in this shell'
             Snippet label: 'first run', text: "export PATH=\"$HOME/.local/bin:$PATH\"\nripsaw run -- echo 'Hello from Ripsaw'"
-            p class: 'smallcap', 'Optional   ·   Mac dashboard'
-            Snippet label: 'Mac app installation', text: 'ripsaw update --app && ripsaw && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"'
-            p class: 'footnote', 'macOS 14 or later. The app is notarized by Apple and updates itself. Run ripsaw update on each host to keep the CLI current.'
       footer class: 'wrap flex flex-wrap items-center justify-between gap-6'
         Brand
         div class: 'flex items-center flex-wrap gap-6'

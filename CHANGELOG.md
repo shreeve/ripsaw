@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## v0.6.0 — unreleased
+## v0.5.11 — unreleased
 
 - **Mac app: the `ripsaw` command is inside the app.** One install brings both, and one update moves both and the pool to the same version. Your runs keep going. A separate command you already have keeps working and keeps being updated; running the installer again replaces it with a link to the one in the app.
 - **Mac app: three ways to get it.** `curl -fsSL https://raw.githubusercontent.com/shreeve/ripsaw/main/install.sh | bash` now installs the app as well as the command. So does `brew install --cask shreeve/tap/ripsaw-app`, which no longer needs the separate `ripsaw` formula. Or download `Ripsaw.dmg`, which takes the place of the `.zip`. The app still updates itself.
