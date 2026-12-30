@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## v0.5.14 — unreleased
+## v0.5.14 — 2026-12-30
 
 - **Mac app: a thin line beside the CPU heatmap shows how many cores of each kind there are.** It runs next to the bolt, leaf and battery icons. Each part is as tall as its kind's rows, and the fastest kind has the strongest shade. Hover over it for the name and count.
 
