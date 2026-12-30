@@ -436,6 +436,9 @@ struct CoreRows {
         }
     }
 
+    /// The space between two kinds, for rows this high.
+    static func gap(_ row: Double) -> Double { min(3,row*0.35) }
+
     /// The CPU in a row, as people count it: "CPU 13 · Super".
     func label(_ row: Int) -> String {
         "CPU \(cpus[row]+1)" + (names[cpus[row]].map { " · " + $0 } ?? "")

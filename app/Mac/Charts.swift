@@ -224,19 +224,32 @@ struct Plot: View {
         .padding(.bottom,ui(31))
     }
 
-    /// An icon beside each kind of core's rows.
+    /// An icon for each kind of core, and a thin line whose parts span the
+    /// kinds' rows, so their lengths compare the number of CPUs. The fastest
+    /// kind's part is the strongest.
     private func coreAxis(ceiling:Double) -> some View {
         GeometryReader { proxy in
-            let row = proxy.size.height/ceiling, width = ui(14)
-            ForEach(coreRows.kinds,id:\.rows.lowerBound) { kind in
-                if let icon = coreIcon(kind.name,fastest:kind.rows.lowerBound == 0) {
-                    let middle = Double(kind.rows.lowerBound+kind.rows.upperBound)/2
-                    Image(systemName:icon.name).font(.system(size:ui(icon.size),weight:.medium))
-                        .frame(width:width,height:Double(kind.rows.count)*row)
-                        .contentShape(Rectangle())
-                        .help("\(kind.rows.count) \(kind.name ?? "") CPUs")
-                        .position(x:width/2,y:proxy.size.height-middle*row)
+            let row = proxy.size.height/ceiling, kinds = coreRows.kinds, width = ui(18)
+            // The line breaks at the grid's wider gaps and ends where the grid does.
+            let gap = max(ui(1.5),CoreRows.gap(row))
+            ForEach(Array(kinds.enumerated()),id:\.offset) { i,kind in
+                let height = Double(kind.rows.count)*row
+                let below = i == 0 ? 0 : gap/2, above = i == kinds.count-1 ? 0 : gap/2
+                HStack(spacing:0) {
+                    ZStack {
+                        if let icon = coreIcon(kind.name,fastest:i == 0) {
+                            Image(systemName:icon.name).font(.system(size:ui(icon.size),weight:.medium))
+                        }
+                    }.frame(width:ui(14))
+                    Spacer(minLength:0)
+                    Capsule().fill(Ink.main.opacity([0.8,0.5,0.35][min(i,2)]))
+                        .frame(width:ui(1.5),height:max(ui(3),height-below-above))
+                        .padding(.bottom,below).padding(.top,above)
                 }
+                .frame(width:width,height:height)
+                .contentShape(Rectangle())
+                .help(taskCount(kind.rows.count,(kind.name ?? "other") + " CPU") + (i == 0 ? " (fastest)" : ""))
+                .position(x:width/2,y:proxy.size.height-Double(kind.rows.lowerBound+kind.rows.upperBound)/2*row)
             }
         }
         .padding(.top,ui(10))
@@ -457,7 +470,7 @@ private struct Heatmap: View {
                     cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-thickness/2,width:size.width,height:thickness))
                 }
                 // A wider gap sets off each kind of core.
-                let wide = min(3,row*0.35)
+                let wide = CoreRows.gap(row)
                 for i in rows.cuts {
                     cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-wide/2,width:size.width,height:wide))
                 }

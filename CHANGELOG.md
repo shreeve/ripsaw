@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.14 — unreleased
+
+- **Mac app: a thin line beside the CPU heatmap shows how many cores of each kind there are.** It runs next to the bolt, leaf and battery icons. Each part is as tall as its kind's rows, and the fastest kind has the strongest shade. Hover over it for the name and count.
+
 ## v0.5.13 — 2026-12-30
 
 - **Mac app: the CPU heatmap has the fastest cores at the bottom.** An M5 Pro numbers its six Super cores last, so they were the top rows, and it looked as if the slower cores filled up first. Rows are now grouped by kind of core, on Macs and on Intel hybrid Linux hosts, with an icon beside each kind: a bolt for the fast cores, a leaf for Efficiency and a battery for Low-power. Hover over a cell to see the CPU's number and kind. The host's pool needs this version too; other hosts keep the old order.
