@@ -229,6 +229,20 @@ func (s *server) reply(c *client, enc *json.Encoder) {
 		io.Copy(io.Discard, conn)
 		s.post(gone{c})
 	}()
+	// Messages already queued are written before a handover. A client that
+	// reads nothing for two seconds, suspended say, loses its connection
+	// instead of stalling the switch, even if its run has already ended.
+	written := make(chan struct{})
+	defer close(written)
+	go func() {
+		select {
+		case <-s.closed:
+			if s.reloading {
+				conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			}
+		case <-written:
+		}
+	}()
 	for msg := range c.out {
 		if msg.Status != nil {
 			msg.Status.diagnostics(s.groups)

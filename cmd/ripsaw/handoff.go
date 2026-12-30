@@ -206,13 +206,12 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 			Sums: savedSums{b.sums.n, b.sums.fast, b.sums.wall, b.sums.cpu, b.sums.belowSince}}
 		if !c.Detach && c.conn != nil {
 			if f, err := c.conn.File(); err == nil {
-				v.Conn = int(f.Fd())
-				files = append(files, f)
+				if v.Conn = rawFD(f); v.Conn >= 0 {
+					files = append(files, f)
+				} else {
+					f.Close()
+				}
 			}
-			// Messages already queued are written first, by the old writer.
-			// A reader stopped for two seconds loses its connection instead
-			// of stalling the handover.
-			c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		}
 		for _, f := range c.files {
 			v.Files = append(v.Files, int(f.Fd()))
@@ -224,6 +223,18 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 		st.Jobs = append(st.Jobs, v)
 	}
 	return st, files
+}
+
+// rawFD is f's descriptor, or -1. File.Fd would also make it blocking, and
+// with it the connection it was copied from: a handler still reading that
+// connection could then never be interrupted, and the handover would wait
+// for it forever.
+func rawFD(f *os.File) int {
+	fd := -1
+	if raw, err := f.SyscallConn(); err == nil {
+		raw.Control(func(v uintptr) { fd = int(v) })
+	}
+	return fd
 }
 
 // settle runs after every old writer has returned. A connection whose

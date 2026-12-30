@@ -325,6 +325,12 @@ second. Tasks keep running throughout. Exits wait as unreaped children.
 A client still sending its request or not reading its replies can extend
 the pause by up to a few seconds.
 
+The switch waits for every connection handler, so each must be sure to
+return. All connections stay nonblocking (`rawFD`, never `File.Fd`), so
+closing one interrupts its reader, and every write has a two-second limit
+from the moment the loop stops (`TestHandoverReleasesReadingClient`,
+`TestHandoverReleasesStoppedClient`).
+
 ### Why one process
 
 Two processes side by side would break the service managers. The systemd

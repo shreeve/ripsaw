@@ -167,6 +167,24 @@ detached run and a stream of new submissions across the switch
 (`TestHandoverKeepsConnectedJob`), a failed check or exec
 (`TestHandoverRollback`) and a delegated cgroup pool (`TestDelegatedPool`).
 
+## A saved connection hung the switch
+
+A macOS CI run of `TestHandoverUnderLoad` stopped for good: the pool had
+accepted an update and never answered again. Forty repeats on dude did not
+show it. The save called `File.Fd` on a copy of each client's connection,
+and `Fd` makes the descriptor blocking. The copy shares its mode with the
+original, so a reader that started just after that, or woke for a byte,
+sat in `read` where `Close` cannot interrupt it. `Close` waited for the
+reader, and the switch waits for every handler. Holding the save open for
+half a second while a client sent bytes hung it both times, with those
+goroutines in the dump. The CI log has no pool stacks, so that it was the
+same hang is likely, not proven.
+
+Take a descriptor with `SyscallConn` when its file shares a live
+connection. The same reading found a second stall: a suspended client
+whose run had ended was no longer in the saved queue, so its last message
+had no time limit. The tests now print a stuck pool's goroutines.
+
 ## Declared needs held memory nobody used
 
 On burst on 2026-12-19, reservations, not CPU, limited the host: free minus reserved memory stayed at 1–5 GB while 16–62 CPUs idled and thousands of tasks waited for `memory turn`. Tasks used 35–60% of what they reserved; emdb:check declared 1 GB and used at most 0.18 GB. The need only ever rose, to the largest use any task of the run reached, so one outlier inflated every later task, and rig's one-task runs each started again from the declared worst case. That is the recurring mistake above in a new form: a past peak charged as every task's future use.

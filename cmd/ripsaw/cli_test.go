@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,9 +80,13 @@ func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	testPool = cmd.Process
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			cmd.Process.Signal(os.Interrupt)
+			// A stuck pool prints its goroutines and dies.
+			stuck := time.AfterFunc(30*time.Second, func() { cmd.Process.Signal(syscall.SIGQUIT) })
+			defer stuck.Stop()
 			if err := cmd.Wait(); err != nil {
 				t.Error(err)
 			}
@@ -90,12 +96,42 @@ func startPool(t *testing.T, n int, flags ...string) *exec.Cmd {
 	return cmd
 }
 
+// testPool is the latest pool startPool started.
+var testPool *os.Process
+
+// poolStatus asks for status --json. A pool that does not answer in 20
+// seconds hangs: it prints its goroutines, and the test fails.
+func poolStatus(t *testing.T) ([]byte, error) {
+	t.Helper()
+	c := command("status", "--json")
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	var hung atomic.Bool
+	limit := time.AfterFunc(20*time.Second, func() {
+		hung.Store(true)
+		if testPool != nil {
+			testPool.Signal(syscall.SIGQUIT)
+			time.Sleep(time.Second)
+		}
+		c.Process.Kill()
+	})
+	defer limit.Stop()
+	err := c.Wait()
+	if hung.Load() {
+		t.Fatal("the pool did not answer status for 20 seconds, its goroutines are on stderr")
+	}
+	return out.Bytes(), err
+}
+
 func until(t *testing.T, condition func(snapshot) bool) snapshot {
 	t.Helper()
 	var last snapshot
 	var msg string
 	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); {
-		data, err := command("status", "--json").CombinedOutput()
+		data, err := poolStatus(t)
 		msg = string(data)
 		// Optional fields omitted on recovery must not survive from a prior poll.
 		last = snapshot{}
