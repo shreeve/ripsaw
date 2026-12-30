@@ -141,7 +141,7 @@ struct JobPopover: View {
         VStack(alignment:.leading,spacing:ui(12)) {
             VStack(alignment:.leading,spacing:ui(3)) {
                 Text(g.label).font(.system(size:ui(15),weight:.semibold)).lineLimit(1).truncationMode(.middle)
-                Text(([g.taskSummary] + [g.jobs == 1 ? g.progress?.job_id.map { "run " + String($0) } : taskCount(g.jobs,"run")].compactMap { $0 })
+                Text(([g.taskSummary] + [g.jobs == 1 ? g.progress?.job_id.map { "run " + String($0) } : g.runCount].compactMap { $0 })
                     .joined(separator:" · ")).foregroundStyle(.secondary)
             }
             if !holds.isEmpty {

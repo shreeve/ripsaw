@@ -33,6 +33,8 @@ struct Session {
         var group: Group
         let index: Int
         let time: TimeInterval
+        /// "24m 10s elapsed", as it ended.
+        var elapsed: String?
     }
     private(set) var finishing: [FinishedRow] = []
     // Terminal events this session has seen.
@@ -125,9 +127,19 @@ struct Session {
                let i = groups.firstIndex(where:{ $0.label == job.label && $0.progress?.job_id == job.id }) {
                 var row = groups[i]
                 row.live = 0; row.queued = 0; row.holds = [:]; row.cpus = 0
+                let last = row.progress
                 row.progress = InputProgress(total:job.total,done:job.done,failed:0,withdrawn:0,job_id:job.id)
-                finishing.append(FinishedRow(group:row,index:i,time:uptime))
-                if finishing.count > 16 { finishing.removeFirst() }
+                row.progress?.first_start_ms = last?.first_start_ms
+                if var t = row.tally, let last {
+                    t.done += job.done - last.done
+                    row.tally = t
+                }
+                // A run may end while its job has more to come: that is no finish.
+                if !row.tasks.declared || row.tasks.toCome == 0 {
+                    let elapsed = current.flatMap { History.elapsed(row,at:$0.stamp) }
+                    finishing.append(FinishedRow(group:row,index:i,time:uptime,elapsed:elapsed))
+                    if finishing.count > 16 { finishing.removeFirst() }
+                }
             }
             finished += 1
             if job.result == "failure" { failed += 1 }

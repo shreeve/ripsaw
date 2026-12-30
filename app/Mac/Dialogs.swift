@@ -186,15 +186,14 @@ struct Numbers: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("Reading the numbers").font(.title2.bold())
-            Text("A job is a name such as rig:views. Each ripsaw run under it is a run: one submission of a number of tasks. Each task is running, waiting, finished or failed; finished + failed + running + waiting = the run's tasks. A retried task stays the same task.")
+            Text("A job is a name such as rig:views. Each ripsaw run under it is a run: one submission of a number of tasks. Each task is waiting, running or done; done + running + waiting = the run's tasks. Done includes failed tasks. In the bar, green is done, red failed, yellow running and gray not started. A retried task stays the same task.")
             Text("The budget is the CPUs Ripsaw may hand out on this host. Free is the budget minus what runs' tasks use, and never more than the Idle figure beside it: other programs hold the rest. A task starts at 1.0 free. Running tasks are never slowed.")
             Divider()
             Text("A run, top to bottom · example").bold()
             VStack(alignment:.leading,spacing:4) {
                 Text("1,000 tasks · 0.3 CPU each · × 30 at a time = 9.0 CPUs of the budget")
-                Text("300 finished · 30 running · 670 waiting")
-                Text("4m 23s elapsed · 26s average · finishing 1.1 tasks/s")
-                Text("~10m 14s ETA")
+                Text("300 of 1,000 done · 30 running · 670 waiting, and 30% at the right")
+                Text("4m 23s elapsed · 26s average, and ~10m 14s left at the right")
             }.foregroundStyle(Ink.muted).font(.system(size:12))
             Text("Average task is how long one task takes. With 30 at a time it is 30 times the gap between finishes, so the two are never the same number.")
             Divider()

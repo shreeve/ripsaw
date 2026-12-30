@@ -169,25 +169,28 @@ memory in use, average task time and outlook. Weight, memory need and memory in
 use come from this Mac's status; the watch feed doesn't carry them, so a remote
 host's popover says so.
 
-For observers that report progress, a row shows task counts across a job's
-outstanding runs. Before the first finish, the row shows
-distinct starts (including queued retries) when the engine provides the count
-or every task is live. Otherwise it shows the current running count or the
-initial task total. From the first terminal outcome onward, the row shows
-finished tasks. The bar and percentage always measure completion. The
-percentage appears with the first finish. Failures appear in red, including
-launch failures that never started. Elapsed time, completion pace and ETA follow the count when
-available, using the same compact units on every host. Aggregate membership
-can change. A single submission can show elapsed time from its first launch and
-a completion rate from up to 60 seconds of uninterrupted observations.
-Below one task per second the row displays seconds per task. The rate counts
-successful and failed tasks and requires at least 10 seconds,
-three resolved tasks, ongoing work and recent progress. Estimated time left
-uses that same rate while a queue remains. Gaps, identity changes and overlap
-reset the estimate. Jobs with several runs omit timing.
+A row with a known total shows `7 of 23 done (2 failed) · 14 running · 2 waiting`
+with the percentage at the right, a bar whose full width is every task (green done, red
+failed, yellow running, gray not started), and the times below it with the time left at the right. Done includes failed tasks,
+and so does the percentage. The parts always add up to the total; tasks
+that no run has submitted yet are "to come", and cancelled ones have their own
+count. The total comes from the `-n` of a job's only run, or from
+`run --job-total N` when a job is submitted as many runs. Without one there is
+no bar and no percentage: `7 done · 21 running`, still counting the runs that
+ended (pools from v0.5.13), and the longest-running task's time instead of the
+time elapsed. A narrow row leaves out the waiting count, then the running one;
+the done count, failures and percentage always stay. The job's name has its
+number of runs under it unless every run is a single task, where the counts
+already say it.
+A run's completion rate comes from up to 60 seconds of uninterrupted
+observations. It counts successful and failed tasks and requires at least 10
+seconds, three done tasks, ongoing work and recent progress. The time left uses
+that rate while a queue remains; gaps and identity changes reset it. With
+`--job-total` it uses the job's own pace since its first start, from five done
+tasks on.
 Elapsed time starts at the first launch reported by the host.
 Only an explicit successful completion of a matched run can fill and fade a row.
-The strip above the list totals tasks finished, with failures in red. A pool
+The strip above the list totals tasks done, with the failures among them in red. A pool
 that reports totals gives counts since it started. For an older pool the app
 counts the runs it saw end since it connected. The chart tooltip shows tasks
 started per second, counting attempts including retries over a rolling

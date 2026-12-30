@@ -34,7 +34,10 @@ type watchGroup struct {
 	Label string `json:"label"`
 	watchCounts
 	Progress *watchProgress `json:"progress,omitempty"`
-	MaxLabel int            `json:"max_label,omitempty"` // live limit shared by the job's runs
+	// The whole job so far: the runs that ended as well as those above, and
+	// the total from run --job-total. Capability job_tally.
+	Tally    *tally `json:"tally,omitempty"`
+	MaxLabel int    `json:"max_label,omitempty"` // live limit shared by the job's runs
 	// The project's weight in force, a run's request when that is not in
 	// force, and why: "standing" (set --project), "capped" (--max-weight)
 	// or "submitted" (run --weight).
@@ -319,6 +322,7 @@ func (s *server) overview(now time.Time) *watchOverview {
 			v.LabelLimits[g.Label] = n
 		}
 		g.facts(p, members[g], v.ProjectWeights)
+		g.Tally = s.tallies.view(g.Label, g.Progress)
 	}
 	s.addStories(now, v.Groups, members, held, shares)
 	v.MemoryTurn = s.memoryTurn(reasons)

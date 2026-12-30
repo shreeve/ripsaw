@@ -76,7 +76,8 @@ type server struct {
 	oomAt        time.Time
 	oomScope     string
 	starts       uint64
-	done, failed uint64 // terminal outcomes since this process started
+	done, failed uint64  // terminal outcomes since this process started
+	tallies      tallies // each job's outcomes, finished runs included
 	part         partition
 	history      map[int]string // outcomes of recently finished jobs
 	records      *jobLog        // durable record of ended jobs, for ripsaw history
@@ -573,6 +574,7 @@ func (s *server) request(c *client) (stop bool) {
 		}
 		c.Spec.MemoryCap = c.memoryCap()
 		j := s.pool.Add(c.Spec)
+		s.tallies.submitted(j.Label, c.JobTotal, dequeued)
 		if s.watch.labels != nil {
 			s.watch.labels[j.Label]++
 		}
@@ -782,7 +784,9 @@ func (s *server) start(t *pool.Task) {
 	// The loop reaps with wait4. Drop the os package's handle without waiting.
 	cmd.Process.Release()
 	if b.firstStartMS == 0 {
-		b.firstStartMS = time.Now().UnixMilli()
+		now := time.Now()
+		b.firstStartMS = now.UnixMilli()
+		s.tallies.started(t.Job.Label, now)
 	}
 	s.starts++
 	r := &process{pid: pid, group: group, probe: meter.NewProbe()}
@@ -987,6 +991,7 @@ func (s *server) complete(j *pool.Job) {
 	}
 	b := s.jobs[j]
 	delete(s.jobs, j)
+	s.tallies.ended(j.Label, j.Done, j.Failed, withdrawn(j), j.Cancelled, time.Now())
 	if b.cleanup != "" && b.failed() && b.result.Error == "" {
 		b.result.Error = "failed tasks include " + b.cleanup
 	}

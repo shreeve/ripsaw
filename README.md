@@ -272,6 +272,7 @@ The project with the least recent CPU time per unit of weight goes first. Within
 | `run --progress` | Print counts and throughput to stderr. |
 | `run --host NAME\|auto` | Run on another host from the [host list](#run-on-other-hosts) over ssh. `auto` picks the host with the most CPUs to spare and spreads `-n` over several. |
 | `run --index-base B --count-total N` | Number this batch's tasks B+1 onward, with `RIPSAW_COUNT` N, as one slice of a larger batch. |
+| `run --job-total N` | Tasks in the whole job, when you submit it as several runs with the same `-j`. The Mac app then shows one bar for the job, such as 7 of 23 done. |
 | `hosts [--json]` | One row per host in the host list: CPUs, busy, available, memory to spare, waiting and running tasks, solo, version and tags. |
 | `run --detach` | Return a [private output directory](RUNNERS.md#work-that-outlives-the-shell) once accepted. The run survives client exit. Read `result.json` for the actual result. |
 | `set` | Change the pool's `--cpus`, `--max`, `--sample`, `--idle`, `--disk`, `--max-weight` or `--solo-gap`. Add `--json` for a machine-readable snapshot. `--idle` is kept in `state.json`: a pool a run starts later exits after it (1m unless set); an explicit `serve --idle` wins. |

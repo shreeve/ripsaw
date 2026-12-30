@@ -62,8 +62,8 @@ func (p *placement) run(r *request, on string, f *flag.FlagSet, raw []string) in
 	if len(p.tags) > 0 && !auto {
 		return fail(2, "--tag needs --host auto")
 	}
-	if auto && (r.Spec.Solo || len(r.Spec.After) > 0 || on != "" || r.IndexBase != 0 || r.CountTotal != 0) {
-		return fail(2, "--host auto does not choose for --solo, --after, --on, --index-base or --count-total, which name one host's CPUs, runs or tasks. Name the host")
+	if auto && (r.Spec.Solo || len(r.Spec.After) > 0 || on != "" || r.IndexBase != 0 || r.CountTotal != 0 || r.JobTotal != 0) {
+		return fail(2, "--host auto does not choose for --solo, --after, --on, --index-base, --count-total or --job-total, which name one host's CPUs, runs or tasks. Name the host")
 	}
 	hosts, err := loadHosts()
 	if err != nil {

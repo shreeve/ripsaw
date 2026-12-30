@@ -134,6 +134,14 @@ enum Ink {
     }
 }
 
+/// A progress bar's colors mean the same on every row and in every theme.
+/// A job's own color is on its icon and in the CPU chart.
+enum Progress {
+    static let done = Color(nsColor:.systemGreen)
+    static let failed = Color(nsColor:.systemRed)
+    static let running = Color(nsColor:.systemYellow)
+}
+
 func decimal(_ n: Double?, places: Int = 1) -> String {
     n.map { String(format:"%.*f",places,$0) } ?? "—"
 }
@@ -237,8 +245,10 @@ struct Dashboard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
-        let _ = m.look
         GeometryReader { geo in
+            // Read here, not outside, or a new size would not redraw what
+            // the reader holds.
+            let _ = m.look
             let narrow = geo.size.width < ui(1070)
             VStack(spacing:ui(0)) {
                 header(narrow)
@@ -250,6 +260,9 @@ struct Dashboard: View {
             .background(Ink.paper)
             .onChange(of:geo.size.width, initial:true) { m.windowWidth = geo.size.width }
             .transaction { $0.animation = nil }
+            // Colors are not state, so a view that has nothing else to update
+            // would keep the old theme's. Build the window's content afresh.
+            .id(m.theme)
         }
         .ignoresSafeArea(.container,edges:.top)
         .frame(minWidth:ui(820),minHeight:ui(600))

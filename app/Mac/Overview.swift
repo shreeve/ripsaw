@@ -30,14 +30,14 @@ struct Overview: View {
     private var tally: (text: String, failed: Int, help: String) {
         if let done = r.pool.done_total {
             let failed = r.pool.failed_total ?? 0
-            return ("Since Ripsaw started: " + taskCount(done,"task") + " finished", failed,
-                    "Tasks on this host since its Ripsaw started: \(done.formatted()) finished, \(failed.formatted()) failed for good. Counted by Ripsaw, not by this app.")
+            return ("Since Ripsaw started: " + taskCount(done + failed,"task") + " done", failed,
+                    "Tasks on this host since its Ripsaw started: \((done + failed).formatted()) done, of which \(failed.formatted()) failed for good. Counted by Ripsaw, not by this app.")
         }
         // An older pool keeps no totals: say whose count this is and from when.
         let s = m.session
         let since = s.since.map { "Since this app connected (" + $0.formatted(date:.omitted,time:.shortened) + ")" } ?? "Since this app connected"
-        return (since + ": " + taskCount(s.tasksFinished,"task") + " finished", s.tasksFailed,
-                "Tasks in runs this app saw end since it connected: \(s.tasksFinished.formatted()) finished, \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"run"))")
+        return (since + ": " + taskCount(s.tasksFinished + s.tasksFailed,"task") + " done", s.tasksFailed,
+                "Tasks in runs this app saw end since it connected: \((s.tasksFinished + s.tasksFailed).formatted()) done, of which \(s.tasksFailed.formatted()) failed, in \(taskCount(s.finished,"run"))")
     }
 
     // Name the gray band: overflow jobs share one neutral color.
@@ -110,8 +110,10 @@ struct Overview: View {
                 }
                 Spacer()
                 let t = tally
-                Text(t.text).bold().help(t.help)
-                if t.failed > 0 { Text("· \(t.failed.formatted()) failed").foregroundStyle(Ink.bad).bold().help(t.help) }
+                HStack(spacing:ui(4)) {
+                    Text(t.text)
+                    if t.failed > 0 { Text("(\(t.failed.formatted()) failed)").foregroundStyle(Ink.bad) }
+                }.bold().help(t.help)
             }
         }
         .padding(.horizontal,ui(14)).frame(height:ui(34))
@@ -172,7 +174,8 @@ struct Overview: View {
             let labelWidth = labelColumn(rows,narrow:narrow)
             VStack(spacing:ui(0)) {
                 HStack(spacing:ui(16)) {
-                    Text(headerText(r.pool,labels:r.groups.filter { $0.other != true }.count))
+                    Text(headerText(r.pool,labels:r.groups.filter { $0.other != true }.count,
+                                    single:r.groups.allSatisfy { $0.progress?.total == $0.jobs }))
                         .font(.system(size:ui(17),weight:.bold))
                     Spacer()
                     if showSearch || !m.filter.isEmpty {
@@ -236,7 +239,7 @@ struct Overview: View {
         HStack(spacing:ui(4)) {
             Button { if live { toggle(g,listed) } } label: {
                 WorkloadRow(group:ended?.group ?? g, history:m.session.history,
-                            finished:!live, compact:m.viewSize == 0, narrow:narrow,
+                            finished:!live, elapsed:ended?.elapsed, compact:m.viewSize == 0, narrow:narrow,
                             labelWidth:labelWidth, solo:r.pool.solo)
                     .frame(maxHeight:.infinity).contentShape(Rectangle())
             }
@@ -293,7 +296,10 @@ struct Overview: View {
                     if open {
                         JobDetails(m:m,group:run,job:g).padding(.leading,ui(84)).padding(.trailing,ui(26)).padding(.bottom,ui(12)).id("open:" + run.id)
                     }
-                    Ink.line.opacity(0.5).frame(height:ui(1)).padding(.leading,ui(55)).padding(.trailing,ui(13))
+                    // The job's own line follows the last run.
+                    if run.id != list.shown.last?.id || list.more > 0 || list.unlisted > 0 {
+                        Ink.line.opacity(0.5).frame(height:ui(1)).padding(.leading,ui(55)).padding(.trailing,ui(13))
+                    }
                 }
                 if list.shown.isEmpty {
                     Text(m.session.supportsDetail || !m.endpoint.remote ? "Listing its runs…" : "This host's Ripsaw doesn't list a job's runs")
@@ -365,6 +371,8 @@ private struct WorkloadRow: View {
     let group: Group
     let history: History
     let finished: Bool
+    /// A finished row's time, as it ended.
+    var elapsed: String?
     let compact: Bool
     let narrow: Bool
     /// The name column, icon included. Run rows start under the job name:
@@ -389,12 +397,10 @@ private struct WorkloadRow: View {
             .accessibilityLabel(s.title)
     }
 
-    // The counts beside it carry running and waiting, so this names the
-    // run, or how many runs the job has.
+    // The run, or how many runs the job has where the counts don't say it.
     private var subtitle: String {
-        if finished { return "Finished" }
         if member { return "" }
-        if group.jobs != 1 || group.progress?.job_id == nil { return taskCount(group.jobs,"run") }
+        if group.jobs != 1 || group.progress?.job_id == nil { return group.runCount ?? "" }
         return runTitle
     }
 
@@ -409,7 +415,7 @@ private struct WorkloadRow: View {
         HStack(spacing:narrow ? ui(12) : ui(20)) {
             HStack(spacing:ui(10)) {
                 if !member {
-                    Image(systemName:finished ? "checkmark" : "terminal")
+                    Image(systemName:finished && group.tasks.failed == 0 ? "checkmark" : "terminal")
                         .font(.system(size:ui(14),weight:.semibold)).foregroundStyle(workloadInk(group.band))
                         .frame(width:ui(32),height:ui(32)).background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:ui(9)))
                 }
@@ -422,37 +428,13 @@ private struct WorkloadRow: View {
                     }.font(.system(size:compact ? 13 : member ? 14 : 15,weight:.semibold))
                     if !subtitle.isEmpty {
                         HStack(spacing:ui(5)) {
-                            Text(subtitle).foregroundStyle(finished ? Ink.good : Ink.muted)
+                            Text(subtitle).foregroundStyle(Ink.muted)
                             if !member, let s = soloJob { soloMark(s) }
                         }
                     }
                 }
             }.frame(width:labelWidth - (member ? ui(42) : 0),alignment:.leading).clipped()
-            VStack(alignment:.leading,spacing:compact ? ui(4) : ui(6)) {
-                HStack(spacing:ui(0)) {
-                    if let c = group.counts {
-                        Text(c.finished).fontWeight(.semibold).fixedSize().layoutPriority(2)
-                        if let p = group.progress, p.failed > 0, p.total > 1 {
-                            Text(" · \(p.failed.formatted()) failed").foregroundStyle(Ink.bad).fontWeight(.semibold)
-                        }
-                        if let p = group.progress, p.withdrawn > 0 {
-                            Text(" · \(p.withdrawn.formatted()) cancelled").foregroundStyle(Ink.warn)
-                        }
-                        if !c.rest.isEmpty { Text(" · " + c.rest).fontWeight(.semibold).layoutPriority(1) }
-                    } else {
-                        Text(group.taskSummary).fontWeight(.semibold).layoutPriority(1)
-                    }
-                    Spacer(minLength:0)
-                    if let p = group.progress, p.completed > 0 {
-                        Text("\(p.percent)%").fontWeight(.semibold).padding(.leading,ui(6))
-                    }
-                }.font(.system(size:narrow ? ui(12) : ui(13))).minimumScaleFactor(0.8)
-                if let p = group.progress { progressBar(p) }
-                if !finished, let timing = history.timing(for:group) {
-                    Text(timing).foregroundStyle(group.live == 0 && group.queued > 0 ? Ink.warn : Ink.muted)
-                        .font(.system(size:narrow ? ui(11) : ui(12))).minimumScaleFactor(0.8)
-                }
-            }
+            progress
             if !finished {
                 VStack(alignment:.trailing,spacing:ui(5)) {
                     // The feed has no per-run CPU; the job row above carries it.
@@ -465,29 +447,86 @@ private struct WorkloadRow: View {
                     if let each = group.each(cpus) { Text(each).foregroundStyle(Ink.muted) }
                 }.frame(width:ui(110),alignment:.trailing)
             } else {
-                Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good).frame(width:ui(110),alignment:.trailing)
+                // Every task ran, but no green check beside failures.
+                SwiftUI.Group {
+                    if group.tasks.failed > 0 { Text("Finished").foregroundStyle(Ink.muted) }
+                    else { Label("Finished",systemImage:"checkmark.circle.fill").foregroundStyle(Ink.good) }
+                }.frame(width:ui(110),alignment:.trailing)
             }
         }.lineLimit(1)
     }
 
-    private func progressBar(_ p:InputProgress) -> some View {
-        GeometryReader { geo in
-            let width = geo.size.width * p.fraction
-            color.frame(width:width)
-                .overlay(alignment:.trailing) {
-                    if p.failed > 0 {
-                        Ink.bad.frame(width:geo.size.width * Double(p.failed) / Double(p.total))
-                    }
+    /// How far along: the counts with the percentage at the bar's end, the
+    /// bar, then the times. Without a total there is no bar and no percentage.
+    private var progress: some View {
+        let tasks = group.tasks
+        let timing = finished ? elapsed.map { RowTiming(facts:[$0]) } : history.timing(for:group)
+        return VStack(alignment:.leading,spacing:tasks.total == nil ? ui(5) : compact ? ui(4) : ui(6)) {
+            HStack(spacing:ui(8)) {
+                // Whatever does not fit goes whole, so every row keeps one text size.
+                ViewThatFits(in:.horizontal) {
+                    counts(tasks).fixedSize()
+                    counts(tasks,without:[.waiting]).fixedSize()
+                    counts(tasks,without:[.waiting,.toCome]).fixedSize()
+                    counts(tasks,without:[.waiting,.toCome,.running])
                 }
-                .frame(maxWidth:.infinity,alignment:.leading)
-                .background(themed("RSEdge").opacity(0.5))
-                .clipShape(Capsule())
+                Spacer(minLength:0)
+                if let percent = tasks.percent {
+                    Text("\(percent)%").fontWeight(.semibold).fixedSize().frame(minWidth:ui(38),alignment:.trailing)
+                }
+            }.font(.system(size:narrow ? ui(12) : ui(13)))
+            if tasks.total != nil { progressBar(tasks) }
+            if let timing {
+                HStack(spacing:ui(8)) {
+                    ViewThatFits(in:.horizontal) {
+                        ForEach(Array(stride(from:timing.facts.count,to:1,by:-1)),id:\.self) { n in
+                            Text(timing.facts.prefix(n).joined(separator:" · ")).fixedSize()
+                        }
+                        Text(timing.facts.first ?? "")
+                    }.foregroundStyle(timing.held ? Ink.warn : Ink.muted)
+                    Spacer(minLength:0)
+                    if let left = timing.left { Text(left).foregroundStyle(Ink.muted).fixedSize() }
+                }.font(.system(size:narrow ? ui(11) : ui(12)))
+            }
+        }.monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private func counts(_ tasks: TaskCounts, without dropped: Set<TaskCounts.Part> = []) -> some View {
+        HStack(spacing:ui(0)) {
+            Text(tasks.lead).fontWeight(.semibold).fixedSize()
+            if let failures = tasks.failures {
+                Text(" " + failures).fontWeight(.semibold).foregroundStyle(Ink.bad).fixedSize()
+            }
+            ForEach(tasks.rest(without:dropped),id:\.part) { item in
+                Text(" · " + item.text).foregroundStyle(item.part == .cancelled ? Ink.warn : Ink.muted)
+            }
+        }
+    }
+
+    private func part(_ color: Color,_ width: CGFloat, gap: CGFloat) -> some View {
+        color.frame(width:width).overlay(alignment:.trailing) { Ink.paper.frame(width:min(gap,width)) }
+    }
+
+    private func progressBar(_ tasks: TaskCounts) -> some View {
+        GeometryReader { geo in
+            let bar = tasks.lengths(geo.size.width,least:ui(5))
+            // A thin break between the colors, wider before running, so that
+            // what is done visibly ends there.
+            let last = tasks.running > 0 ? ui(2) : tasks.complete ? 0 : ui(1)
+            HStack(spacing:ui(0)) {
+                part(Progress.done,bar.done,gap:tasks.failed > 0 ? ui(1) : last)
+                part(Progress.failed,bar.failed,gap:last)
+                part(Progress.running,bar.running,gap:tasks.done + tasks.running == tasks.total ? 0 : ui(1))
+            }
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(themed("RSEdge").opacity(0.5))
+            .clipShape(Capsule())
         }
         .frame(height:compact ? ui(6) : ui(8))
-        .help("Finished tasks fill the bar. Failed tasks show in red. Running and waiting tasks leave it empty.")
+        .help("The full width is every task: green done, red failed, yellow running, gray not started. The percentage counts green and red.")
         .accessibilityElement(children:.ignore)
-        .accessibilityLabel("Tasks finished")
-        .accessibilityValue("\(p.done) of \(p.total) finished, \(p.failed) failed")
+        .accessibilityLabel("Tasks done")
+        .accessibilityValue(tasks.lead + (tasks.failures.map { " " + $0 } ?? ""))
     }
 }
 

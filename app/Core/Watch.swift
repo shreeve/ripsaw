@@ -26,6 +26,7 @@ struct WatchFrame: Decodable {
         let holds: [String:Int]?
         let held: String?
         let progress: InputProgress?
+        let tally: JobTally?
         let max_label: Int?
         // v0.5 feeds: the job's weight and memory need, and memory in use.
         let weight, requested_weight: Int?
@@ -54,6 +55,7 @@ struct WatchFrame: Decodable {
                           progress: progress?.valid(jobs:jobs,live:running,waiting:waiting) == true ? progress : nil)
             g.max_label = max_label.flatMap { $0 > 0 ? $0 : nil }
             g.facts = facts
+            if g.progress != nil, tally?.valid == true { g.tally = tally }
             if cpus == nil { g.cpus_measured = cpus_measured }
             return g
         }
@@ -1084,7 +1086,7 @@ extension History {
         return (rate,eta)
     }
 
-    // The owner's line below the bar: "48m 46s elapsed · 34s average · ~17m 50s ETA".
+    // The owner's line below the bar: "48m 46s elapsed · 34s average", with "~17m 50s left" at the right.
     // Any part that is unknown is left out rather than shown as a dash.
     /// A job's progress in a reading, whether it has a row or sits in a label's list.
     static func progress(ofJob id:Int, in r:Reading) -> InputProgress? {
@@ -1095,21 +1097,33 @@ extension History {
         return nil
     }
 
-    func timing(for group:Group) -> String? {
+    func timing(for group:Group) -> RowTiming? {
         guard let stamp = values.last?.stamp else { return nil }
-        var pieces = [String]()
-        // A label with several jobs has no single start.
-        if let p = group.progress, p.job_id != nil, let start = p.first_start_ms, start > 0 {
-            pieces.append(duration((stamp-start)/1000) + " elapsed")
-        } else if let p = group.progress, group.counts?.finished == "Running", let start = p.oldest_start_ms, start > 0, stamp >= start {
-            // Every task is running: the longest has run this long.
-            pieces.append(duration((stamp-start)/1000) + " elapsed")
+        var row = RowTiming()
+        let outlook = outlook(for:group)
+        if let outlook {
+            if group.live == 0 && group.queued > 0 { row.held = true; row.facts.append(outlook) }
+            else if outlook.hasPrefix("~") { row.left = outlook }
+            else if !outlook.hasPrefix("estimate") { row.facts.append(outlook) }
         }
+        if let text = Self.elapsed(group,at:stamp) { row.facts.append(text) }
         if let avg = averageTask(for:group) {
-            pieces.append((avg.estimated ? "~" : "") + taskTime(avg.seconds) + " average")
+            row.facts.append((avg.estimated ? "~" : "") + taskTime(avg.seconds) + " average")
         }
-        if let text = outlook(for:group) { pieces.append(text) }
-        return pieces.isEmpty ? nil : pieces.joined(separator:" · ")
+        return row.facts.isEmpty && row.left == nil ? nil : row
+    }
+
+    /// "6m 47s elapsed" since a run or a job of known size started. Several
+    /// runs of a job without one have no shared start: "longest running 6m 47s".
+    static func elapsed(_ group:Group, at stamp:Int) -> String? {
+        let p = group.progress
+        if group.tasks.declared {
+            return group.tally?.first_start_ms.flatMap { $0 > 0 && stamp >= $0 ? duration((stamp-$0)/1000) + " elapsed" : nil }
+        }
+        if p?.job_id != nil {
+            return p?.first_start_ms.flatMap { $0 > 0 ? duration((stamp-$0)/1000) + " elapsed" : nil }
+        }
+        return p?.oldest_start_ms.flatMap { $0 > 0 && stamp >= $0 && group.live > 0 ? "longest running " + duration((stamp-$0)/1000) : nil }
     }
 
     /// The ETA, or why there is none: too few finishes, or what holds the work.
@@ -1117,13 +1131,22 @@ extension History {
     func outlook(for group:Group) -> String? {
         // The hold names the cause; the server's waiting_for_cpu covers any hold.
         if group.live == 0 && group.queued > 0 { return group.waitText }
+        let tasks = group.tasks
+        if tasks.declared, let total = tasks.total {
+            // One run's estimate says nothing about the job: use the job's own pace.
+            let open = total - tasks.done - tasks.cancelled
+            guard let stamp = values.last?.stamp, let start = group.tally?.first_start_ms, start > 0, stamp > start,
+                  tasks.done >= 5, open > group.live else { return nil }
+            let seconds = Double(stamp - start) / 1000 / Double(tasks.done) * Double(open)
+            return seconds < 1e9 ? etaText(Int(seconds.rounded(.up))) : nil
+        }
         // Five finishes never come for a job with five tasks or fewer.
         let small = (group.progress?.total ?? 0) <= 5
         if let p = group.progress, p.eta_reason == "too_few" && small { return nil }
         if let text = group.progress?.serverETA { return text }
         guard let p = group.progress, p.job_id != nil, group.live > 0 else { return nil }
         if let eta = pace(for:group)?.eta { return etaText(eta) }
-        return p.completed < 5 && group.queued > 0 && !small ? "ETA after 5 finish" : nil
+        return p.completed < 5 && group.queued > 0 && !small ? "estimate after 5 finish" : nil
     }
 
     /// Average task time. Prefer the server's sums over finished tasks.
@@ -1195,6 +1218,16 @@ extension History {
         }
         return lines.isEmpty ? nil : lines.joined(separator:"\n")
     }
+}
+
+/// The line under a row's bar. `facts` are in order of importance, so a
+/// narrow row drops them from the end; `left` is the time left, at the right.
+struct RowTiming: Equatable {
+    var facts: [String] = []
+    var left: String?
+    /// Nothing runs and the first fact says why.
+    var held = false
+    var text: String { (facts + [left].compactMap { $0 }).joined(separator:" · ") }
 }
 
 /// "no data from pup 9:12 PM–9:15 PM": a dropped feed, named, not a blank hole.

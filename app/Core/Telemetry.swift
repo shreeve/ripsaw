@@ -101,11 +101,11 @@ extension Story {
             guard let lo = eta_lo_ms, let hi = eta_hi_ms, lo >= 0, hi >= lo else { return nil }
             // Within 20%, one number reads better than a range.
             if hi * 10 <= lo * 12 { return etaText((lo + hi) / 2000) }
-            return "~" + duration(lo / 1000) + " to " + duration(hi / 1000) + " ETA"
+            return "~" + duration(lo / 1000) + " to " + duration(hi / 1000) + " left"
         }
         switch eta_reason {
         case "ok": return span()
-        case "too_few": return "ETA after 5 finish"
+        case "too_few": return "estimate after 5 finish"
         case "waiting_for_cpu": return "waiting for CPU"
         case "starved": return "starved for CPU" + (span().map { " · " + $0 + " at its share" } ?? "")
         default: return nil
@@ -289,6 +289,111 @@ extension KeyedEncodingContainer {
     mutating func encode<T>(_ value: Boxed<T>, forKey key: Key) throws { try encodeIfPresent(value.wrappedValue, forKey: key) }
 }
 
+/// A job's outcomes over its ended and its present runs, and its size when
+/// a run gave one with --job-total.
+struct JobTally: Codable, Equatable {
+    var total: Int?
+    var done, failed, withdrawn: Int
+    var first_start_ms: Int?
+
+    var valid: Bool {
+        let most = 1 << 60
+        return [total ?? 1,done,failed,withdrawn,first_start_ms ?? 0].allSatisfy { $0 >= 0 && $0 < most }
+    }
+}
+
+/// The counts on a job's or run's row. With a total, the parts add up to it:
+/// done + running + waiting + to come + cancelled. Done includes failures.
+struct TaskCounts: Equatable {
+    var done = 0, failed = 0, cancelled = 0, running = 0, waiting = 0
+    /// Known only from one run's own -n or from --job-total.
+    var total: Int?
+    /// The --job-total that the job has gone past, so it is no total at all.
+    var expected: Int?
+    /// The total is the job's, from --job-total, not one run's.
+    var declared = false
+    /// A single task has no counts, just a state.
+    var word: String?
+
+    init(_ g: Group) {
+        running = g.live
+        waiting = g.queued
+        if let t = g.tally {
+            (done,failed,cancelled) = (t.done + t.failed,t.failed,t.withdrawn)
+            if let n = t.total, n > 0 {
+                if submitted <= n { total = n; declared = true } else { expected = n }
+                return
+            }
+        }
+        guard let p = g.progress else { return }
+        let own = p.job_id != nil && p.total > 1
+        if g.tally == nil || own { (done,failed,cancelled) = (p.completed,p.failed,p.withdrawn) }
+        if own { total = p.total }
+        if p.total == 1 && submitted == 1 {
+            word = p.done == 1 ? "Finished" : p.failed == 1 ? "Failed" : p.withdrawn == 1 ? "Cancelled" : g.live > 0 ? "Running" : "Waiting"
+        }
+    }
+
+    private var submitted: Int { done + cancelled + running + waiting }
+    /// Tasks of the job that no run has brought yet.
+    var toCome: Int { total.map { Swift.max(0,$0 - submitted) } ?? 0 }
+    var complete: Bool { total.map { done == $0 } ?? false }
+    private func share(_ n: Int) -> Double { total.map { Double(n) / Double($0) } ?? 0 }
+
+    /// The bar's done, failed and running lengths; the rest of it is empty.
+    /// One failure among thousands still shows: it gets at least `least`,
+    /// taken from the longest part.
+    func lengths(_ width: Double, least: Double) -> (done: Double, failed: Double, running: Double) {
+        var parts = [done - failed,running].map { share($0) * width }
+        var red = share(failed) * width
+        if failed > 0, red < least {
+            let short = least - red, rest = width - parts[0] - parts[1] - red
+            red = least
+            if rest < Swift.max(parts[0],parts[1]) {
+                let i = parts[0] >= parts[1] ? 0 : 1
+                parts[i] = Swift.max(0,parts[i] - short)
+            }
+        }
+        return (parts[0],red,parts[1])
+    }
+    /// 100 only when every task is done, and 0 only when none is.
+    var percent: Int? {
+        guard total != nil else { return nil }
+        return complete ? 100 : done == 0 ? 0 : Swift.min(99,Swift.max(1,Int((share(done) * 100).rounded())))
+    }
+
+    /// What the row leads with: "7 of 23 done", "7 done" or "21 running".
+    var lead: String {
+        if let word { return word }
+        if let total { return "\(done.formatted()) of \(total.formatted()) done" }
+        if done > 0 || expected != nil { return "\(done.formatted()) done" }
+        if running > 0 { return "\(running.formatted()) running" }
+        return waiting > 0 ? "\(waiting.formatted()) waiting" : cancelled > 0 ? "\(cancelled.formatted()) cancelled" : "Waiting"
+    }
+    var failures: String? { word == nil && failed > 0 ? "(\(failed.formatted()) failed)" : nil }
+
+    enum Part { case expected, running, waiting, toCome, cancelled }
+    /// The rest of the line, without zeros and without repeating the lead.
+    /// A narrow row leaves out the waiting count, then the running one.
+    func rest(without dropped: Set<Part> = []) -> [(part: Part, text: String)] {
+        guard word == nil else { return [] }
+        var parts = [(part: Part, text: String)]()
+        func add(_ part: Part,_ n: Int,_ name: String) {
+            let text = "\(n.formatted()) \(name)"
+            if n > 0 && text != lead && !dropped.contains(part) { parts.append((part,text)) }
+        }
+        add(.expected,expected ?? 0,"expected")
+        add(.running,running,"running")
+        add(.waiting,waiting,"waiting")
+        add(.toCome,toCome,"to come")
+        add(.cancelled,cancelled,"cancelled")
+        return parts
+    }
+    var text: String {
+        ([lead + (failures.map { " " + $0 } ?? "")] + rest().map(\.text)).joined(separator:" · ")
+    }
+}
+
 struct Group: Codable, Identifiable {
     let label: String
     var jobs = 0, live = 0, queued = 0
@@ -304,6 +409,8 @@ struct Group: Codable, Identifiable {
     var max_label: Int?
     /// Weight, memory need and memory in use, from v0.5 feeds.
     var facts: FeedFacts?
+    /// The whole job, its ended runs included, from feeds with `job_tally`.
+    @Boxed var tally: JobTally?
     var id: String {
         if other == true { return "remainder" }
         if member == true { return "job:\(progress?.job_id ?? 0)" }
@@ -322,22 +429,13 @@ struct Group: Codable, Identifiable {
                          progress:p,band:band,member:true,max_label:max_label)
         }
     }
-    // The owner's line above the bar: "324 finished · 12 running · 1,566 waiting · 2,003 total".
-    // Failed shows apart in red and cancelled in amber, so the parts add up
-    // to the total. A single task reads as one word.
-    var counts: (finished: String, rest: String)? {
-        guard let p = progress else { return nil }
-        if p.total == 1 { return (p.done == 1 ? "Finished" : p.failed == 1 ? "Failed" : live > 0 ? "Running" : "Waiting", "") }
-        // Nothing finished and nothing waits: the zeros would say nothing.
-        if p.completed == 0 && queued == 0 { return (live > 0 ? "Running" : p.withdrawn > 0 ? "Cancelled" : "Waiting", "") }
-        // Never "0 waiting". A queue with nothing finished keeps "0 finished".
-        let rest = (live > 0 ? ["\(live.formatted()) running"] : []) + (queued > 0 ? ["\(queued.formatted()) waiting"] : []) + ["\(p.total.formatted()) total"]
-        return ("\(p.done.formatted()) finished", rest.joined(separator:" · "))
-    }
-    var taskSummary: String {
-        guard let c = counts else { return "\(live.formatted()) running · \(queued.formatted()) waiting" }
-        let failed = (progress?.failed ?? 0) > 0 && progress?.total != 1 ? ["\(progress!.failed.formatted()) failed"] : []
-        return ([c.finished] + failed + [c.rest]).filter { !$0.isEmpty }.joined(separator:" · ")
+    var tasks: TaskCounts { TaskCounts(self) }
+    var taskSummary: String { tasks.text }
+
+    /// How many runs the job has, unless each is one task: then the counts
+    /// of running and waiting tasks already say it.
+    var runCount: String? {
+        jobs > 1 && progress?.total == jobs ? nil : taskCount(jobs,"run")
     }
 
     /// The owner's "each takes 1/3 of a CPU": CPUs ÷ running tasks. With
@@ -452,13 +550,14 @@ func uptimeText(_ seconds: Int) -> String {
 
 /// The list header: "4 jobs · 9 runs · 7 running · 91 waiting", zero terms dropped.
 /// Runs show only when some job has more than one run: "2 jobs · 2 running".
+/// `single` says every run is one task, so the task counts already say it.
 /// (The feed's `labels` count jobs and its `jobs` count runs.)
-func headerText(_ p: Pool, labels shown: Int) -> String {
+func headerText(_ p: Pool, labels shown: Int, single: Bool = false) -> String {
     let labels = p.labels ?? shown
     if p.jobs == 0 { return "No jobs" }
     var parts = [String]()
     if labels > 0 { parts.append(taskCount(labels,"job")) }
-    if labels != p.jobs { parts.append(taskCount(p.jobs,"run")) }
+    if labels != p.jobs && !single { parts.append(taskCount(p.jobs,"run")) }
     if p.live > 0 { parts.append("\(p.live.formatted()) running") }
     if p.queued > 0 { parts.append("\(p.queued.formatted()) waiting") }
     return parts.joined(separator:" · ")
@@ -762,8 +861,8 @@ func duration(_ seconds: Int) -> String {
     return "\(n/3600)h " + String(format:"%02dm",n/60%60)
 }
 
-/// The remaining duration as an estimate: "~17m 50s ETA".
-func etaText(_ seconds: Int) -> String { "~" + duration(Swift.max(1,seconds)) + " ETA" }
+/// The remaining duration as an estimate: "~17m 50s left".
+func etaText(_ seconds: Int) -> String { "~" + duration(Swift.max(1,seconds)) + " left" }
 
 /// Time per task: one decimal below ten seconds, then as elapsed.
 func taskTime(_ seconds: Double) -> String {
@@ -799,6 +898,10 @@ func waitWords(_ reason: String) -> String {
     case "interlude": return "letting other work run before its solo"
     default:
         if let run = soloHoldRun(reason) { return "blocked by solo run " + run }
+        // --after: the feed keeps the older "after job N", where N is a run.
+        for prefix in ["after job ","after run "] where reason.hasPrefix(prefix) {
+            return "waiting for run " + reason.dropFirst(prefix.count) + " to end"
+        }
         return "waiting: " + reason
     }
 }

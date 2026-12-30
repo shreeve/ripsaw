@@ -38,6 +38,9 @@ type request struct {
 	// IndexBase+1 and RIPSAW_COUNT is CountTotal.
 	IndexBase  int `json:",omitempty"`
 	CountTotal int `json:",omitempty"`
+	// Tasks in the whole job, over all its runs (run --job-total). Only for
+	// showing progress, so an older pool may ignore it.
+	JobTotal int `json:",omitempty"`
 	// Exit codes that count as success for this run (run --ok-exit), 1 to
 	// 255, unless the pool itself produced the code.
 	OkExit   []int `json:",omitempty"`

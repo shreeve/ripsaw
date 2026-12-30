@@ -105,11 +105,13 @@ type handoverState struct {
 	Stop        bool          `json:"stop,omitempty"` // a stop signal arrived during the handover
 	// A partitioned solo's reservation in force, and outcomes of recently
 	// finished jobs for a late --after.
-	Reserved cpuset.Set       `json:"reserved,omitempty"`
-	BaseCPUs cpuset.Set       `json:"base_cpus,omitempty"`
-	History  map[int]string   `json:"history,omitempty"`
-	clients  map[int]*client  // the old image's clients by job, to settle their connections
-	byFD     map[int]*os.File // the old image's files, for a rollback in place
+	Reserved cpuset.Set     `json:"reserved,omitempty"`
+	BaseCPUs cpuset.Set     `json:"base_cpus,omitempty"`
+	History  map[int]string `json:"history,omitempty"`
+	// Each job's outcomes so far, for its progress in the watch feed.
+	Tallies map[string]savedTally `json:"tallies,omitempty"`
+	clients map[int]*client       // the old image's clients by job, to settle their connections
+	byFD    map[int]*os.File      // the old image's files, for a rollback in place
 }
 
 type savedJob struct {
@@ -172,7 +174,7 @@ func (s *server) save(lock *os.File) (*handoverState, []*os.File) {
 	st := &handoverState{Version: handoverVersion, Release: releaseTag, Revision: buildVersion(), Settings: s.cfg.resumeArgs(),
 		Listener: int(s.socket.Fd()), Lock: int(lock.Fd()), Starts: s.starts, Done: s.done, Failed: s.failed, Began: s.began.UnixMilli(),
 		Groups: s.groups.Save(), UpdateError: s.updateError, clients: map[int]*client{},
-		Reserved: s.part.cpus, BaseCPUs: s.part.base, History: s.history}
+		Reserved: s.part.cpus, BaseCPUs: s.part.base, History: s.history, Tallies: s.tallies.save()}
 	files := []*os.File{s.socket, lock}
 	tasks := make([]*pool.Task, 0, len(s.procs))
 	for t := range s.procs {
@@ -478,6 +480,11 @@ func (s *server) restore(st *handoverState, open func(int) *os.File) error {
 			go s.post(gone{c})
 		}
 	}
+	outstanding := make([]string, 0, len(s.pool.Jobs))
+	for _, j := range s.pool.Jobs {
+		outstanding = append(outstanding, j.Label)
+	}
+	s.tallies.restore(st.Tallies, outstanding, time.Now())
 	for i, v := range st.Tasks {
 		t := tasks[i]
 		r := &process{pid: v.PID, probe: meter.NewProbe(), deadline: v.Deadline, stopped: v.Stopped, stoppedAt: v.StoppedAt, moved: v.Moved}

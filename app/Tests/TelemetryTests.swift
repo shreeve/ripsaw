@@ -265,7 +265,7 @@ extension TelemetryTests {
         }
         for i in 0...10 { push(i,1,i) }
         XCTAssertEqual(state.history.pace(for:state.current!.groups[0])?.eta,90)
-        XCTAssertEqual(state.history.timing(for:state.current!.groups[0]),"10s elapsed · ~1.0s average · ~1m 30s ETA")
+        XCTAssertEqual(state.history.timing(for:state.current!.groups[0])?.text,"10s elapsed · ~1.0s average · ~1m 30s left")
         push(11,nil,11)
         XCTAssertNil(state.history.pace(for:state.current!.groups[0]))
         XCTAssertNil(state.history.timing(for:state.current!.groups[0]))
@@ -462,7 +462,7 @@ extension TelemetryTests {
         let g = Group(label:"build",jobs:1,live:1,queued:1,progress:p)
         XCTAssertNil(p.startedCount(live:g.live))
         XCTAssertEqual(g.live,1)
-        XCTAssertEqual(g.taskSummary,"0 finished · 1 running · 1 waiting · 2 total")
+        XCTAssertEqual(g.taskSummary,"0 of 2 done · 1 running · 1 waiting")
         XCTAssertEqual(p.fraction,0)
     }
 
@@ -486,7 +486,7 @@ extension TelemetryTests {
             let g = Group(label:"batch",jobs:1,live:1,queued:13-t/4,progress:progress)
             _ = h.add(Reading(stream:"p",seq:t,stamp:1000+t*1000,pool:r.pool,groups:[g],system:r.system),uptime:Double(t))
             if t == 12 {
-                XCTAssertEqual(h.timing(for:g),"12s elapsed · ~4.0s average · ~44s ETA")
+                XCTAssertEqual(h.timing(for:g)?.text,"12s elapsed · ~4.0s average · ~44s left")
             }
         }
     }
@@ -496,23 +496,23 @@ extension TelemetryTests {
     func testSummarySwitchesFromStartsToFinishesWithoutFillingEarly() {
         var g = Group(label:"batch",jobs:1,live:0,queued:5,
                       progress:InputProgress(total:5,done:0,failed:0,withdrawn:0,job_id:1,started:0))
-        XCTAssertEqual(g.taskSummary,"0 finished · 5 waiting · 5 total")
+        XCTAssertEqual(g.taskSummary,"0 of 5 done · 5 waiting")
         g.live = 1
         g.queued = 4
         g.progress?.started = 1
-        XCTAssertEqual(g.taskSummary,"0 finished · 1 running · 4 waiting · 5 total")
+        XCTAssertEqual(g.taskSummary,"0 of 5 done · 1 running · 4 waiting")
         XCTAssertEqual(g.progress?.fraction,0)
         g.live = 0
         g.queued = 5
-        XCTAssertEqual(g.taskSummary,"0 finished · 5 waiting · 5 total") // waiting for a retry
+        XCTAssertEqual(g.taskSummary,"0 of 5 done · 5 waiting") // waiting for a retry
         g.live = 4
         g.queued = 0
         g.progress = InputProgress(total:5,done:1,failed:0,withdrawn:0,job_id:1,started:5)
-        XCTAssertEqual(g.taskSummary,"1 finished · 4 running · 5 total")
+        XCTAssertEqual(g.taskSummary,"1 of 5 done · 4 running")
         XCTAssertEqual(g.progress?.percent,20)
         g.progress = InputProgress(total:5,done:1,failed:1,withdrawn:0,job_id:1,started:4)
         g.live = 3
-        XCTAssertEqual(g.taskSummary,"1 finished · 1 failed · 3 running · 5 total")
+        XCTAssertEqual(g.taskSummary,"2 of 5 done (1 failed) · 3 running")
         XCTAssertEqual(g.progress?.percent,40)
     }
 
@@ -520,7 +520,8 @@ extension TelemetryTests {
         for n in [1,2,5] {
             let g = Group(label:"suite:review",jobs:n,live:n,queued:0,cpus:0,
                           progress:InputProgress(total:n,done:0,failed:0,withdrawn:0,job_id:nil))
-            XCTAssertEqual(g.taskSummary,"Running")
+            XCTAssertEqual(g.taskSummary,n == 1 ? "Running" : "\(n) running")
+            if n > 1 { XCTAssertNil(g.runCount) } // each run is one task: no need to say it twice
             XCTAssertEqual(g.progress?.fraction,0)
         }
     }
@@ -528,12 +529,12 @@ extension TelemetryTests {
     func testTaskSummaryAndFillExcludeRunningTasks() {
         var p = InputProgress(total:7,done:2,failed:0,withdrawn:0,job_id:1,started:5)
         var g = Group(label:"batch",jobs:1,live:3,queued:2,progress:p)
-        XCTAssertEqual(g.taskSummary,"2 finished · 3 running · 2 waiting · 7 total")
+        XCTAssertEqual(g.taskSummary,"2 of 7 done · 3 running · 2 waiting")
         XCTAssertEqual(p.percent,29)
         XCTAssertEqual(p.fraction,2.0/7.0,accuracy:0.0001)
         g.live = 5
         g.queued = 0
-        XCTAssertEqual(g.taskSummary,"2 finished · 5 running · 7 total")
+        XCTAssertEqual(g.taskSummary,"2 of 7 done · 5 running")
         XCTAssertEqual(g.progress?.percent,29)
         p = InputProgress(total:7,done:6,failed:1,withdrawn:0,job_id:1)
         XCTAssertEqual(p.percent,100)
@@ -544,14 +545,14 @@ extension TelemetryTests {
 
     func testLegacyTaskSummaryDoesNotInventTotalsOrIncludeEmptyWaits() {
         var g = Group(label:"older",jobs:1,live:2)
-        XCTAssertEqual(g.taskSummary,"2 running · 0 waiting")
+        XCTAssertEqual(g.taskSummary,"2 running")
         g.queued = 5
         XCTAssertEqual(g.taskSummary,"2 running · 5 waiting")
         g.live = 0
-        XCTAssertEqual(g.taskSummary,"0 running · 5 waiting")
+        XCTAssertEqual(g.taskSummary,"5 waiting")
         g.queued = 0
         g.live = 1
-        XCTAssertEqual(g.taskSummary,"1 running · 0 waiting")
+        XCTAssertEqual(g.taskSummary,"1 running")
     }
 }
 
@@ -968,7 +969,7 @@ extension TelemetryTests {
         XCTAssertEqual(duration(263),"4m 23s")
         XCTAssertEqual(duration(1260),"21m 00s")
         XCTAssertEqual(duration(4020),"1h 07m")
-        XCTAssertEqual(etaText(1070),"~17m 50s ETA")
+        XCTAssertEqual(etaText(1070),"~17m 50s left")
         XCTAssertEqual(taskTime(34.2),"34s")
         XCTAssertEqual(taskTime(4.04),"4.0s")
         XCTAssertEqual(rateText(2.36),"2.4 tasks/s")
@@ -978,6 +979,7 @@ extension TelemetryTests {
         XCTAssertEqual(taskCount(2,"running task"),"2 running tasks")
         XCTAssertEqual(waitWords("cpu"),"waiting for CPU")
         XCTAssertEqual(waitWords("solo job 583"),"blocked by solo run 583")
+        XCTAssertEqual(waitWords("after job 245"),"waiting for run 245 to end")
     }
 
     func testServerStoryFieldsDecodeAndDrivePlainWords() throws {
@@ -986,7 +988,7 @@ extension TelemetryTests {
         XCTAssertEqual(p.max,30)
         XCTAssertEqual(try XCTUnwrap(p.averageTask),12.7,accuracy:0.01)
         XCTAssertEqual(try XCTUnwrap(p.cpuEach),0.33,accuracy:0.001)
-        XCTAssertEqual(p.serverETA,"~4m 55s ETA")
+        XCTAssertEqual(p.serverETA,"~4m 55s left")
         var q = p
         q.eta_reason = "waiting_for_cpu"
         XCTAssertEqual(q.serverETA,"waiting for CPU")
@@ -1037,13 +1039,13 @@ extension TelemetryTests {
         XCTAssertEqual(r.pool.done_total,12)
         let rows = r.groups[0].members
         XCTAssertEqual(rows.map { $0.progress?.job_id },[587,590])
-        XCTAssertEqual(rows[0].taskSummary,"5 finished · 1 failed · 2 running · 2 waiting · 10 total")
+        XCTAssertEqual(rows[0].taskSummary,"6 of 10 done (1 failed) · 2 running · 2 waiting")
         XCTAssertEqual(rows[1].waitText,"waiting for CPU")
         XCTAssertEqual(r.groups[0].progress?.omitted_jobs,1)
         XCTAssertNotEqual(rows[0].id,r.groups[0].id)
         var h = History()
         _ = h.add(r,uptime:0)
-        XCTAssertEqual(h.outlook(for:rows[0]),"ETA after 5 finish")
+        XCTAssertEqual(h.outlook(for:rows[0]),"estimate after 5 finish")
         var solo = rows[1]
         solo.holds = ["solo job 8":20]
         solo.progress?.eta_reason = "waiting_for_cpu"
@@ -1238,13 +1240,15 @@ extension TelemetryTests {
 extension TelemetryTests {
     func testCountLineDropsZerosThatSayNothing() {
         func g(_ total: Int,_ done: Int,_ failed: Int,live: Int,queued: Int,jobs: Int = 3) -> Group {
-            Group(label:"x",jobs:jobs,live:live,queued:queued,progress:InputProgress(total:total,done:done,failed:failed,withdrawn:0,job_id:nil))
+            Group(label:"x",jobs:jobs,live:live,queued:queued,progress:InputProgress(total:total,done:done,failed:failed,withdrawn:0,job_id:jobs == 1 ? 5 : nil))
         }
         // emdb:gate: three one-task jobs, all running.
-        XCTAssertEqual(g(3,0,0,live:3,queued:0).taskSummary,"Running")
-        XCTAssertEqual(g(2000,0,0,live:0,queued:2000,jobs:1).taskSummary,"0 finished · 2,000 waiting · 2,000 total")
-        XCTAssertEqual(g(10,4,0,live:6,queued:0).taskSummary,"4 finished · 6 running · 10 total")
-        XCTAssertEqual(g(10,0,2,live:8,queued:0).taskSummary,"0 finished · 2 failed · 8 running · 10 total")
+        XCTAssertEqual(g(3,0,0,live:3,queued:0).taskSummary,"3 running")
+        XCTAssertNil(g(3,0,0,live:3,queued:0).runCount)
+        XCTAssertEqual(g(30,29,0,live:1,queued:0).runCount,"3 runs")
+        XCTAssertEqual(g(2000,0,0,live:0,queued:2000,jobs:1).taskSummary,"0 of 2,000 done · 2,000 waiting")
+        XCTAssertEqual(g(10,4,0,live:6,queued:0).taskSummary,"4 done · 6 running")
+        XCTAssertEqual(g(10,0,2,live:8,queued:0).taskSummary,"2 done (2 failed) · 8 running")
         XCTAssertFalse(g(10,4,0,live:6,queued:0).taskSummary.contains("0 waiting"))
     }
 
@@ -1377,6 +1381,7 @@ extension TelemetryTests {
         p.labels = 4
         XCTAssertEqual(headerText(p,labels:3),"4 jobs · 9 runs · 7 running · 91 waiting")
         let idle = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:1,live:0,queued:3,starts:nil)
+        XCTAssertEqual(headerText(p,labels:3,single:true),"4 jobs · 7 running · 91 waiting")
         XCTAssertEqual(headerText(idle,labels:1),"1 job · 3 waiting")
         let empty = Pool(pid:1,budget:10,balance:10,charge:0,max_live:0,sample_ms:100,jobs:0,live:0,queued:0,starts:nil)
         XCTAssertEqual(headerText(empty,labels:0),"No jobs")
@@ -1494,5 +1499,113 @@ extension TelemetryTests {
             XCTAssertEqual(r.system.host?.busy,7)
         }
         XCTAssertEqual(try XCTUnwrap(history.pace(for:XCTUnwrap(last))).rate,4,accuracy:0.1)
+    }
+}
+
+extension TelemetryTests {
+    private func gate(_ tally: JobTally?, live: Int, queued: Int = 0) -> Group {
+        let n = live + queued
+        return Group(label:"neo:gate",jobs:n,live:live,queued:queued,
+                     progress:InputProgress(total:n,done:0,failed:0,withdrawn:0,job_id:n == 1 ? 7 : nil),tally:tally)
+    }
+
+    /// Whatever the row shows with a total, its parts add up to that total.
+    func testRowCountsAddUpToTheTotal() {
+        func parts(_ g: Group) -> Int {
+            let t = g.tasks
+            return t.done + t.rest().filter { $0.part != .expected }.reduce(0) { sum, item in
+                sum + Int(item.text.split(separator:" ")[0].replacingOccurrences(of:",",with:""))!
+            }
+        }
+        for done in 0...4 { for failed in 0...2 { for cancelled in 0...2 { for live in 0...3 { for queued in 0...3 where live + queued > 0 {
+            let used = done + failed + cancelled + live + queued
+            for total in [used,used+1,used+2000] {
+                let g = gate(JobTally(total:total,done:done,failed:failed,withdrawn:cancelled),live:live,queued:queued)
+                XCTAssertEqual(parts(g),total,g.taskSummary)
+                XCTAssertEqual(g.tasks.done,done+failed)
+                // The bar's green, red and yellow never pass its end.
+                let bar = g.tasks.lengths(400,least:5)
+                XCTAssertLessThanOrEqual(bar.done + bar.failed + bar.running,400.001,g.taskSummary)
+                XCTAssertTrue(failed == 0 ? bar.failed == 0 : bar.failed >= 4.999,g.taskSummary)
+                XCTAssertGreaterThanOrEqual(min(bar.done,bar.running),0)
+            }
+            // One run's own count adds up the same way.
+            let own = Group(label:"a:b",jobs:1,live:live,queued:queued,
+                            progress:InputProgress(total:used,done:done,failed:failed,withdrawn:cancelled,job_id:3))
+            if used > 1 { XCTAssertEqual(parts(own),used,own.taskSummary) }
+        }}}}}
+    }
+
+    func testJobTotalDrivesTheBarAcrossRuns() {
+        var g = gate(JobTally(total:23,done:5,failed:2,withdrawn:0),live:14,queued:2)
+        XCTAssertEqual(g.taskSummary,"7 of 23 done (2 failed) · 14 running · 2 waiting")
+        XCTAssertEqual(g.tasks.percent,30)
+        XCTAssertEqual(g.tasks.rest(without:[.waiting]).map(\.text),["14 running"])
+        g = gate(JobTally(total:23,done:7,failed:0,withdrawn:0),live:4)
+        XCTAssertEqual(g.taskSummary,"7 of 23 done · 4 running · 12 to come")
+        // Past the total it was no total: no bar, and the count says why.
+        g = gate(JobTally(total:23,done:25,failed:0,withdrawn:0),live:2)
+        XCTAssertEqual(g.taskSummary,"25 done · 23 expected · 2 running")
+        XCTAssertNil(g.tasks.percent)
+        // No total: the ended runs still count, and nothing is guessed.
+        g = gate(JobTally(done:7,failed:0,withdrawn:0),live:21)
+        XCTAssertEqual(g.taskSummary,"7 done · 21 running")
+        XCTAssertNil(g.tasks.percent)
+        XCTAssertEqual(gate(JobTally(done:7,failed:0,withdrawn:0),live:1).taskSummary,"7 done · 1 running")
+        // One batch run keeps its own total, whatever ran before it.
+        g = Group(label:"a:b",jobs:1,live:1,queued:98,
+                  progress:InputProgress(total:100,done:1,failed:0,withdrawn:0,job_id:3),tally:JobTally(done:101,failed:0,withdrawn:0))
+        XCTAssertEqual(g.taskSummary,"1 of 100 done · 1 running · 98 waiting")
+        // Never 0% with something done, nor 100% with something left.
+        XCTAssertEqual(gate(JobTally(total:1000,done:1,failed:0,withdrawn:0),live:1).tasks.percent,1)
+        XCTAssertEqual(gate(JobTally(total:1000,done:999,failed:0,withdrawn:0),live:1).tasks.percent,99)
+        XCTAssertFalse(JobTally(total:-1,done:0,failed:0,withdrawn:0).valid)
+        XCTAssertFalse(JobTally(done:Int.max,failed:0,withdrawn:0).valid)
+    }
+
+    func testJobTotalTimingAndFinish() throws {
+        let frame = overview.replacingOccurrences(of:#""jobs":1,"running":1,"waiting":0,"cpus":null,"holds":{}"#,
+            with:#""jobs":1,"running":1,"waiting":0,"cpus":1,"holds":{},"progress":{"total":1,"done":0,"failed":0,"withdrawn":0,"job_id":7,"first_start_ms":40000},"tally":{"total":10,"done":5,"failed":0,"withdrawn":0,"first_start_ms":1000}"#)
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(frame.utf8)).overview()
+        XCTAssertEqual(r.groups[0].taskSummary,"5 of 10 done · 1 running · 4 to come")
+        func session(_ tally: JobTally?) -> Session {
+            var s = Session()
+            s.accept(.hello("p","host",250),uptime:0)
+            var g = r.groups[0]
+            g.tally = tally
+            s.accept(.reading(Reading(stream:"p",seq:2,stamp:51_000,pool:r.pool,groups:[g],system:r.system)),uptime:1)
+            return s
+        }
+        let end = Completion(id:7,label:r.groups[0].label,total:1,done:1,failed:0,result:"success",code:0)
+        // 5 tasks in 50 seconds, 5 more to go. The times are the job's, not the run's.
+        var s = session(r.groups[0].tally)
+        XCTAssertEqual(s.history.timing(for:s.current!.groups[0]),RowTiming(facts:["50s elapsed"],left:"~50s left"))
+        // The run ends, the job does not.
+        s.accept(.finished(end),uptime:2)
+        XCTAssertTrue(s.finishing.isEmpty)
+        s = session(JobTally(total:10,done:9,failed:0,withdrawn:0,first_start_ms:1000))
+        s.accept(.finished(end),uptime:2)
+        XCTAssertEqual(s.finishing.first?.group.taskSummary,"10 of 10 done")
+        XCTAssertEqual(s.finishing.first?.group.tasks.percent,100)
+        XCTAssertEqual(s.finishing.first?.elapsed,"50s elapsed")
+        s = session(nil)
+        s.accept(.finished(end),uptime:2)
+        XCTAssertEqual(s.finishing.first?.group.taskSummary,"Finished")
+        XCTAssertEqual(s.finishing.first?.elapsed,"11s elapsed")
+    }
+
+    func testSeveralRunsSayTheLongestAndAHoldComesFirst() throws {
+        let r = try JSONDecoder().decode(WatchFrame.self,from:Data(overview.utf8)).overview()
+        func timing(_ g: Group) -> RowTiming? {
+            var h = History()
+            _ = h.add(Reading(stream:"p",seq:2,stamp:408_000,pool:r.pool,groups:[g],system:r.system),uptime:0)
+            return h.timing(for:g)
+        }
+        var g = gate(nil,live:3)
+        g.progress?.oldest_start_ms = 1000
+        XCTAssertEqual(timing(g),RowTiming(facts:["longest running 6m 47s"]))
+        g = Group(label:"a:b",jobs:1,live:0,queued:5,holds:["cpu":5],
+                  progress:InputProgress(total:9,done:4,failed:0,withdrawn:0,job_id:3,first_start_ms:1000))
+        XCTAssertEqual(timing(g),RowTiming(facts:["waiting for CPU","6m 47s elapsed"],held:true))
     }
 }

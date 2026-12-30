@@ -122,8 +122,26 @@ run has a `job_id` (its run ID). Pair it with `pool_id` for a stable identity an
 
 Each overview replaces the prior counts. Overlapping runs with the
 same job name share a live total. When one finishes its inputs leave that total,
-so the fraction can move backward. Never add historical completions to it.
+so the fraction can move backward. Never add historical completions to it;
+`tally` below has them.
 Project totals across multiple job names may be incomplete when groups are omitted.
+
+With the `job_tally` capability (v0.5.13), a group also carries `tally` once a
+run of the job has ended, or when a run gave `--job-total`:
+
+```json
+{"total":23,"done":5,"failed":2,"withdrawn":0,"first_start_ms":1798000000000}
+```
+
+Its counts cover the runs that ended as well as those in `progress`, so they
+never move backward while the job is active. `total` is the latest
+`--job-total`; without one it is absent and the size of the job is unknown.
+Tasks that no run has submitted yet are in `total` alone. A total smaller than
+the tasks submitted is wrong: show the counts without a fraction. The tally
+starts over with the first run after the job ended: with nothing running or
+waiting, it had reached its total, its last run was cancelled, the new run
+gives another total, or a minute passed (ten minutes for a job with a total and
+no failures). It survives `ripsaw update`, not a stopped pool.
 
 ### Elapsed time for one submission
 

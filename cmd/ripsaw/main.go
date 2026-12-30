@@ -237,6 +237,7 @@ func cli(args []string) int {
 		f.BoolVar(&r.Progress, "progress", false, "show batch progress and throughput on stderr")
 		f.IntVar(&r.IndexBase, "index-base", 0, "number this batch's tasks from B+1 in RIPSAW_INDEX, as one slice of a larger batch")
 		f.IntVar(&r.CountTotal, "count-total", 0, "RIPSAW_COUNT for a slice: the size of the whole batch (default --index-base plus -n)")
+		f.IntVar(&r.JobTotal, "job-total", 0, "tasks in the whole job, when it is submitted as several runs: gives the job a progress bar in the app")
 		f.BoolVar(&r.chunk, "chunk", false, "internal: mark the pool's admission on stderr for a fan-out")
 		jobserver := addJobserverFlags(f)
 		hideAliases(f, "", "job", "l", "label", "max-label", "chunk")
@@ -460,6 +461,9 @@ func validate(r request) error {
 	}
 	if r.IndexBase < 0 || r.CountTotal != 0 && r.CountTotal < r.IndexBase+j.Count {
 		return errors.New("--index-base must be at least 0, and --count-total at least --index-base plus -n")
+	}
+	if r.JobTotal < 0 || r.JobTotal != 0 && r.JobTotal < j.Count {
+		return errors.New("--job-total must be at least -n")
 	}
 	if r.Reserve != "" && !j.Solo {
 		return errors.New("only --solo reserves CPUs")
