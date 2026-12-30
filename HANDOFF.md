@@ -4,7 +4,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## State
 
-- **v0.5.11 is released** (2026-12-30). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
+- **v0.5.12 is released** (2026-12-30). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
 - **What v0.5.0 adds:**
   - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.12** (2026-12-30): on a Mac, `exec` clears the CPU time a process inherited from its children. `family.delta` (`internal/meter/session.go`) took that for a bad scan and lost the whole task's readings until the process ended, so the task was charged one CPU. LESSONS.md has the account. No app changes.
 - **v0.5.11** (2026-12-30): `Ripsaw.app` holds the `ripsaw` command (`Contents/Helpers/ripsaw`, built by `scripts/app-command.sh`), and `Ripsaw.dmg` replaces the `.zip`. `install.sh` installs the app on a Mac through `app/install.sh`, which is the installer all the Mac apps share: change it in `shreeve/homebrew-tap`, never here. Releases are cut from there with `release/release ripsaw X.Y.Z`; the workflow leaves a draft and the script publishes it. The Mac archives keep `Ripsaw.app` inside, because `ripsaw update` takes it from there. A command in the app needs the entitlement in `scripts/command.entitlements`, or macOS drops `DYLD_…` variables from every job.
 - **v0.5.10** (2026-12-30): `PlotTrack.tip` returns nothing without a width; a zero-width chart gave `TipDot` a NaN position, and Core Animation ended the app. No Go changes.
 - **v0.5.9** (2026-12-29): releases sign and notarize `Ripsaw.app` (`scripts/sign-app.sh`, four repository secrets, certificate expires 2028-01-29) and attach a cask, `ripsaw-app.rb`. The tap is updated by hand; see `contrib/homebrew/README.md`. The handover no longer makes client sockets blocking (`rawFD` in `handoff.go`), which could hang the switch; LESSONS.md has the account.

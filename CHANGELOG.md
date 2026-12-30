@@ -2,7 +2,7 @@
 
 The main changes in each Ripsaw release, newest first.
 
-## v0.5.12 — unreleased
+## v0.5.12 — 2026-12-30
 
 - **Mac: a busy job no longer counts as one CPU.** When a process in a job ran other programs and then turned into another one with `exec`, as a shell's `exec` or a tool that compiles and then runs does, Ripsaw lost the whole job's CPU reading until that process ended. It charged the job one CPU meanwhile, and could start too much other work.
 
