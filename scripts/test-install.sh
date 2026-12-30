@@ -242,7 +242,7 @@ fi
 image="${archive_dir}/Ripsaw.dmg"
 if [[ $name == *-osx-arm64 && -f $image ]]; then
   cp "$image" "$files/Ripsaw.dmg"
-  if ! codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application'; then
+  if ! grep -q '^Authority=Developer ID Application' <<<"$(codesign -dvv "$app" 2>&1)"; then
     # A test build is signed ad hoc, which only a Developer ID build improves on.
     printf '#!/bin/sh\necho "source=Notarized Developer ID" >&2\n' > "$tmp/tools/spctl"
     printf '#!/bin/sh\ncase "$*" in *-R=anchor*) exit 0 ;; esac\nexec /usr/bin/codesign "$@"\n' > "$tmp/tools/codesign"
