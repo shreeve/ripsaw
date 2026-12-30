@@ -99,7 +99,7 @@ export Home = component
             Snippet label: 'first run', text: "export PATH=\"$HOME/.local/bin:$PATH\"\nripsaw run -- echo 'Hello from Ripsaw'"
             p class: 'smallcap', 'Optional   ·   Mac dashboard'
             Snippet label: 'Mac app installation', text: 'ripsaw update --app && ripsaw && open "${RIPSAW_APPLICATIONS_DIR:-/Applications}/Ripsaw.app"'
-            p class: 'footnote', 'macOS 14 or later. The app is ad hoc signed and has no Apple notarization. The app updates itself. Run ripsaw update on each host to keep the CLI current.'
+            p class: 'footnote', 'macOS 14 or later. The app is notarized by Apple and updates itself. Run ripsaw update on each host to keep the CLI current.'
       footer class: 'wrap flex flex-wrap items-center justify-between gap-6'
         Brand
         div class: 'flex items-center flex-wrap gap-6'
