@@ -34,8 +34,8 @@ nav {gap:38px}
 h1 {font-size:clamp(52px,6.25vw,86px);line-height:1.033;letter-spacing:-.055em;font-weight:700;margin:23px 0 24px -0.047em}
 .gradient {width:max-content;color:transparent;background:linear-gradient(103deg,#55ffd2 1%,#21d9e0 51%,#448dff 99%);background-clip:text;-webkit-background-clip:text}
 .pitch>p:not(.platforms) {max-width:495px;width:94%;font-size:clamp(17px,1.48vw,20px);line-height:1.56;color:#b7c2d1;letter-spacing:-.021em}
-.actions {margin-top:32px}
-.action {display:inline-flex;align-items:center;justify-content:center;gap:10px;height:52px;padding:0 23px;border-radius:11px;font-size:16px;font-weight:625;letter-spacing:-.025em}
+.actions {margin-top:32px;flex-wrap:wrap}
+.action {display:inline-flex;align-items:center;justify-content:center;gap:10px;height:52px;padding:0 23px;border-radius:11px;font-size:16px;font-weight:625;letter-spacing:-.025em;white-space:nowrap}
 .primary {color:#03211f;background:var(--mint);box-shadow:0 0 28px #09ebbc12,inset 0 1px #fff6}
 .primary:hover {color:#03211f;background:#89ffde;box-shadow:0 0 26px #14ffbd31}
 .secondary {color:#f1f6fa;background:#ffffff08;border:1px solid #ffffff30}
@@ -165,7 +165,7 @@ footer img {width:30px}
   .github {padding:7px 11px}
   .pitch {padding-top:33px}
   .pitch>p:not(.platforms) {font-size:16px;width:100%;max-width:415px}
-  .actions {gap:9px;margin-top:26px;flex-wrap:wrap}
+  .actions {gap:9px;margin-top:26px}
   .action {font-size:14px;height:47px;gap:7px;padding:0 14px}
   .eyebrow {font-size:11px}
   .platforms {font-size:12px;margin-top:14px}

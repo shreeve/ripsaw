@@ -43,10 +43,10 @@ export Home = component
               div class: 'actions flex items-center gap-3'
                 a href: '#install', class: 'action primary'
                   Icon name: 'terminal', class: 'size-5'
-                  'Install Ripsaw'
-                a href: DOWNLOAD, class: 'action secondary'
+                  'Install'
+                a href: DOWNLOAD, class: 'action secondary', aria-label: 'Download Ripsaw for Mac'
                   Icon name: 'down', class: 'size-4'
-                  'Download for Mac'
+                  'Download'
                 a href: '#demo', class: 'action secondary', @click: (-> window.dispatchEvent(Event.new('ripsaw:demo')))
                   Icon name: 'play', class: 'size-4'
                   'Try the demo'
