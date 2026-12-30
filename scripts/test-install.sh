@@ -298,6 +298,21 @@ if [[ $name == *-osx-arm64 && -f $image ]]; then
   wait "$server"
   trap 'rm -rf "$tmp"' EXIT
 
+  # A failed install of the command alone puts the app's link back.
+  mv "$files/$archive" "$files/kept"
+  mkdir "$tmp/bad" && tar -xzf "$files/kept" -C "$tmp/bad"
+  printf '#!/bin/sh\nexit 1\n' > "$tmp/bad/$name/install.sh"
+  tar -czf "$files/$archive" -C "$tmp/bad" "$name"
+  cp "$sums" "$tmp/kept-sums"
+  if command -v sha256sum >/dev/null; then (cd "$files"; sha256sum "$archive") > "$sums"
+  else (cd "$files"; shasum -a 256 "$archive") > "$sums"; fi
+  reject bash install.sh --cli-only
+  [[ -L $dest && $dest -ef $inside ]]
+  mv "$files/kept" "$files/$archive"
+  mv "$tmp/kept-sums" "$sums"
+  # Everyone may read the app.
+  [[ $(stat -f %Lp "$app") == 755 ]]
+
   # A pinned version is the command alone, and the app takes it over again.
   bash install.sh "$tag" | grep 'Installed'
   [[ ! -L $dest ]]
@@ -316,6 +331,19 @@ if [[ $name == *-osx-arm64 && -f $image ]]; then
   bash install.sh --uninstall | grep 'was removed'
   [[ ! -e $app && ! -L $dest && $(<"$XDG_CONFIG_HOME/ripsaw/example") == keep ]]
   reject bash install.sh --uninstall
+  # An app beside a separate command: a running pool stops the uninstall before anything goes.
+  bash install.sh >/dev/null
+  rm "$dest"
+  install_newest >/dev/null
+  env -u RIPSAW_HOME "$dest" run -t 30s -- sleep 2 &
+  job=$!
+  sleep 1
+  reject bash install.sh --uninstall
+  [[ -d $app && -x $dest ]]
+  wait "$job"
+  env -u RIPSAW_HOME "$dest" stop
+  bash install.sh --uninstall | grep 'Removed'
+  [[ ! -e $app && ! -e $dest ]]
 fi
 [[ ! -e "$RIPSAW_HOME/pool.sock" ]]
 trap 'rm -rf "$tmp"' EXIT

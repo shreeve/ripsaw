@@ -79,15 +79,19 @@ uninstall() {
   if [[ -n $app ]]; then
     inside="$app/Contents/Helpers/ripsaw"
     [[ ! -x $inside ]] || idle_pool "$inside"
+  fi
+  # The app's installer removes the app and a link to its command. A separate
+  # command is ours. Every check comes before anything is removed.
+  if [[ -n $app && ( ! -e $file || -L $file ) ]]; then
     mac_app --uninstall
-    # The app's installer removes a link to its command. A separate one is ours.
-    [[ -e $file && ! -L $file ]] || return 0
+    return
   fi
   [[ -f $file && ! -L $file && -x $file ]] || fail "expected a regular executable at $file"
   grep -aFq 'github.com/shreeve/ripsaw/cmd/ripsaw' "$file" || fail "unrecognized executable at $file"
   [[ ! -e "$config/systemd/user/ripsaw.service" && ! -e "$config/ripsaw/autostart" ]] ||
     fail "retire the managed service and autostart setting first (see PLATFORMS.md)"
   idle_pool "$file"
+  [[ -z $app ]] || mac_app --uninstall
   rm "$file"
   printf 'Removed %s. Configuration and job data were left in place.\n' "$file"
 }
@@ -120,7 +124,7 @@ verify() {
 }
 
 main() {
-  local usage='usage: install.sh [--cli-only | vX.Y.Z | --uninstall]' tag name base link=''
+  local usage='usage: install.sh [--cli-only | vX.Y.Z | --uninstall]' tag name base
   [[ $# -le 1 ]] || fail "$usage"
   BIN=${BIN:-"$HOME/.local/bin"}
   [[ $BIN == /* ]] || fail "BIN must be an absolute directory"
@@ -163,7 +167,8 @@ main() {
   if [[ ${RIPSAW_UPDATE_APP:-} == true ]]; then
     [[ $name == *-osx-* && $BIN == */.ripsaw-update-* && -d $BIN &&
        ! -e "$BIN/Ripsaw.app" && ! -L "$BIN/Ripsaw.app" ]] || fail "invalid app staging directory"
-    tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/Ripsaw.app" || fail "missing Ripsaw.app"
+    # Everyone may read what goes into Applications, as with any other app.
+    (umask 022; tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/Ripsaw.app") || fail "missing Ripsaw.app"
     [[ -d "$tmp/$name/Ripsaw.app" && ! -L "$tmp/$name/Ripsaw.app" ]] || fail "invalid app"
     mv "$tmp/$name/Ripsaw.app" "$BIN/Ripsaw.app"
   fi
@@ -171,12 +176,11 @@ main() {
   # is ours to replace, and goes back if the install fails.
   if [[ -L "$BIN/ripsaw" && $(readlink "$BIN/ripsaw") == */Ripsaw.app/Contents/Helpers/ripsaw ]]; then
     link=$(readlink "$BIN/ripsaw")
+    trap '[[ -e $BIN/ripsaw ]] || ln -s "$link" "$BIN/ripsaw"; rm -rf "$tmp"' EXIT
+    trap 'exit 130' INT TERM HUP
     rm "$BIN/ripsaw"
   fi
-  if ! BIN="$BIN" bash "$tmp/$name/install.sh"; then
-    [[ -z $link ]] || ln -s "$link" "$BIN/ripsaw"
-    exit 1
-  fi
+  BIN="$BIN" bash "$tmp/$name/install.sh"
 }
 
 main "$@"
