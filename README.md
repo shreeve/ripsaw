@@ -77,7 +77,7 @@ ripsaw run -- echo 'Hello from Ripsaw'
 
 Keep the PATH line in your shell profile if needed. For an offline install or a pinned version, see [installation options](#installation-options).
 
-**Homebrew.** Each release also carries a formula, `ripsaw.rb`: `curl -fsSLO https://github.com/shreeve/ripsaw/releases/latest/download/ripsaw.rb && brew install --formula ./ripsaw.rb`. Update a Homebrew install with `brew upgrade ripsaw`; `ripsaw update` refuses one. See [contrib/homebrew](contrib/homebrew/README.md).
+**Homebrew.** `brew install shreeve/tap/ripsaw` installs the CLI on macOS or Linux. Update it with `brew upgrade ripsaw`; `ripsaw update` refuses a Homebrew install. A pool already running keeps its release until it exits, normally after an idle minute. The Mac app is not in Homebrew. See [contrib/homebrew](contrib/homebrew/README.md).
 
 **From source.** With Go 1.24 or later, `go install github.com/shreeve/ripsaw/cmd/ripsaw@latest` builds the CLI into `$(go env GOPATH)/bin`. Use `ripsaw update` only for installs made by the installer.
 

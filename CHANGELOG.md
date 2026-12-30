@@ -2,6 +2,11 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.8 — 2026-12-29
+
+- **Mac app: the right edge of the CPU heatmap holds still with Reduce Motion on.** The last column kept changing width, because the chart ran up to the newest reading while the per-CPU figures often arrive one reading later. The charts now step along 0.9 seconds behind, as the scrolling charts already did. The numbers still update at once.
+- **Homebrew: `brew install shreeve/tap/ripsaw`** installs the command-line tool on macOS and Linux, and `brew upgrade ripsaw` updates it. The Mac app is not in Homebrew yet. The command line and pool are otherwise unchanged.
+
 ## v0.5.7 — 2026-12-23
 
 - **Mac app: about 40% less CPU and less than half the memory.** Side by side with v0.5.6 on the same four hosts, with 15 minutes of history: 14.6% of one CPU against 24.6%, and 227 MB against 536 MB. The charts now scroll without laying out the whole window ten times a second, a reading no longer rebuilds the menus and header, and readings more than about a minute old keep only what the charts use.

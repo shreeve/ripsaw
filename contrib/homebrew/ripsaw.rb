@@ -41,6 +41,7 @@ class Ripsaw < Formula
   def caveats
     <<~EOS
       Update with `brew upgrade ripsaw`, not `ripsaw update`, so Homebrew keeps track of the file.
+      A running pool keeps its release until it exits, normally after an idle minute.
       The Mac dashboard is not part of this formula.
       A Linux user service unit is in #{opt_pkgshare}/contrib/systemd.
     EOS
