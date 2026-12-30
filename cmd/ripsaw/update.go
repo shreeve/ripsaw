@@ -290,7 +290,14 @@ func commandNames(exe string) []string {
 		links = append(links, filepath.Join(home, ".local", "bin", "ripsaw"))
 	}
 	for _, link := range links {
-		if to, err := filepath.EvalSymlinks(link); err == nil && to == exe && !slices.Contains(names, link) {
+		if to, err := filepath.EvalSymlinks(link); err != nil || to != exe {
+			continue
+		}
+		// The pool resolved the folders of its path when it started.
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(link)); err == nil {
+			link = filepath.Join(dir, filepath.Base(link))
+		}
+		if !slices.Contains(names, link) {
 			names = append(names, link)
 		}
 	}

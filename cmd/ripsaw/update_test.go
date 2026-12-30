@@ -133,7 +133,12 @@ func TestCommandNamesFollowLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	// A home folder reached through a link: a pool knows the real path.
+	alias := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", alias)
 	exe := filepath.Join(home, "Ripsaw.app", "Contents", "Helpers", "ripsaw")
 	link := filepath.Join(home, ".local", "bin", "ripsaw")
 	for _, dir := range []string{filepath.Dir(exe), filepath.Dir(link)} {
