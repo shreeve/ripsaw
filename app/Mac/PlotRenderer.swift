@@ -11,7 +11,9 @@ struct PlotTrack {
 
     // Follow the rendered segment crossing Now, including the clock buffer.
     func tip(scale: ChartTimeScale, delay: Double, size: CGSize) -> CGPoint? {
-        guard let last = tail.last else { return nil }
+        // Without a width every x is equal and the crossing below is NaN, which
+        // CALayer rejects by ending the app. A new view starts out that way.
+        guard let last = tail.last, size.width > 0 else { return nil }
         func project(_ p:CGPoint) -> CGPoint {
             CGPoint(x:size.width * scale.x(age:p.x-delay),y:size.height * (1-p.y))
         }
