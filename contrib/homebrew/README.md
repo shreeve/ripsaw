@@ -9,9 +9,13 @@ for the Mac app's cask, filled in with the version and the SHA-256 of
 `Ripsaw-vX.Y.Z.zip`. The cask installs the formula too.
 
 ```sh
-brew install shreeve/tap/ripsaw              # the CLI, macOS or Linux
-brew install --cask shreeve/tap/ripsaw-app   # the Mac app and the CLI
+brew install shreeve/tap/ripsaw                          # the CLI, macOS or Linux
+brew install shreeve/tap/ripsaw shreeve/tap/ripsaw-app   # the CLI and the Mac app
 ```
+
+The cask depends on the formula, and Homebrew trusts each item of a tap
+separately. Naming only the cask fails with "Refusing to load formula" unless the
+formula or the whole tap is already trusted (`brew trust shreeve/tap`).
 
 ## Publishing a release to the tap
 

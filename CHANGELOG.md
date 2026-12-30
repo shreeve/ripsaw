@@ -5,7 +5,7 @@ The main changes in each Ripsaw release, newest first.
 ## v0.5.9 — 2026-12-29
 
 - **Mac app: signed with a Developer ID and notarized by Apple.** It now opens without a Gatekeeper warning when it comes from a browser or Homebrew.
-- **Mac app in Homebrew: `brew install --cask shreeve/tap/ripsaw-app`** installs the app and the command-line tool. The app keeps updating itself, or use `brew upgrade ripsaw-app`.
+- **Mac app in Homebrew: `brew install shreeve/tap/ripsaw shreeve/tap/ripsaw-app`** installs the app and the command-line tool. The app keeps updating itself, or use `brew upgrade ripsaw-app`.
 - **`ripsaw update` can no longer hang a busy pool.** In rare cases the switch to the new version waited forever for one client's connection, and the pool stopped answering while its tasks ran on. It could also wait on a suspended client whose run had just ended; that client now loses its connection after two seconds, as other suspended clients already did. The old version performs the switch, so the update to v0.5.9 itself does not have the fix yet.
 
 ## v0.5.8 — 2026-12-29
