@@ -1,7 +1,7 @@
 import { Icon } from './ui.rip'
 
 VIEWS =! [
-  { name: 'Stacked', image: 'progress', alt: 'A Mac dashboard with stacked CPU use by job. A test job’s progress bar shows done, failed, running, and waiting tasks, with the percentage and time left.', text: 'See how far along each job is. The bar’s full width is every task: green is done, red failed, yellow running, and gray still to come.' }
+  { name: 'Stacked', image: 'progress', alt: 'A Mac dashboard with stacked CPU use by job. Icons and a thin line show how many cores of each kind there are. A test job’s progress bar shows done, failed, running, and waiting tasks, with the percentage and time left.', text: 'See how far along each job is. The bar’s full width is every task: green is done, red failed, yellow running, and gray still to come.' }
   { name: 'Heatmap', image: 'heatmap', alt: 'Heatmap of a 22-CPU Linux builder, one row per CPU. Icons and a thin line group the rows into Performance, Efficiency, and Low-power cores.', text: 'Each row is one CPU, with the fastest cores at the bottom. A bolt, leaf, or battery marks each kind of core, and the thin line shows how many there are.' }
   { name: 'Solo mode', image: 'solo', alt: 'A benchmark holds the pool, and the waiting jobs name the solo run that blocks them.', text: 'Use --solo to give a benchmark the pool after running tasks finish. Add --why to explain the wait. Other programs can still use the host.' }
   { name: 'Job details', image: 'details', alt: 'An open job row shows its command, running tasks, and why more work is waiting.', text: 'Open any job row to see its tasks, what’s running, and what’s holding the rest. The details expand in place.' }

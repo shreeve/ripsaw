@@ -2,6 +2,11 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.15 — 2026-12-30
+
+- **Mac app: the core icons and the thin line beside the CPU chart show in Stacked too,** not only in Heatmap.
+- **Mac app: the heatmap's rows are evenly spaced.** The wider gap between kinds of core is gone, since the line beside the chart already shows where each kind ends.
+
 ## v0.5.14 — 2026-12-30
 
 - **Mac app: a thin line beside the CPU heatmap shows how many cores of each kind there are.** It runs next to the bolt, leaf and battery icons. Each part is as tall as its kind's rows, and the fastest kind has the strongest shade. Hover over it for the name and count.

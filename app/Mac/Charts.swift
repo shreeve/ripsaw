@@ -149,7 +149,7 @@ struct Plot: View {
         HStack(spacing:ui(12)) {
             if cpu {
                 cpuAxis(ticks,ceiling:ceiling,alignment:.trailing).frame(width:Self.leftAxisWidth)
-                    .overlay { if style == .heatmap { coreAxis(ceiling:ceiling) } }
+                    .overlay { coreAxis(ceiling:ceiling) }
                     .overlay(alignment:.bottomTrailing) { Text("CPUs").padding(.bottom,ui(9)) }
             }
             VStack(spacing:ui(0)) {
@@ -224,14 +224,15 @@ struct Plot: View {
         .padding(.bottom,ui(31))
     }
 
-    /// An icon for each kind of core, and a thin line whose parts span the
-    /// kinds' rows, so their lengths compare the number of CPUs. The fastest
-    /// kind's part is the strongest.
+    /// An icon for each kind of core, and a thin line whose parts span as many
+    /// CPUs as the kind has, the heatmap's rows. The fastest kind's part is the
+    /// strongest. Both views have it, so it stays put when you switch.
     private func coreAxis(ceiling:Double) -> some View {
         GeometryReader { proxy in
             let row = proxy.size.height/ceiling, kinds = coreRows.kinds, width = ui(18)
-            // The line breaks at the grid's wider gaps and ends where the grid does.
-            let gap = max(ui(1.5),CoreRows.gap(row))
+            // The line breaks between kinds and ends where the grid does. The
+            // grid itself is even: this line is what tells the kinds apart.
+            let gap = max(ui(1.5),min(3,row*0.35))
             ForEach(Array(kinds.enumerated()),id:\.offset) { i,kind in
                 let height = Double(kind.rows.count)*row
                 let below = i == 0 ? 0 : gap/2, above = i == kinds.count-1 ? 0 : gap/2
@@ -256,7 +257,8 @@ struct Plot: View {
         .padding(.bottom,ui(31))
     }
 
-    private var coreRows: CoreRows { CoreRows(cores,count:processors.last?.loads.count ?? 0) }
+    /// Stacked has no per-CPU readings, but it knows how many CPUs there are.
+    private var coreRows: CoreRows { CoreRows(cores,count:processors.last?.loads.count ?? history.values.last?.system.host?.cpus ?? 0) }
 
     /// Sized to look alike: the battery is far wider than the bolt.
     private func coreIcon(_ name:String?,fastest:Bool) -> (name:String,size:CGFloat)? {
@@ -272,7 +274,7 @@ struct Plot: View {
     /// The icons in words, such as "6 Super, 12 Performance CPUs".
     private var coreSummary: String? {
         let kinds = coreRows.kinds.compactMap { kind in kind.name.map { "\(kind.rows.count) \($0)" } }
-        return style == .heatmap && !kinds.isEmpty ? kinds.joined(separator:", ") + " CPUs" : nil
+        return !kinds.isEmpty ? kinds.joined(separator:", ") + " CPUs" : nil
     }
 
     private func readoutLines(_ r: Reading) -> [String] {
@@ -468,11 +470,6 @@ private struct Heatmap: View {
                 var cuts = Path()
                 for i in 1..<Int(ceiling) {
                     cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-thickness/2,width:size.width,height:thickness))
-                }
-                // A wider gap sets off each kind of core.
-                let wide = CoreRows.gap(row)
-                for i in rows.cuts {
-                    cuts.addRect(CGRect(x:0,y:size.height-Double(i)*row-wide/2,width:size.width,height:wide))
                 }
                 ctx.blendMode = .destinationOut
                 ctx.fill(cuts,with:.color(.white))
