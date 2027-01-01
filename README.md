@@ -277,7 +277,11 @@ N* = √((1 − α) / β)
 
 The paper's own example, a WebSphere benchmark with α = 0.18169 and β = 0.00047, peaks near 42 users. Both costs depend on the workload and the machine, so there is no single best number for every job. They have to be measured.
 
-**Find it for your job.** Run the same batch at a few limits, such as `--max 12`, `--max 24`, and `--max 48`, and compare the finish times. Repeat each one, since runs vary. If some tasks take much longer than the rest, put them first in the list. If the fastest is below your CPU count, each task is probably parallel inside: cap its own threads or workers, or keep the lower `--max`.
+**A long line alone does not lower throughput.** In the paper's basic queueing model, throughput levels off and stays there however long the line gets. It falls only when each task costs more because others are waiting. So watch the CPU time used per finished task, not the load average.
+
+**The end of a batch is a different problem.** The law describes steady work. A batch also has an end, when a few long tasks can run on while other CPUs sit idle, and there the order matters. Graham proved that for independent tasks of known, fixed length on identical CPUs, any order that never leaves a CPU idle while work waits takes less than twice the best possible time, and longest first takes at most 4/3 of it. Real tasks slow each other down, so treat that as a guide, not a guarantee.
+
+**Find it for your job.** Run the same batch at a few limits, such as `--max 12`, `--max 24`, and `--max 48`, and compare the finish times and the CPU time used. Finish times include the end of the batch, so do not fit the curve to them. Repeat each one, since runs vary. If some tasks take much longer than the rest, put them first in the list. If the fastest is below your CPU count, each task is probably parallel inside: cap its own threads or workers, or keep the lower `--max`.
 
 **We measured it, and the obvious fix was slower.** On a 96-CPU Linux host, 192 test tasks of a compiler project, each with its own build and helper programs, pushed the load average past 1,000. Each row is two runs on the otherwise idle host:
 
@@ -292,7 +296,7 @@ Halving the tasks saved 7% of the CPU time, so the crowd did have a cost. It sti
 
 **What Ripsaw does with this.** It starts work only when measured CPU use and the host's idle CPUs leave room, which guards the second term. It does not fit this curve for you, and it cannot take threads away from a task that is already running.
 
-Read more: Jim Holtman and Neil J. Gunther, [Getting in the Zone for Successful Scalability](https://arxiv.org/pdf/0809.2541) (2008), which covers the law, its link to queueing theory, and Amdahl's law as the special case β = 0.
+Read more: Jim Holtman and Neil J. Gunther, [Getting in the Zone for Successful Scalability](https://arxiv.org/pdf/0809.2541) (2008), which covers the law, its link to queueing theory, and Amdahl's law as the special case β = 0. R. L. Graham, [Bounds on Multiprocessing Timing Anomalies](https://doi.org/10.1137/0117039) (1969), Theorem 2, has the longest-first result.
 
 ## Commands
 
