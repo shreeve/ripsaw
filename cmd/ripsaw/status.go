@@ -450,7 +450,11 @@ func (v *snapshot) write(w io.Writer) {
 		fmt.Fprintln(w, v.Solo.message())
 	}
 	if h := v.Host; h != nil {
-		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs\n", decimal(h.Busy), decimal(h.Idle), h.CPUs)
+		fmt.Fprintf(w, "Host  %s busy   •   %s idle   •   %d logical CPUs", decimal(h.Busy), decimal(h.Idle), h.CPUs)
+		if h.Runnable != nil {
+			fmt.Fprintf(w, "   •   %.0f threads running or waiting", *h.Runnable)
+		}
+		fmt.Fprintln(w)
 	}
 	if v.HostIdle != nil && *v.HostIdle < v.Balance {
 		// Name outside programs only when the host is busier than Ripsaw's own

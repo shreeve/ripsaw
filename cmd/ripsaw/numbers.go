@@ -39,6 +39,10 @@ func roundedHost(host *meter.Host) *meter.Host {
 	h := *host
 	h.Busy = roundAt(h.Busy, 100)
 	h.Idle = roundAt(float64(h.CPUs)-h.Busy, 100)
+	if h.Runnable != nil {
+		runnable := roundAt(*h.Runnable, 10)
+		h.Runnable = &runnable
+	}
 	return &h
 }
 

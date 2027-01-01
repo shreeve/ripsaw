@@ -47,6 +47,17 @@ static int host_ticks(uint64_t *busy, uint64_t *idle) {
  return count;
 }
 
+// runnable_threads is the kernel's 5 second average of threads running or
+// ready to run, or -1. getloadavg starts at one minute.
+static double runnable_threads(void) {
+ host_load_info_data_t load;
+ mach_msg_type_number_t count = HOST_LOAD_INFO_COUNT;
+ mach_port_t port = mach_host_self();
+ kern_return_t result = host_statistics(port, HOST_LOAD_INFO, (host_info_t)&load, &count);
+ mach_port_deallocate(mach_task_self(), port);
+ return result == KERN_SUCCESS ? (double)load.avenrun[0] / LOAD_SCALE : -1;
+}
+
 // core_kinds fills in each logical CPU's cluster letter from the device tree
 // and returns the count, or 0 if any CPU below it has none.
 static int core_kinds(char *kinds, int max) {
@@ -505,7 +516,7 @@ func ReadHost() Counters {
 	if n == 0 {
 		return Counters{}
 	}
-	return Counters{uint64(busy), uint64(idle), int(n)}
+	return Counters{busy: uint64(busy), idle: uint64(idle), cpus: int(n), runnable: float64(C.runnable_threads()), averaged: true}
 }
 
 // OOMKills is unavailable on macOS: memory status kills are not counted.

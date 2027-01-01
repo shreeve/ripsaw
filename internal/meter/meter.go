@@ -5,6 +5,7 @@
 package meter
 
 import (
+	"math"
 	"time"
 
 	"github.com/shreeve/ripsaw/internal/storage"
@@ -44,14 +45,24 @@ type Host struct {
 	CPUs int     `json:"cpus"`
 	Busy float64 `json:"busy"`
 	Idle float64 `json:"idle"`
+	// Threads running or ready to run, averaged over about 5 seconds. Above
+	// CPUs, the rest are waiting for a turn. It never changes admission.
+	Runnable *float64 `json:"runnable_threads,omitempty"`
 }
 
 type Counters struct {
 	busy, idle uint64
 	cpus       int
+	at         time.Time
+	runnable   float64 // below 0 if unknown
+	averaged   bool    // by the kernel, as on macOS
 }
 
-func (c Counters) Since(old Counters) *Host {
+const runnableSpan = 5 * time.Second
+
+// Since also folds the earlier average into c, so the caller must keep c as
+// the next call's old.
+func (c *Counters) Since(old Counters) *Host {
 	if c.cpus == 0 || c.cpus != old.cpus || c.busy < old.busy || c.idle < old.idle {
 		return nil
 	}
@@ -60,5 +71,14 @@ func (c Counters) Since(old Counters) *Host {
 		return nil
 	}
 	active := float64(c.cpus) * float64(work) / float64(work+idle)
-	return &Host{CPUs: c.cpus, Busy: active, Idle: float64(c.cpus) - active}
+	host := &Host{CPUs: c.cpus, Busy: active, Idle: float64(c.cpus) - active}
+	if c.runnable >= 0 {
+		if gap := c.at.Sub(old.at); !c.averaged && old.runnable >= 0 && gap >= 0 {
+			keep := math.Exp(-gap.Seconds() / runnableSpan.Seconds())
+			c.runnable = keep*old.runnable + (1-keep)*c.runnable
+		}
+		runnable := c.runnable
+		host.Runnable = &runnable
+	}
+	return host
 }

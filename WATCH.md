@@ -92,7 +92,10 @@ a solo release from a gap or disconnect.
   `host_wide` (why). The same shape appears in `solo` events.
 - With the `after` capability, a hold can read `after job N` (the status text says `after run N`): the run waits
   for run N to exit. Status lists the outstanding IDs in `jobs[].after`.
-- `host` can be null before the first reading. `memory`, `memory_pressure` and
+- `host` can be null before the first reading. Its `runnable_threads` is the
+  whole machine's count of threads running or ready to run, averaged over about
+  5 seconds and absent if unreadable. Above `cpus`, the rest are waiting for a
+  turn. It never changes admission. `memory`, `memory_pressure` and
   `disk` have the same meaning as in status. Disk reports at most eight
   contributors and gives `omitted_contributors` if more matched.
 

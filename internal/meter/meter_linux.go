@@ -448,7 +448,19 @@ func ReadHost() Counters {
 		}
 	}
 	c.cpus = strings.Count(string(data), "\ncpu")
+	c.at, c.runnable = time.Now(), runnable(string(data))
 	return c
+}
+
+// runnable is procs_running, less the thread reading it, or -1.
+func runnable(stat string) float64 {
+	_, rest, ok := strings.Cut(stat, "\nprocs_running ")
+	line, _, _ := strings.Cut(rest, "\n")
+	n, err := strconv.ParseUint(line, 10, 32)
+	if !ok || err != nil {
+		return -1
+	}
+	return max(0, float64(n)-1)
 }
 
 // OOMKills is the host's count of processes the kernel killed for lack of
