@@ -4,7 +4,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
 
 ## State
 
-- **v0.5.15 is released** (2026-12-30). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
+- **v0.5.16 is released** (2026-12-31). The hosts are dude, pup and burst. burst stops itself when idle; after it starts, check `ssh burst ~/.local/bin/ripsaw version`.
 - **What v0.5.0 adds:**
   - learned memory needs, with `--memory-need 6G!` to pin one;
   - live project weights (`set --project P --weight N`) and `--max-weight`, default 4;
@@ -16,6 +16,7 @@ Ripsaw moves from pop (the owner's Mac) to dude (`dude.local`, macOS arm64, 18 C
   - the Overview redesign: collapsed jobs, run rows and an ⓘ popover.
 
   CHANGELOG.md has the full entry.
+- **v0.5.16** (2026-12-31): `cpu_load` in the feed's `rates` (`meter.LoadAverage`) fills the side panel's Load row, and `host.runnable_threads` is a 5 second average of threads running or ready (`Counters.Since` in `internal/meter/meter.go`; macOS averages it itself). Admission uses neither. Ten runs on burst found that `--max 48` finished 192 of Neo's mutants 16% later than `--max 96`, and that longest first finished them 4% sooner, so the start rule stays as it is. Method, harness, and results: `~/Documents/Ripsaw-tests/oversubscription/`. A test on dude found that a hot, slowed Mac still finishes more with every CPU busy: `~/Documents/Ripsaw-tests/heat/`.
 - **v0.5.15** (2026-12-30): `coreAxis` shows in Stacked as well as Heatmap, and the heatmap grid has no wider gap between kinds of core. No Go changes.
 - **v0.5.14** (2026-12-30): `coreAxis` (`app/Mac/Charts.swift`) draws a thin line for each kind of core beside the heatmap. The website's pictures come from design scenes 40 to 42 (`siteExample` in `PreviewData.swift`). No Go changes.
 - **v0.5.13** (2026-12-30): the pool keeps a tally of each job's ended runs (`tally.go`, `tally` in the watch feed, capability `job_tally`), and `run --job-total N` declares the size of a job submitted as many runs. `stale` in `tally.go` decides when a job starts over. The app's row takes its numbers from `TaskCounts` (`app/Core/Telemetry.swift`), and the bar's four colors are the same in every theme (`Progress` in `RipsawApp.swift`). The hello line names the kinds of core, for the heatmap's order.

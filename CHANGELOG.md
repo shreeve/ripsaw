@@ -2,6 +2,14 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.16 — 2026-12-31
+
+- **Mac app: the system load is in the side panel.** Under Jobs, Other, and Idle, a Load row shows the 1, 5, and 15 minute averages, as in `uptime` and `htop`: how many threads are running or waiting for a CPU. Compare it with the number of CPUs just above. A host shows it once its pool has this version.
+- **Mac app: the disk's own figure is called Queue.** It was called Load, which read as the system load. It counts disk requests in progress or waiting.
+- **`ripsaw status` says how many threads are running or waiting for a CPU** on the whole machine, averaged over about 5 seconds. `status --json` and the watch feed have it as `host.runnable_threads`, and the feed's `rates` have the load averages as `cpu_load`. None of them changes when work starts.
+- **Mac app: chart lines keep their full width at the top and bottom edges.** A line at 0% or 100% was cut in half.
+- **README: the math of finishing work sooner,** with the Universal Scalability Law and our own measurements. On a 96-CPU host with a load over 1,000, running half as many tasks at once took 16% longer, and starting the longest tasks first took 4% less.
+
 ## v0.5.15 — 2026-12-30
 
 - **Mac app: the core icons and the thin line beside the CPU chart show in Stacked too,** not only in Heatmap.
