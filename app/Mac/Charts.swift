@@ -89,12 +89,12 @@ struct ScrollingChart<Content: View>: View {
 
     var body: some View {
         let paused = reduceMotion || !clock.running || phase == .background || !presence.visible
-        // Every tick redraws the whole window. 10 Hz in front steps the live
-        // end about a point and a half and divides 60 and 120 Hz, so frames
-        // land evenly. Behind another app each reading, four a second, already
-        // redraws the chart at the current time, so ticks on top would only
-        // double the work; one a second keeps it moving if readings stop.
-        let drift = tracesOnly && !paused && presence.active ? Drift(clock:clock) : nil
+        // Every tick here redraws the whole window. 10 Hz in front steps the
+        // live end about a point and a half and divides 60 and 120 Hz, so
+        // frames land evenly. Behind another app the readings drawn, two a
+        // second, already move the chart; one tick a second keeps it moving if
+        // they stop. A Drift costs little, so it runs in both places.
+        let drift = tracesOnly && !paused ? Drift(clock:clock) : nil
         let interval = presence.active && drift == nil ? 1.0/10 : 1
         TimelineView(Ticks(interval:interval,paused:paused)) { _ in
             let now = ProcessInfo.processInfo.systemUptime

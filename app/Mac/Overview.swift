@@ -129,8 +129,7 @@ struct Overview: View {
     // The label column fits the widest label on screen: at least the old
     // fixed width, at most about 24 characters. Longer labels end in "…".
     private func labelColumn(_ rows: [Group], narrow: Bool) -> CGFloat {
-        let font = NSFont.systemFont(ofSize:ui(15),weight:.semibold)
-        func width(_ s: String) -> CGFloat { ceil((s as NSString).size(withAttributes:[.font:font]).width) }
+        func width(_ s: String) -> CGFloat { TextWidth.of(s,ui(15),.semibold) }
         let widest = rows.map { width($0.label) }.max() ?? 0
         return max(narrow ? ui(156) : ui(185), min(widest,width(String(repeating:"n",count:24))) + ui(44))
     }
@@ -434,7 +433,9 @@ private struct WorkloadRow: View {
                     }
                 }
             }.frame(width:labelWidth - (member ? ui(42) : 0),alignment:.leading).clipped()
-            progress
+            RowProgress(tasks:group.tasks,
+                        timing:finished ? elapsed.map { RowTiming(facts:[$0]) } : history.timing(for:group),
+                        compact:compact,narrow:narrow).equatable()
             if !finished {
                 VStack(alignment:.trailing,spacing:ui(5)) {
                     // The feed has no per-run CPU; the job row above carries it.
@@ -455,22 +456,34 @@ private struct WorkloadRow: View {
             }
         }.lineLimit(1)
     }
+}
 
-    /// How far along: the counts with the percentage at the bar's end, the
-    /// bar, then the times. Without a total there is no bar and no percentage.
-    private var progress: some View {
-        let tasks = group.tasks
-        let timing = finished ? elapsed.map { RowTiming(facts:[$0]) } : history.timing(for:group)
-        return VStack(alignment:.leading,spacing:tasks.total == nil ? ui(5) : compact ? ui(4) : ui(6)) {
+/// How far along: the counts with the percentage at the bar's end, the
+/// bar, then the times. Without a total there is no bar and no percentage.
+///
+/// Equatable, because a row's progress changes far less often than its CPUs.
+private struct RowProgress: View, Equatable {
+    let tasks: TaskCounts
+    let timing: RowTiming?
+    let compact: Bool
+    let narrow: Bool
+    /// `ui()` reads a static, so a new size must make this differ.
+    var scale = UI.scale
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.tasks == b.tasks && a.timing == b.timing && a.compact == b.compact && a.narrow == b.narrow && a.scale == b.scale
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:tasks.total == nil ? ui(5) : compact ? ui(4) : ui(6)) {
             HStack(spacing:ui(8)) {
                 // Whatever does not fit goes whole, so every row keeps one text size.
-                ViewThatFits(in:.horizontal) {
-                    counts(tasks).fixedSize()
-                    counts(tasks,without:[.waiting]).fixedSize()
-                    counts(tasks,without:[.waiting,.toCome]).fixedSize()
-                    counts(tasks,without:[.waiting,.toCome,.running])
-                }
-                Spacer(minLength:0)
+                let size = narrow ? ui(12) : ui(13)
+                let choices: [Set<TaskCounts.Part>] = [[],[.waiting],[.waiting,.toCome],[.waiting,.toCome,.running]]
+                FittingLine(widths:choices.map { dropped in
+                    TextWidth.of(tasks.lead + (tasks.failures.map { " " + $0 } ?? ""),size,.semibold)
+                        + TextWidth.of(tasks.rest(without:dropped).map { " · " + $0.text }.joined(),size)
+                }) { counts(tasks,without:choices[$0]) }
                 if let percent = tasks.percent {
                     Text("\(percent)%").fontWeight(.semibold).fixedSize().frame(minWidth:ui(38),alignment:.trailing)
                 }
@@ -478,13 +491,10 @@ private struct WorkloadRow: View {
             if tasks.total != nil { progressBar(tasks) }
             if let timing {
                 HStack(spacing:ui(8)) {
-                    ViewThatFits(in:.horizontal) {
-                        ForEach(Array(stride(from:timing.facts.count,to:1,by:-1)),id:\.self) { n in
-                            Text(timing.facts.prefix(n).joined(separator:" · ")).fixedSize()
-                        }
-                        Text(timing.facts.first ?? "")
+                    let texts = timing.facts.indices.reversed().map { timing.facts.prefix($0 + 1).joined(separator:" · ") }
+                    FittingLine(widths:texts.map { TextWidth.of($0,narrow ? ui(11) : ui(12)) }) { i in
+                        Text(texts.isEmpty ? "" : texts[i])
                     }.foregroundStyle(timing.held ? Ink.warn : Ink.muted)
-                    Spacer(minLength:0)
                     if let left = timing.left { Text(left).foregroundStyle(Ink.muted).fixedSize() }
                 }.font(.system(size:narrow ? ui(11) : ui(12)))
             }
@@ -527,6 +537,42 @@ private struct WorkloadRow: View {
         .accessibilityElement(children:.ignore)
         .accessibilityLabel("Tasks done")
         .accessibilityValue(tasks.lead + (tasks.failures.map { " " + $0 } ?? ""))
+    }
+}
+
+/// One line of text in the first of several wordings that fits, or the last.
+/// ViewThatFits builds and lays out every wording of every row, which took
+/// half the time of a redraw. This compares measured widths and builds one.
+private struct FittingLine<Content: View>: View {
+    let widths: [CGFloat]
+    @ViewBuilder let content: (Int) -> Content
+    var body: some View {
+        // The blank gives the line its height; the reader fills the width left.
+        Text(" ").frame(maxWidth:.infinity).accessibilityHidden(true).overlay {
+            GeometryReader { geo in
+                content(widths.firstIndex { $0 <= geo.size.width } ?? max(0,widths.count-1))
+                    .frame(width:geo.size.width,alignment:.leading)
+            }
+        }
+    }
+}
+
+/// Widths of text in the system font with equal-width digits, as the window
+/// draws it. Counts and times change only their digits, so most are known.
+@MainActor private enum TextWidth {
+    private struct Key: Hashable { let text: String; let size: CGFloat; let weight: NSFont.Weight }
+    private static var known: [Key:CGFloat] = [:]
+
+    static func of(_ text: String,_ size: CGFloat,_ weight: NSFont.Weight = .regular) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let key = Key(text:String(text.map { $0.isASCII && $0.isNumber ? "0" : $0 }),size:size,weight:weight)
+        if let width = known[key] { return width }
+        if known.count > 2000 { known.removeAll() }
+        let font = NSFont.monospacedDigitSystemFont(ofSize:size,weight:weight)
+        // Text rounds each piece up to a pixel. A point covers them all.
+        let width = ceil((key.text as NSString).size(withAttributes:[.font:font]).width) + 1
+        known[key] = width
+        return width
     }
 }
 

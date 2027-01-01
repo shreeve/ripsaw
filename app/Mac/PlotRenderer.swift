@@ -57,12 +57,15 @@ private final class PlotPipeline {
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
     let samples: Int
+    /// An Apple GPU resolves the samples on the chip, so they need no memory.
+    let memoryless: Bool
 
     private init?() {
         guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue() else { return nil }
         device = gpu
         self.queue = queue
         samples = gpu.supportsTextureSampleCount(4) ? 4 : 1
+        memoryless = samples > 1 && gpu.supportsFamily(.apple7)
         do {
             let library = try gpu.makeLibrary(source:Self.source,options:nil)
             let desc = MTLRenderPipelineDescriptor()
@@ -157,13 +160,14 @@ private protocol Drifting: NSView {
     func drift()
 }
 
-/// One 10 Hz timer for every drifting view, so they move in the same frame.
-/// It runs only while a view drifts.
+/// One timer for every drifting view, so they move in the same frame: 10 Hz
+/// in front, 5 Hz behind another app. It runs only while a view drifts.
 @MainActor
 private final class Ticker {
     static let shared = Ticker()
     private let views = NSHashTable<NSView>.weakObjects()
     private var timer: Timer?
+    private var skipped = false
 
     func set(_ view: NSView & Drifting, moving: Bool) {
         if moving { views.add(view) } else { views.remove(view) }
@@ -183,6 +187,8 @@ private final class Ticker {
         // A view taken out of its window stops here; SwiftUI sets it again if it returns.
         for view in views.allObjects where view.window == nil { views.remove(view) }
         guard views.count > 0 else { timer?.invalidate(); timer = nil; return }
+        skipped = !Presence.shared.active && !skipped
+        if skipped { return }
         for case let view as Drifting in views.allObjects { view.drift() }
     }
 }
@@ -260,6 +266,28 @@ private struct MetalPlot: NSViewRepresentable {
     private final class Surface: MTKView, MTKViewDelegate, Drifting {
         var render: ((Surface) -> Void)?
         func drift() { if !bounds.isEmpty { draw() } }
+        private var sampled: MTLTexture?
+
+        /// The view's pass. With `memoryless` the view keeps one sample, and
+        /// the others live here, in a texture with no memory behind it.
+        func pass(_ engine:PlotPipeline) -> MTLRenderPassDescriptor? {
+            guard let pass = currentRenderPassDescriptor, engine.memoryless,
+                  let target = pass.colorAttachments[0], let screen = target.texture else { return currentRenderPassDescriptor }
+            if sampled?.width != screen.width || sampled?.height != screen.height {
+                let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:screen.pixelFormat,width:screen.width,height:screen.height,mipmapped:false)
+                desc.textureType = .type2DMultisample
+                desc.sampleCount = engine.samples
+                desc.usage = .renderTarget
+                desc.storageMode = .memoryless
+                sampled = engine.device.makeTexture(descriptor:desc)
+            }
+            guard let sampled else { return nil }
+            target.texture = sampled
+            target.resolveTexture = screen
+            target.loadAction = .clear
+            target.storeAction = .multisampleResolve
+            return pass
+        }
         private var tintKey: ([Color],ColorScheme,ColorSchemeContrast)?
         private var tintCache: [SIMD4<Float>] = []
         func draw(in view:MTKView) { render?(self) }
@@ -286,7 +314,7 @@ private struct MetalPlot: NSViewRepresentable {
         view.enableSetNeedsDisplay = true
         view.delegate = view
         view.colorPixelFormat = .bgra8Unorm
-        view.sampleCount = engine.samples
+        view.sampleCount = engine.memoryless ? 1 : engine.samples
         view.layer?.isOpaque = false
         view.clearColor = MTLClearColorMake(0,0,0,0)
         return view
@@ -302,7 +330,7 @@ private struct MetalPlot: NSViewRepresentable {
     private func render(_ view:Surface,environment:EnvironmentValues) {
         let size = view.bounds.insetBy(dx:0,dy:PlotMesh.bleed).size
         guard size.width > 0, size.height > 0,
-              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+              let pass = view.pass(engine), let drawable = view.currentDrawable,
               let command = engine.queue.makeCommandBuffer(),
               let encoder = command.makeRenderCommandEncoder(descriptor:pass) else { return }
         encoder.setRenderPipelineState(engine.pipeline)

@@ -568,14 +568,15 @@ struct CPUTrend {
             var left = first, x = startX
             while true {
                 let age = scale.age(x:x/width)
-                // Average over a radius in seconds that grows slowly with age,
+                // Average over a radius in seconds that grows slowly with age
+                // past the live edge,
                 // until the screen radius is narrower. A moment's height then
                 // changes little as it scrolls: a radius that grew faster, as
                 // the axis stretches near Now, flattened fresh bumps with each
                 // reading. In time, changing the warp or receiving a sample
                 // cannot reshape the visible tip either.
                 let screen = radius*0.01 / max(1e-9,width*(scale.x(age:age)-scale.x(age:age+0.01)))
-                let seconds = 0.55 + 0.03*max(0,age-1)
+                let seconds = 0.55 + 0.03*max(0,age-ChartClock.bufferMS/1000)
                 let timed = seconds < screen
                 func distance(_ i:Int) -> Double {
                     if !timed { return (samples[i].x-x)/radius }
@@ -661,16 +662,20 @@ extension Array where Element == PlotSegment {
                     let w = Swift.max(0, 1 - u*u)
                     return w*w*w
                 }
+                // Within a run each segment starts where the last one ended,
+                // so its weight there is already known.
                 var sum: Float = 0, weight: Float = 0
+                var ka = left < end ? kernel(self[left].a.x) : 0
                 for i in left..<end {
                     let a = self[i].a, b = self[i].b
                     if a.x <= point.x - radius { break }
                     // Weight by elapsed time, so closely spaced samples do
                     // not dominate and a duplicate timestamp adds no mass.
-                    let dt = a.x - b.x
-                    let wa = dt * kernel(a.x), wb = dt * kernel(b.x)
+                    let dt = a.x - b.x, kb = kernel(b.x)
+                    let wa = dt * ka, wb = dt * kb
                     sum += wa*a.y + wb*b.y
                     weight += wa + wb
+                    ka = kb
                 }
                 var p = point
                 p.w = point.y
@@ -793,8 +798,8 @@ struct PlotRaster {
 /// real samples to draw through network jitter, never project beyond the newest.
 struct ChartClock {
     // Let the full 550 ms filter and its next 50 ms knot settle before
-    // display, even just before the next quarter-second watch reading.
-    static let bufferMS = 900.0
+    // display, even just before the next reading drawn, half a second on.
+    static let bufferMS = 1150.0
     private var origin: Double?
     private var correction = 0.0
     private var lastArrival: TimeInterval?
@@ -1023,12 +1028,15 @@ extension History {
         }
     }
 
+    /// How often figures change, and the window redraws for them.
+    static let textMS = 500
+
     /// A figure for text: the mean of about the last 2 s of readings, as of
     /// the latest half-second boundary. It changes at most twice a second and
     /// doesn't jump with each 250 ms reading. The chart keeps every sample.
     func steady(_ value:(Reading) -> Double?) -> Double? {
         guard let latest = values.last else { return nil }
-        let end = latest.stamp - latest.stamp % 500
+        let end = latest.stamp - latest.stamp % Self.textMS
         var sum = 0.0, n = 0
         for r in values.reversed() where r.stamp <= end {
             if r.stamp <= end - 2000 { break }

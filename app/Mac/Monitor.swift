@@ -458,13 +458,22 @@ private final class Feed {
     /// announces them. `standing` is announced either way.
     var session: Session {
         get { access(keyPath:\.session); return latest }
-        set {
-            if !Presence.shared.visible { Presence.shared.update() }
-            if Presence.shared.visible { withMutation(keyPath:\.session) { latest = newValue } }
-            else { latest = newValue; unseen = true }
-            let now = Standing(newValue)
-            if now != standing { standing = now }
-        }
+        set { set(newValue,announce:true) }
+    }
+    private func set(_ next: Session, announce: Bool) {
+        if !Presence.shared.visible { Presence.shared.update() }
+        if announce && Presence.shared.visible { withMutation(keyPath:\.session) { latest = next } }
+        else { latest = next; unseen = true }
+        let now = Standing(next)
+        if now != standing { standing = now }
+    }
+    /// A reading that only moves the figures waits for the next half second,
+    /// where they change (`History.steady`): each one drawn lays out the
+    /// whole window. Returns whether it was announced.
+    private func take(_ next: Session) -> Bool {
+        let due = next.redraws(after:latest)
+        set(next,announce:due)
+        return due
     }
     /// Changes only when it differs, unlike `session` with every reading.
     private(set) var standing = Standing(Session())
@@ -479,14 +488,17 @@ private final class Feed {
     private(set) var processorHistory: [CPUInterval] {
         get { access(keyPath:\.processorHistory); return intervals }
         set {
-            if Presence.shared.visible { withMutation(keyPath:\.processorHistory) { intervals = newValue } }
-            else { intervals = newValue; unseen = true }
+            setIntervals(newValue,announce:true)
         }
     }
     @ObservationIgnored private var intervals = [CPUInterval]()
+    private func setIntervals(_ next: [CPUInterval], announce: Bool) {
+        if announce && Presence.shared.visible { withMutation(keyPath:\.processorHistory) { intervals = next } }
+        else { intervals = next; unseen = true }
+    }
     var processorFailure = false
 
-    func record(_ interval: CPUInterval) {
+    func record(_ interval: CPUInterval, announce: Bool = true) {
         // Work on the only copy, and announce the change once.
         var list = intervals
         intervals = []
@@ -497,7 +509,7 @@ private final class Feed {
         while list.count > 3601 || (list.first?.end ?? interval.end) < interval.end - 900_000 {
             list.removeFirst()
         }
-        processorHistory = list
+        setIntervals(list,announce:announce)
     }
     var endpoint: Endpoint
     var ready: (() -> Void)?
@@ -624,14 +636,14 @@ private final class Feed {
                 feedTicks.reset()
             }
             next.accept(.reading(r),uptime: ProcessInfo.processInfo.systemUptime)
-            session = next
+            let drawn = take(next)
             if next.supportsTicks && !feedTicks.absent {
                 // The feed carries every host's per-CPU ticks, local or
                 // remote, Linux or macOS.
                 if processors != nil { stopProcessors() }
                 if let interval = feedTicks.add(r.cpuTicks) {
-                    record(interval)
-                    processorFailure = false
+                    record(interval,announce:drawn)
+                    if processorFailure { processorFailure = false }
                 }
             } else {
                 // A pool that cannot read its ticks (over 512 CPUs, an

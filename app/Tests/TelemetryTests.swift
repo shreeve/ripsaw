@@ -871,17 +871,47 @@ final class ProcessorHistoryTests: XCTestCase {
 
 
 extension TelemetryTests {
+    /// Each reading drawn lays out the whole window, so one that only moves
+    /// the figures waits for the half second where they change.
+    func testReadingsRedrawTwiceASecondAndAtOnceForNews() throws {
+        func reading(_ seq: Int,_ stamp: Int, solo: Solo? = nil, stream: String = "p") -> Update {
+            var pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:0,starts:nil)
+            pool.solo = solo
+            return .reading(Reading(stream:stream,seq:seq,stamp:stamp,pool:pool,groups:[Group(label:"a",cpus:Double(seq))],
+                                    system:Metrics(host:Host(cpus:10,busy:Double(seq),idle:0))))
+        }
+        var s = Session(), drawn = [Int]()
+        func take(_ u: Update) -> Bool {
+            let old = s
+            s.accept(u,uptime:Double(s.current?.stamp ?? 0)/1000)
+            return s.redraws(after:old)
+        }
+        XCTAssertTrue(take(reading(1,1_000_100)),"the first reading")
+        for i in 1...16 where take(reading(1+i,1_000_100+250*i)) { drawn.append(i) }
+        XCTAssertEqual(drawn,[2,4,6,8,10,12,14,16])
+        // News doesn't wait: a solo run, a lost feed, and its return.
+        let solo = try JSONDecoder().decode(Solo.self,from:Data(#"{"id":7,"label":"a","state":"exclusive"}"#.utf8))
+        XCTAssertTrue(take(reading(18,1_004_200,solo:solo)))
+        XCTAssertFalse(take(reading(19,1_004_300,solo:solo)))
+        s.disconnect("lost")
+        XCTAssertTrue(take(reading(20,1_004_400,solo:solo)))
+        XCTAssertTrue(take(reading(21,1_004_450,stream:"q")))
+    }
+
     func testNewReadingDoesNotMoveVisibleCPUCurveAtPacketBoundary() throws {
         let pool = Pool(pid:1,budget:10,balance:0,charge:0,max_live:40,sample_ms:100,jobs:1,live:1,queued:0,starts:nil)
         var history = History()
-        for i in 0...18 {
+        // The window redraws every other reading, so compare with two back.
+        var drawn = [History]()
+        for i in 0...19 {
             let v = i < 15 ? 1.0 : 9.0
             let system = Metrics(host:Host(cpus:10,busy:v,idle:10-v))
             let row = Reading(stream:"test",seq:i,stamp:1000000+i*250,pool:pool,
                               groups:[Group(label:"a",cpus:v)],system:system)
-            let previous = history
+            drawn.append(history)
             _ = history.add(row,uptime:Double(i)/4)
             guard i >= 15 else { continue }
+            let previous = drawn[i-1]
             for percent in [20.0,46.4,80.0] {
                 let scale = ChartTimeScale(percent:percent)
                 let old = CPUTrend(history:previous,width:490,scale:scale)
@@ -889,7 +919,7 @@ extension TelemetryTests {
                 // The same two knots straddle the dot on both frames.
                 for offset in [0.0,50.0] {
                     let ms = ChartClock.bufferMS - offset
-                    let p = try XCTUnwrap(old.points.first { abs(Double($0.age)*1000-(ms-250)) < 0.01 })
+                    let p = try XCTUnwrap(old.points.first { abs(Double($0.age)*1000-(ms-Double(History.textMS))) < 0.01 })
                     let q = try XCTUnwrap(new.points.first { abs(Double($0.age)*1000-ms) < 0.01 })
                     XCTAssertEqual(try XCTUnwrap(p.host),try XCTUnwrap(q.host),accuracy:0.001)
                     XCTAssertEqual(p.bands[0],q.bands[0],accuracy:0.001)

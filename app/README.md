@@ -132,9 +132,9 @@ breaks the host line and its fill. Stream gaps break the traces.
 Hover, the live counters and overshoot flags still use the original readings. Six colors distinguish
 workloads. Additional groups share a neutral color. CPU, disk and network share a
 15-minute axis. The live edge moves at one chart width per minute and slows
-continuously toward the left. Charts redraw 10 times a second while Ripsaw is the
-active app, 4 times a second behind another app (the pool's reading rate), and
-once a second when out of view. **Time scale** sets the share of the width
+continuously toward the left. Charts move 10 times a second while Ripsaw is the
+active app and 5 times a second behind another app. The heatmap moves with the
+window's own redraws there. Nothing is drawn when out of view. **Time scale** sets the share of the width
 given to the latest minute (20–80% in 5% steps, default 50%). Reset restores the default.
 Changing the curve preserves recorded samples and the observer cadence.
 Disk I/O and Network lines show a time-weighted trend, with faint shading
@@ -144,13 +144,14 @@ at missing readings. The live numbers and hover values use raw samples.
 After time projection, dense spans use a width-weighted mean within each
 physical pixel column. A translucent range preserves short spikes. Sparse
 segments retain their subpixel positions. Metal and the Canvas fallback use
-the same geometry. The graph uses a monotonic clock with a 900 ms buffer.
+the same geometry. The graph uses a monotonic clock with a 1,150 ms buffer.
 Near Now, a 550 ms smoothing radius and fixed 50 ms time steps let the
 line and its dot ease through changes together as new readings arrive.
-The numbers update immediately. A zero-bounce spring eases the CPU meter
+The window redraws for new figures twice a second, when they change, and at
+once for a solo run or a lost feed. A zero-bounce spring eases the CPU meter
 between samples on the same host and stream. Reduce Motion disables this
 animation and continuous scrolling. The charts then step with each reading,
-behind the same 900 ms buffer.
+behind the same buffer.
 
 ## Jobs, runs and tasks
 

@@ -53,6 +53,15 @@ struct Session {
     var oneShot = false
     var detailEpoch = 0
     var connected: Bool { current != nil && !stale }
+
+    /// Whether this reading needs a redraw of the window after `old` was the
+    /// latest: it crosses a half second, or more than figures changed.
+    func redraws(after old: Session) -> Bool {
+        guard let now = current, let before = old.current, generation == old.generation, stale == old.stale,
+              now.stream == before.stream, !history.breaks.contains(now.seq),
+              now.phase == before.phase, now.pool.solo == before.pool.solo else { return true }
+        return now.stamp / History.textMS != before.stamp / History.textMS
+    }
     var solo: Solo? { current?.pool.solo }
 
     mutating func clearDetail() {
