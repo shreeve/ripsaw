@@ -240,16 +240,12 @@ func TestStandingFileKeepsValidValues(t *testing.T) {
 // gone without a word.
 func TestJobLimitKept(t *testing.T) {
 	srv := startPool(t, 2)
-	check(t, 0, "set", "--job", "app:one", "--max-job", "1")
-	check(t, 0, "set", "--job", "app:two", "--max-job", "7")
-	check(t, 0, "set", "--job", "app:two", "--max-job", "none")
-	// Killed, as by a crash or a power cut: nothing is saved at exit.
-	kept := func(want string) {
+	kept := func(want string, two bool) {
 		t.Helper()
 		var data []byte
 		for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			data, _ = os.ReadFile(filepath.Join(os.Getenv("RIPSAW_HOME"), standingFile))
-			if strings.Contains(string(data), want) && !strings.Contains(string(data), "app:two") {
+			if strings.Contains(string(data), want) && strings.Contains(string(data), "app:two") == two {
 				return
 			}
 			if time.Now().After(end) {
@@ -257,7 +253,14 @@ func TestJobLimitKept(t *testing.T) {
 			}
 		}
 	}
-	kept(`"label_limits":{"app:one":1}`)
+	// Each change is written after set returns. Without the wait in the middle,
+	// the file from the first change passes for the last one.
+	check(t, 0, "set", "--job", "app:one", "--max-job", "1")
+	check(t, 0, "set", "--job", "app:two", "--max-job", "7")
+	kept(`"app:one":1`, true)
+	check(t, 0, "set", "--job", "app:two", "--max-job", "none")
+	kept(`"label_limits":{"app:one":1}`, false)
+	// Killed, as by a crash or a power cut: nothing is saved at exit.
 	srv.Process.Kill()
 	srv.Wait()
 	next := command("serve", "--sample", "50ms", "--host-idle=false", "--cpus", "2")
