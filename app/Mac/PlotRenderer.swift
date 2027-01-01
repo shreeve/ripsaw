@@ -41,6 +41,9 @@ final class PlotMesh {
     var strokeWidth: Float { cpu ? 1.95 : 1.6 }
     var outlineWidth: Float { strokeWidth + 2.4 }
 
+    /// Room above and below the plot, in points, for a stroke centered on its edge.
+    static let bleed: CGFloat = 3
+
     var rangeOpacity: Float { cpu ? 0.63 : 0.19 }
 
     func opacity(_ track:PlotTrack) -> (Float,Float) {
@@ -123,6 +126,8 @@ private final class PlotPipeline {
             alpha = mix(p.style.y,p.style.z,clamp(pos.y/max(p.style.w,0.001f),0.0f,1.0f));
         }
         v.color = float4(p.tint.rgb,alpha);
+        // The surface is taller than the plot by view.w points at each end.
+        pos.y = (pos.y*size.y+p.view.w)/(size.y+2*p.view.w);
         v.position = float4(2*pos-1,0,1);
         return v;
     }
@@ -295,7 +300,7 @@ private struct MetalPlot: NSViewRepresentable {
     }
 
     private func render(_ view:Surface,environment:EnvironmentValues) {
-        let size = view.bounds.size
+        let size = view.bounds.insetBy(dx:0,dy:PlotMesh.bleed).size
         guard size.width > 0, size.height > 0,
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = engine.queue.makeCommandBuffer(),
@@ -304,7 +309,7 @@ private struct MetalPlot: NSViewRepresentable {
         let width = drawable.texture.width
         // SwiftUI computed `delay` when it built this view; a tick is later.
         let delay = drift?.delay(end:end) ?? self.delay
-        let viewport = SIMD4<Float>(Float(size.width),Float(size.height),1/Float(width),0)
+        let viewport = SIMD4<Float>(Float(size.width),Float(size.height),1/Float(width),Float(PlotMesh.bleed))
         // One upload per surface. The command buffer retains it until the GPU
         // finishes, so resizing or switching hosts never mutates a live frame.
         var vertices = [PlotSegment]()
@@ -357,7 +362,8 @@ struct ProjectedTraces: View {
     /// Without a Metal device the traces are a Canvas, which only SwiftUI moves.
     static var canDrift: Bool { PlotPipeline.shared != nil }
     @Environment(\.displayScale) private var displayScale
-    var body: some View {
+    var body: some View { traces.padding(.vertical,-PlotMesh.bleed) }
+    @ViewBuilder private var traces: some View {
         if let renderer = PlotPipeline.shared {
             MetalPlot(engine:renderer,mesh:mesh,scale:scale,delay:delay,end:end,drift:drift)
         } else {
@@ -365,7 +371,7 @@ struct ProjectedTraces: View {
             Canvas { ctx,size in
                 let width = max(1,Int((size.width*displayScale).rounded()))
                 func point(_ v:SIMD4<Float>,_ height:Float) -> CGPoint {
-                    CGPoint(x:size.width*Double(v.x)/Double(width),y:size.height*(1-Double(height)))
+                    CGPoint(x:size.width*Double(v.x)/Double(width),y:PlotMesh.bleed+(size.height-2*PlotMesh.bleed)*(1-Double(height)))
                 }
                 for track in mesh.tracks {
                     let raster = PlotRaster(track.segments,pixels:width,scale:scale,delay:delay)

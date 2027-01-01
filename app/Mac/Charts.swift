@@ -604,7 +604,10 @@ extension Plot {
                 Text(unavailable ? "Per-CPU readings unavailable" : "Measuring individual CPUs…")
                     .foregroundStyle(Ink.muted).padding(ui(5)).background(Ink.panel,in:Capsule())
             }
-        }.clipped().contentShape(Rectangle())
+        }
+        // Clip past the top and bottom edges, so a line at full or zero keeps its whole width.
+        .padding(.vertical,PlotMesh.bleed).clipped().padding(.vertical,-PlotMesh.bleed)
+        .contentShape(Rectangle())
         .onContinuousHover { phase in
             if case let .active(p) = phase {
                 selectedID = nil
