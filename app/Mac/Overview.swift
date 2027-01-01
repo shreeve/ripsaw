@@ -1019,7 +1019,8 @@ struct Machine: View {
             .help(m.endpoint.remote && !m.session.supportsRates
                   ? "This version of the remote observer reports disk pressure and waits only."
                   : "Rates cover the whole machine, including programs outside Ripsaw.")
-        rule
+        // Network is the last section, so nothing follows to divide it from.
+        if !network { rule }
     }
 }
 
