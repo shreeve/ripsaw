@@ -2,6 +2,10 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## Unreleased
+
+- **Mac app: no line under the side panel's last section.** Network is last, so there was nothing below to divide it from.
+
 ## v0.5.17 — 2027-01-01
 
 - **Mac app: it uses much less CPU while its window is in view.** With a full 15-minute chart it took 4.3% of one CPU for one job instead of 10.1%, and 4.9% for eight jobs instead of 20.4%. The heatmap took 7.2% instead of 24.6%. Large text in a narrow window gained the most. Memory is lower too: 192 MB instead of 238 MB with eight jobs. The window redraws twice a second, as often as its averaged figures change, and at once for a solo run or a lost connection.
