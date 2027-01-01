@@ -19,6 +19,8 @@ type watchRates struct {
 	Write *uint64 `json:"disk_write_bps,omitempty"`
 	RX    *uint64 `json:"net_rx_bps,omitempty"`
 	TX    *uint64 `json:"net_tx_bps,omitempty"`
+	// The kernel's load average over 1, 5 and 15 minutes, as in uptime.
+	CPULoad *[3]float64 `json:"cpu_load,omitempty"`
 	// Disk load is the average number of requests in flight over the last
 	// 10 seconds, 1 minute and 5 minutes, like the CPU load average.
 	Load *[3]float64 `json:"disk_load,omitempty"`
@@ -103,6 +105,7 @@ func startRates() *rateFeed {
 				if r != nil {
 					r.Load = load.add(r.queue, after.at.Sub(before.at))
 					r.Stall = hostStall()
+					r.CPULoad = meter.LoadAverage()
 				} else {
 					load = loadAverage{}
 				}

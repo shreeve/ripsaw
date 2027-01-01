@@ -161,18 +161,21 @@ extension TelemetryTests {
             let json = overview.replacingOccurrences(of:"\"disk\":null",with:"\"rates\":" + rates)
             return try JSONDecoder().decode(WatchFrame.self,from:Data(json.utf8)).overview()
         }
-        let r = try frame(#"{"disk_read_bps":1,"disk_write_bps":2,"disk_load":[2.6,2.4,2.1],"disk_stall_pct":[46,38.5,30],"disk_write_iops":850,"disk_flush_iops":60}"#)
+        let r = try frame(#"{"disk_read_bps":1,"disk_write_bps":2,"cpu_load":[626.93,875.18,745.6],"disk_load":[2.6,2.4,2.1],"disk_stall_pct":[46,38.5,30],"disk_write_iops":850,"disk_flush_iops":60}"#)
+        XCTAssertEqual(r.system.cpu_load,[626.93,875.18,745.6])
         XCTAssertEqual(r.system.disk_load,[2.6,2.4,2.1])
         XCTAssertEqual(r.system.disk_stall,[46,38.5,30])
         XCTAssertEqual(r.system.write_iops,850)
         XCTAssertEqual(r.system.flush_iops,60)
         // Wrong lengths and out-of-range values drop only that measurement.
-        let bad = try frame(#"{"disk_read_bps":1,"disk_load":[1,2],"disk_stall_pct":[101,1,1]}"#)
+        let bad = try frame(#"{"disk_read_bps":1,"cpu_load":[1,-2,3],"disk_load":[1,2],"disk_stall_pct":[101,1,1]}"#)
+        XCTAssertNil(bad.system.cpu_load)
         XCTAssertNil(bad.system.disk_load)
         XCTAssertNil(bad.system.disk_stall)
         XCTAssertEqual(bad.system.read_bytes_per_sec,1)
         var m = r.system
         m.clearRates()
+        XCTAssertNil(m.cpu_load)
         XCTAssertNil(m.disk_load)
         XCTAssertNil(m.disk_stall)
         XCTAssertNil(m.write_iops)

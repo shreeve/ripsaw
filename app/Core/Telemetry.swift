@@ -573,6 +573,8 @@ struct Metrics: Codable {
     var disk_mode, disk_state: String?
     var disk_waiting, io_sample_ms: Int?
     var read_bytes_per_sec, write_bytes_per_sec, rx_bytes_per_sec, tx_bytes_per_sec: Double?
+    /// The load average over 1, 5 and 15 minutes, as in `uptime`.
+    var cpu_load: [Double]?
     /// Average disk requests in flight and percent of time stalled on the disk,
     /// each over 10 seconds, 1 minute and 5 minutes. Stall is Linux only.
     var disk_load, disk_stall: [Double]?
@@ -590,6 +592,7 @@ struct Metrics: Codable {
 
     mutating func clearRates() {
         io_sample_ms = nil
+        cpu_load = nil
         disk_load = nil
         disk_stall = nil
         write_iops = nil

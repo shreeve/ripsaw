@@ -409,6 +409,7 @@ extension Monitor {
             m.rx_bytes_per_sec = net*(12 + 5*sin(age/11) + 2*sin(age/2))*1e6
             m.tx_bytes_per_sec = net*(3 + sin(age/6))*1e6
             (m.disk_load,m.write_iops) = ([0.6 + 0.2*sin(age/7),0.5,0.4],load*900)
+            m.cpu_load = [busy*1.12,busy*1.05,busy*0.94]
             if linux { (m.disk_stall,m.flush_iops) = ([1,1,0],load*40) }
             m.memory_total = memory.total*1_073_741_824
             m.memory_available = (memory.free + 1.5*sin(age/60)*settle)*1_073_741_824

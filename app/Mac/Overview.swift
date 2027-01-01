@@ -680,9 +680,26 @@ struct Machine: View {
                     key(nil,"Idle",decimal(idle),valueTemplate:capacity)
                         .help("Unused CPU. Jobs + Other + Idle = \(h.cpus) CPUs")
                 }.frame(height:ui(18)).padding(.top,ui(10))
+                if let load = r.system.cpu_load { loadAverage(load,cpus:h.cpus) }
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
-        }.frame(height:ui(136)).offset(y:-5)
+        }.frame(height:ui(r.system.host != nil && r.system.cpu_load != nil ? 162 : 136)).offset(y:-5)
         rule
+    }
+
+    /// Three numbers in the order of `uptime` and `htop`, the latest minute first.
+    private func loadAverage(_ load:[Double],cpus:Int) -> some View {
+        HStack(alignment:.firstTextBaseline,spacing:ui(10)) {
+            Text("Load average").foregroundStyle(Ink.muted)
+            Spacer(minLength:4)
+            ForEach(load.indices,id:\.self) { i in
+                Text(load[i],format:.number.precision(.fractionLength(2)).grouping(.never))
+                    .fontWeight(i == 0 ? .semibold : .regular)
+                    .foregroundStyle(i == 0 ? Ink.main : Ink.muted)
+            }
+        }
+        .font(.system(size:ui(12))).monospacedDigit().lineLimit(1)
+        .frame(height:ui(18)).padding(.top,ui(8))
+        .help("Threads running or waiting for a CPU, averaged over the last 1, 5, and 15 minutes. About \(cpus) keeps every CPU busy. Far more means a long line." + (r.system.disk_stall != nil ? " Linux also counts threads waiting for a disk." : ""))
     }
 
     /// The Idle figure in the CPU bar, smoothed the same way.

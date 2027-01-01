@@ -91,7 +91,7 @@ struct WatchFrame: Decodable {
     struct Rates: Decodable {
         let disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps: UInt64?
         let disk_write_iops, disk_flush_iops: UInt64?
-        let disk_load, disk_stall_pct: [Double]?
+        let cpu_load, disk_load, disk_stall_pct: [Double]?
         let window_ms: Int?
     }
     let rates: Rates?
@@ -136,6 +136,7 @@ struct WatchFrame: Decodable {
                         write_bytes_per_sec: rates?.disk_write_bps.map { Double($0) },
                         rx_bytes_per_sec: rates?.net_rx_bps.map { Double($0) },
                         tx_bytes_per_sec: rates?.net_tx_bps.map { Double($0) },
+                        cpu_load: triple(rates?.cpu_load,max:.infinity),
                         disk_load: triple(rates?.disk_load,max:.infinity),
                         disk_stall: triple(rates?.disk_stall_pct,max:100),
                         write_iops: rates?.disk_write_iops.map { Double($0) },

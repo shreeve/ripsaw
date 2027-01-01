@@ -510,3 +510,12 @@ func ReadHost() Counters {
 
 // OOMKills is unavailable on macOS: memory status kills are not counted.
 func OOMKills() (uint64, bool) { return 0, false }
+
+// LoadAverage is the kernel's load average over 1, 5 and 15 minutes, or nil.
+func LoadAverage() *[3]float64 {
+	var load [3]C.double
+	if C.getloadavg(&load[0], 3) != 3 {
+		return nil
+	}
+	return &[3]float64{float64(load[0]), float64(load[1]), float64(load[2])}
+}
