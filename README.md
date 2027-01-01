@@ -277,7 +277,18 @@ N* = √((1 − α) / β)
 
 The paper's own example, a WebSphere benchmark with α = 0.18169 and β = 0.00047, peaks near 42 users. Both costs depend on the workload and the machine, so there is no single best number for every job. They have to be measured.
 
-**Find it for your job.** Run the same batch at a few limits, such as `--max 12`, `--max 24`, and `--max 48`, and compare the finish times. Repeat each one, since runs vary. If the fastest is below your CPU count, each task is probably parallel inside: cap its own threads or workers, or keep the lower `--max`.
+**Find it for your job.** Run the same batch at a few limits, such as `--max 12`, `--max 24`, and `--max 48`, and compare the finish times. Repeat each one, since runs vary. If some tasks take much longer than the rest, put them first in the list. If the fastest is below your CPU count, each task is probably parallel inside: cap its own threads or workers, or keep the lower `--max`.
+
+**We measured it, and the obvious fix was slower.** On a 96-CPU Linux host, 192 test tasks of a compiler project, each with its own build and helper programs, pushed the load average past 1,000. Each row is two runs on the otherwise idle host:
+
+| Tasks at once | Order | Finished in | CPU time used | CPU time idle |
+|---:|---|---:|---:|---:|
+| 96 | as listed | 298 s | 24,882 s | 3,633 s |
+| 48 | as listed | 345 s | 23,214 s | 9,724 s |
+| 96 | longest first | **286 s** | 24,685 s | 2,733 s |
+| 48 | longest first | 294 s | 22,244 s | 5,801 s |
+
+Halving the tasks saved 7% of the CPU time, so the crowd did have a cost. It still finished 16% later, because CPUs sat idle while a few long tasks ran on alone at the end. A high load average shows a line, not lost time. Starting the longest tasks first helped at both limits. This is one workload on one machine, and too few points to fit α and β.
 
 **What Ripsaw does with this.** It starts work only when measured CPU use and the host's idle CPUs leave room, which guards the second term. It does not fit this curve for you, and it cannot take threads away from a task that is already running.
 
