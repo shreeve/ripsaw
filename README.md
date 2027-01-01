@@ -250,6 +250,39 @@ One process makes every admission decision. One batch is one request with a curs
 
 The project with the least recent CPU time per unit of weight goes first. Within that project the run with the least recent CPU time goes first. On a delegated Linux pool, the same weights also guide the kernel when running projects compete. A project can use spare CPU while its peers sleep. A queued project still needs a token to start. [The admission rules](DESIGN.md) walk through the arithmetic, failure handling and tests.
 
+## The math: finish the work sooner
+
+A full CPU chart is not the goal. Finishing the queue is. Useful work per second is:
+
+```text
+CPUs  ×  share of time they are busy  ×  share of that time spent on useful work
+```
+
+Too few tasks waste the second term, because CPUs sit idle. Too many waste the third: threads wait in line, caches go cold, the kernel does more switching, and tests time out. Both can show 100% busy.
+
+The **Universal Scalability Law** describes that trade-off. For N tasks at once, throughput relative to one task is:
+
+```text
+C(N) = N / (1 + α(N − 1) + βN(N − 1))
+```
+
+* **α is contention:** tasks wait their turn for something shared, such as a lock or a disk. It makes the curve level off.
+* **β is coherency:** tasks slow each other down by keeping shared state consistent. Its cost grows with the number of *pairs* of tasks, so past a point more tasks get **less** done.
+
+Setting the slope to zero gives the best number of tasks:
+
+```text
+N* = √((1 − α) / β)
+```
+
+The paper's own example, a WebSphere benchmark with α = 0.18169 and β = 0.00047, peaks near 42 users. Both costs depend on the workload and the machine, so there is no single best number for every job. They have to be measured.
+
+**Find it for your job.** Run the same batch at a few limits, such as `--max 12`, `--max 24`, and `--max 48`, and compare the finish times. Repeat each one, since runs vary. If the fastest is below your CPU count, each task is probably parallel inside: cap its own threads or workers, or keep the lower `--max`.
+
+**What Ripsaw does with this.** It starts work only when measured CPU use and the host's idle CPUs leave room, which guards the second term. It does not fit this curve for you, and it cannot take threads away from a task that is already running.
+
+Read more: Jim Holtman and Neil J. Gunther, [Getting in the Zone for Successful Scalability](https://arxiv.org/pdf/0809.2541) (2008), which covers the law, its link to queueing theory, and Amdahl's law as the special case β = 0.
+
 ## Commands
 
 | Command | Effect |
