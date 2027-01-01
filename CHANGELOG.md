@@ -2,6 +2,12 @@
 
 The main changes in each Ripsaw release, newest first.
 
+## v0.5.17 — 2027-01-01
+
+- **Mac app: it uses much less CPU while its window is in view.** With a full 15-minute chart it took 4.3% of one CPU for one job instead of 10.1%, and 4.9% for eight jobs instead of 20.4%. The heatmap took 7.2% instead of 24.6%. Large text in a narrow window gained the most. Memory is lower too: 192 MB instead of 238 MB with eight jobs. The window redraws twice a second, as often as its averaged figures change, and at once for a solo run or a lost connection.
+- **Mac app: charts glide behind another app too,** instead of moving only with each redraw. The live edge is 1.15 seconds behind, up from 0.9.
+- **Mac app: a long job name in a narrow window no longer pushes the end of the row out of view.** The row shortens its counts to fit.
+
 ## v0.5.16 — 2026-12-31
 
 - **Mac app: the system load is in the side panel.** Under Jobs, Other, and Idle, a Load row shows the 1, 5, and 15 minute averages, as in `uptime` and `htop`: how many threads are running or waiting for a CPU. Compare it with the number of CPUs just above. A host shows it once its pool has this version.
