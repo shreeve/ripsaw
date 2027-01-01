@@ -395,7 +395,7 @@ struct HostCard {
             let f = v.map { unit == "%" ? "\(Int($0.rounded()))%" : String(format:"%.1f",$0) }
             lines.append("\(name) \(f[0]) now · \(f[1]) 1 min · \(f[2]) 5 min")
         }
-        triple(s.disk_load,"Disk load","")
+        triple(s.disk_load,"Disk queue","")
         triple(s.disk_stall,"Disk stalled","%")
         if disk != nil { lines.append("Read \(bytes(s.read_bytes_per_sec)) · Write \(bytes(s.write_bytes_per_sec))") }
         if network != nil { lines.append("Network in \(bytes(s.rx_bytes_per_sec)) · out \(bytes(s.tx_bytes_per_sec))") }

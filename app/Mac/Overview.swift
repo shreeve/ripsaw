@@ -671,7 +671,7 @@ struct Machine: View {
                 HStack(spacing:ui(0)) {
                     // The plain number: with Other and Idle it sums to the CPUs.
                     key(0,"Jobs",ripsaw.map { (estimated ? "~" : "") + decimal($0) } ?? "—",
-                        valueTemplate:capacity)
+                        valueTemplate:"~" + capacity)
                         .help(exact ? "CPU used by the tasks of jobs Ripsaw runs" : ripsaw == nil ? "Jobs' tasks are not measured yet" : estimated ? "At least this: CPU used by jobs' measured tasks. Tasks too new to measure are not counted yet." : "CPU used by the tasks of jobs Ripsaw runs, from Ripsaw's own sample")
                     Spacer()
                     key(1,"Other",ripsaw == nil ? decimal(cpus - idle) : decimal(other),valueTemplate:capacity)
@@ -682,24 +682,20 @@ struct Machine: View {
                 }.frame(height:ui(18)).padding(.top,ui(10))
                 if let load = r.system.cpu_load { loadAverage(load,cpus:h.cpus) }
             } else { Text("Host CPU unavailable").foregroundStyle(Ink.muted) }
-        }.frame(height:ui(r.system.host != nil && r.system.cpu_load != nil ? 162 : 136)).offset(y:-5)
+        }.frame(height:ui(r.system.host != nil && r.system.cpu_load != nil ? 188 : 136)).offset(y:-5)
         rule
     }
 
-    /// Three numbers in the order of `uptime` and `htop`, the latest minute first.
+    /// The order of `uptime` and `htop`: 1 minute large, then 5 and 15.
     private func loadAverage(_ load:[Double],cpus:Int) -> some View {
-        HStack(alignment:.firstTextBaseline,spacing:ui(10)) {
-            Text("Load average").foregroundStyle(Ink.muted)
-            Spacer(minLength:4)
-            ForEach(load.indices,id:\.self) { i in
-                Text(load[i],format:.number.precision(.fractionLength(2)).grouping(.never))
-                    .fontWeight(i == 0 ? .semibold : .regular)
-                    .foregroundStyle(i == 0 ? Ink.main : Ink.muted)
-            }
+        VStack(spacing:ui(3)) {
+            averageRow(nil,["1 min","5 min","15 min"].map { Text($0).font(.system(size:ui(10))).foregroundStyle(Ink.muted) })
+            averageRow("Load",load.indices.map { i in
+                averageText(load[i].formatted(.number.precision(.fractionLength(1)).grouping(.never)),large:i == 0,color:Ink.main)
+            })
         }
-        .font(.system(size:ui(12))).monospacedDigit().lineLimit(1)
-        .frame(height:ui(18)).padding(.top,ui(8))
-        .help("Threads running or waiting for a CPU, averaged over the last 1, 5, and 15 minutes. About \(cpus) keeps every CPU busy. Far more means a long line." + (r.system.disk_stall != nil ? " Linux also counts threads waiting for a disk." : ""))
+        .frame(height:ui(44)).padding(.top,ui(8))
+        .help("System load, as in uptime and htop: threads running or waiting for a CPU, averaged over the last 1, 5, and 15 minutes. About \(cpus) keeps every CPU busy. Far more means a long line." + (r.system.disk_stall != nil ? " Linux also counts threads waiting for a disk." : ""))
     }
 
     /// The Idle figure in the CPU bar, smoothed the same way.
@@ -792,9 +788,9 @@ struct Machine: View {
         if let load = loadValues {
             VStack(spacing:ui(3)) {
                 averageRow(nil,["now","1 min","5 min"].map { Text($0).font(.system(size:ui(10))).foregroundStyle(Ink.muted) })
-                averageRow("Load",load.indices.map { i in
+                averageRow("Queue",load.indices.map { i in
                     averageText(load[i].formatted(.number.precision(.fractionLength(1))),large:i == 0,color:Ink.main)
-                }).help("Average disk requests in flight, like CPU load: over the last 10 seconds, 1 minute and 5 minutes.")
+                }).help("Average disk requests in progress or waiting: over the last 10 seconds, 1 minute and 5 minutes.")
                 if let stall = stallValues {
                     // The disk guard reacts at 10%, so warn from there.
                     averageRow("Stalled",stall.indices.map { i in
